@@ -24,7 +24,8 @@ UNTRUSTED_RULE = (
 # also written as HTML entities ("&lt;/untrusted&gt;").
 _TAG_RE = re.compile(
     r"(?:<|&lt;|&amp;lt;)\s*/?\s*untrusted\b(?:[^>&]|&(?!gt;|amp;gt;))*(?:>|&gt;|&amp;gt;)?",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 _ZERO_WIDTH_RE = re.compile("[\u200b-\u200f\u2060\ufeff]")
 
 
@@ -33,6 +34,7 @@ def fence(text, source: str) -> str:
     lookalikes ("＜/untrusted＞") are folded and hidden characters dropped
     first, so a tag can't hide from the check."""
     import unicodedata
+
     clean = _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", str(text or "")))
     clean = _TAG_RE.sub("[tag removed]", clean)
     label = re.sub(r"[^\w ,.-]", "", source)[:40]

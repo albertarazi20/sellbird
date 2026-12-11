@@ -12,14 +12,13 @@ is never the email body itself: the caller puts the returned paragraph in
 the handler prompt.
 """
 
+import re
 from datetime import datetime, time, timedelta
 from urllib.parse import urlparse
 
 import pytz
 
 from sellbird.config import operator_timezone, send_window_of
-
-import re
 
 # A reply that says the meeting is already on the calendar: "booked a slot
 # for Thursday", "just scheduled a call". Deliberately narrow: "can we
@@ -31,9 +30,12 @@ _BOOKED_RE = re.compile(
     r"|\bjust\s+(?:booked|scheduled)\b"
     r"|\b(?:booked|scheduled)\s+(?:it|one|in)\b(?!\s+(?:yet|later))"
     r"|\bsee\s+you\s+(?:on|at|then|tomorrow|next|monday|tuesday|wednesday|thursday|friday)\b",
-    re.IGNORECASE)
-_NOT_BOOKED_RE = re.compile(r"\b(?:haven't|have not|didn't|did not|couldn't|could not|can't|cannot|not yet)\b",
-                            re.IGNORECASE)
+    re.IGNORECASE,
+)
+_NOT_BOOKED_RE = re.compile(
+    r"\b(?:haven't|have not|didn't|did not|couldn't|could not|can't|cannot|not yet)\b",
+    re.IGNORECASE,
+)
 
 
 def said_they_booked(reply_text: str) -> bool:
@@ -121,7 +123,7 @@ def _suggested_times(config, now: datetime) -> list[str]:
     weekdays_only = window.weekdays_only if window is not None else True
     times = _slot_times(config)
     day = now
-    slots = []
+    slots: list[str] = []
     for offset in range(1, LOOKAHEAD_DAYS + 1):
         candidate = day + timedelta(days=offset)
         if weekdays_only and candidate.weekday() >= 5:
@@ -160,13 +162,16 @@ def _meeting(config) -> str:
 def _time_instruction(config, now: datetime, zone: str, zone_known: bool) -> str:
     slots = _suggested_times(config, now)
     if not slots:
-        return ("Ask what time works for them in the next week. Do not invent "
-                "a specific time. " + _meeting(config))
-    where = (f"These are already in the recipient's local time ({zone}); write "
-             "them as given." if zone_known else
-             "Write these times as given and do not name a time zone.")
-    return (f"Propose these times: {_join(slots)}. {where} Offer no other "
-            "time. " + _meeting(config))
+        return (
+            "Ask what time works for them in the next week. Do not invent "
+            "a specific time. " + _meeting(config)
+        )
+    where = (
+        f"These are already in the recipient's local time ({zone}); write them as given."
+        if zone_known
+        else "Write these times as given and do not name a time zone."
+    )
+    return f"Propose these times: {_join(slots)}. {where} Offer no other time. " + _meeting(config)
 
 
 def booking_instruction(config, now: datetime, zone: str = "") -> str:
@@ -180,14 +185,18 @@ def booking_instruction(config, now: datetime, zone: str = "") -> str:
     entry = str(getattr(offer, "entry", "") or "").strip()
 
     if goal == "get_reply":
-        return ("Keep this reply conversational: answer them and ask one "
-                "question about their situation. Do not propose a call, a "
-                "meeting, a trial, or a link.")
+        return (
+            "Keep this reply conversational: answer them and ask one "
+            "question about their situation. Do not propose a call, a "
+            "meeting, a trial, or a link."
+        )
 
     if goal == "start_trial" and entry:
-        return (f"Offer this as the next step: {entry}. Keep it to one sentence "
-                "and one action, and do not ask for a call or invent a "
-                "different trial.")
+        return (
+            f"Offer this as the next step: {entry}. Keep it to one sentence "
+            "and one action, and do not ask for a call or invent a "
+            "different trial."
+        )
 
     zone = str(zone or "").strip()
     local = _local(now, zone or operator_timezone(config))
@@ -196,12 +205,16 @@ def booking_instruction(config, now: datetime, zone: str = "") -> str:
     method = str(getattr(offer, "booking_method", "") or "calendar_link")
     url = _valid_url(getattr(offer, "booking_url", ""))
     if method == "calendar_link" and url:
-        return (f"Offer this booking link: {url}\n"
-                f"Let them pick a time on that page. Do not invent times or "
-                f"offer to compare calendars yourself. {_meeting(config)}")
+        return (
+            f"Offer this booking link: {url}\n"
+            f"Let them pick a time on that page. Do not invent times or "
+            f"offer to compare calendars yourself. {_meeting(config)}"
+        )
     if method == "ask_preference":
-        return ("Ask what time works for them in the next week. Do not invent "
-                "specific times or paste a link. " + _meeting(config))
+        return (
+            "Ask what time works for them in the next week. Do not invent "
+            "specific times or paste a link. " + _meeting(config)
+        )
     # ``suggest_times``, and the default ``calendar_link`` with no usable
     # URL: a link that can't be sent is worse than a real time.
     return _time_instruction(config, now=local, zone=zone, zone_known=zone_known)

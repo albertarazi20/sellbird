@@ -1,17 +1,21 @@
 """Suppressions: addresses and domains never emailed, whoever asks."""
 
-import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
+
 from sellbird.integrations.mail_provider import InboundMessage
-from sellbird.state import StateManager
-from tests.test_outbox_native import (  # noqa: F401  (state is a fixture)
-    FakeProvider, make_handler, make_sender, seed_campaign, seed_prospect, state,
+from tests.helpers.outbox import (
+    FakeProvider,
+    make_handler,
+    make_sender,
+    seed_campaign,
+    seed_prospect,
 )
 
+
 def _now_iso():
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 @pytest.mark.asyncio
@@ -22,11 +26,15 @@ async def test_add_and_match_address_and_domain(state):
     assert await state.is_suppressed("PAT@example.com") == "opted_out"
     assert await state.is_suppressed("anyone@blocked.example.org") == "manual"
     assert await state.is_suppressed("sam@example.com") is None
-    found = await state.suppressed_among(["pat@example.com", "a@blocked.example.org", "x@example.net"])
+    found = await state.suppressed_among(
+        ["pat@example.com", "a@blocked.example.org", "x@example.net"]
+    )
     assert found == {"pat@example.com": "opted_out", "a@blocked.example.org": "manual"}
     rows = await state.list_suppressions()
-    assert {(r["kind"], r["value"]) for r in rows} == {("address", "pat@example.com"),
-                                                        ("domain", "blocked.example.org")}
+    assert {(r["kind"], r["value"]) for r in rows} == {
+        ("address", "pat@example.com"),
+        ("domain", "blocked.example.org"),
+    }
 
 
 @pytest.mark.asyncio
@@ -46,11 +54,25 @@ async def test_bad_input_refused(state):
 @pytest.mark.asyncio
 async def test_opt_out_reply_suppresses_address(state):
     pid = await seed_prospect(state, status="contacted")
-    queued = await state.add_outbox_item(prospect_id=pid, to_email="jane@acme.com", subject="s", body="b",
-                                         send_at=_now_iso(), status="approved", campaign_id="c1", step=2)
+    queued = await state.add_outbox_item(
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="s",
+        body="b",
+        send_at=_now_iso(),
+        status="approved",
+        campaign_id="c1",
+        step=2,
+    )
     provider = FakeProvider()
-    provider.inbound = [InboundMessage(provider_id="in1", from_email="jane@acme.com",
-                                       subject="Re: hello", body="Please remove me from your list.")]
+    provider.inbound = [
+        InboundMessage(
+            provider_id="in1",
+            from_email="jane@acme.com",
+            subject="Re: hello",
+            body="Please remove me from your list.",
+        )
+    ]
     await make_handler(state, provider, intent="unsubscribe")._run_native()
     assert await state.is_suppressed("jane@acme.com") == "opted_out"
     assert (await state.get_outbox_item(queued))["status"] == "cancelled"
@@ -59,13 +81,28 @@ async def test_opt_out_reply_suppresses_address(state):
 @pytest.mark.asyncio
 async def test_bounce_suppresses_address(state):
     pid = await seed_prospect(state, status="contacted")
-    item = await state.add_outbox_item(prospect_id=pid, to_email="jane@acme.com", subject="s", body="b",
-                                       send_at=_now_iso(), status="approved", campaign_id="c1", step=1)
+    item = await state.add_outbox_item(
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="s",
+        body="b",
+        send_at=_now_iso(),
+        status="approved",
+        campaign_id="c1",
+        step=1,
+    )
     await state.update_outbox_item(item, status="sent", message_id="<m1@x>", sent_at=_now_iso())
     provider = FakeProvider()
-    provider.inbound = [InboundMessage(provider_id="b1", from_email="mailer-daemon@googlemail.com",
-                                       subject="Delivery Status Notification (Failure)", body="bounced",
-                                       in_reply_to="<m1@x>", is_bounce=True)]
+    provider.inbound = [
+        InboundMessage(
+            provider_id="b1",
+            from_email="mailer-daemon@googlemail.com",
+            subject="Delivery Status Notification (Failure)",
+            body="bounced",
+            in_reply_to="<m1@x>",
+            is_bounce=True,
+        )
+    ]
     await make_handler(state, provider)._run_native()
     assert await state.is_suppressed("jane@acme.com") == "bounced"
 
@@ -81,9 +118,15 @@ async def test_sender_never_stages_or_sends_suppressed(state):
     assert await state.get_outbox(status="approved") == []
     # Already queued before the suppression: cancelled at send time, never sent.
     pid2 = await seed_prospect(state, email="sam@other.example.com")
-    item = await state.add_outbox_item(prospect_id=pid2, to_email="sam@other.example.com", subject="hello there",
-                                       body="A short, plain note. Question?", send_at=_now_iso(),
-                                       status="approved", kind="reply")
+    item = await state.add_outbox_item(
+        prospect_id=pid2,
+        to_email="sam@other.example.com",
+        subject="hello there",
+        body="A short, plain note. Question?",
+        send_at=_now_iso(),
+        status="approved",
+        kind="reply",
+    )
     await state.add_suppression("address", "sam@other.example.com", "complaint")
     await sender._run_native()
     assert sender.provider.sent == []
@@ -111,9 +154,13 @@ def test_cli_lists_adds_and_removes(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 
     from sellbird import cli
+
     db = str(tmp_path / "cli.db")
     monkeypatch.setattr("sellbird.state.DB_PATH", db)
-    assert cli.cmd_suppressions(SimpleNamespace(suppression_action="add", value="www.Example.org")) is None
+    assert (
+        cli.cmd_suppressions(SimpleNamespace(suppression_action="add", value="www.Example.org"))
+        is None
+    )
     assert "Suppressed: example.org (domain)" in capsys.readouterr().out
     assert cli.cmd_suppressions(SimpleNamespace(suppression_action="list", value="")) is None
     listed = capsys.readouterr().out
@@ -128,6 +175,7 @@ def test_cli_exits_nonzero_on_a_bad_value(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from sellbird import cli
+
     monkeypatch.setattr("sellbird.state.DB_PATH", str(tmp_path / "cli.db"))
     with pytest.raises(SystemExit) as e:
         cli.cmd_suppressions(SimpleNamespace(suppression_action="add", value="not an address"))

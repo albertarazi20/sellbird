@@ -16,10 +16,11 @@ import functools
 import inspect
 import logging
 import sys
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Awaitable, Callable
+from typing import Annotated
 from urllib.parse import quote
 
 import httpx
@@ -34,8 +35,9 @@ from sellbird.workspace_home import NotOnHosted
 logger = logging.getLogger(__name__)
 
 AGENT_TOKEN_NAME = "agent-token"
-NOT_RUNNING = ("Sellbird's dashboard isn't running. Ask the user to start it with: "
-               "sellbird dashboard")
+NOT_RUNNING = (
+    "Sellbird's dashboard isn't running. Ask the user to start it with: sellbird dashboard"
+)
 
 INSTRUCTIONS = """\
 Sellbird is the user's outreach engine: it finds companies and the people who decide,
@@ -83,8 +85,8 @@ class CoreClient:
         self._transport = transport
 
     def _client(self, base: str, timeout: float = 15.0) -> httpx.AsyncClient:
-        extra = {"transport": self._transport} if self._transport is not None else {}
-        return httpx.AsyncClient(base_url=base, timeout=timeout, **extra)
+        # transport=None is httpx's own default: a real network transport.
+        return httpx.AsyncClient(base_url=base, timeout=timeout, transport=self._transport)
 
     async def _connection(self) -> tuple[str, str]:
         info = dashboard_instance.read(self.data_dir)
@@ -107,21 +109,26 @@ class CoreClient:
             raise CoreUnavailable() from None
         return base, token
 
-    async def _request(self, method: str, path: str, *, json: dict | None = None,
-                       timeout: float = 15.0) -> dict:
+    async def _request(
+        self, method: str, path: str, *, json: dict | None = None, timeout: float = 15.0
+    ) -> dict:
         base, token = await self._connection()
         try:
             async with self._client(base, timeout) as http:
                 response = await http.request(
-                    method, path, json=json, headers={"Authorization": f"Bearer {token}"})
+                    method, path, json=json, headers={"Authorization": f"Bearer {token}"}
+                )
         except (httpx.TransportError, httpx.InvalidURL, OSError):
             raise CoreUnavailable() from None
         try:
             data = response.json()
         except ValueError:
             data = {}
-        if response.status_code == 409 and isinstance(data, dict) \
-                and data.get("error") == "not_on_hosted":
+        if (
+            response.status_code == 409
+            and isinstance(data, dict)
+            and data.get("error") == "not_on_hosted"
+        ):
             raise NotOnHosted(data.get("feature", ""))
         if response.status_code >= 400:
             # The dashboard's own refusal (user_only, a missing key) is the answer.
@@ -160,14 +167,20 @@ class WorkspaceNotFound(Exception):
 
 @dataclass(frozen=True)
 class WorkspaceArg:
-    resolve: Callable[[str | None], Awaitable[dict]]  # -> {"id", "name"}, or raises WorkspaceNotFound
+    resolve: Callable[
+        [str | None], Awaitable[dict]
+    ]  # -> {"id", "name"}, or raises WorkspaceNotFound
     current: ContextVar
 
 
 def _with_workspace(fn, workspace_arg: WorkspaceArg):
     sig = inspect.signature(fn, eval_str=True)
-    param = inspect.Parameter("workspace", inspect.Parameter.KEYWORD_ONLY, default=None,
-                              annotation=Annotated[str | None, Field(description=WORKSPACE_PARAM_DOC)])
+    param = inspect.Parameter(
+        "workspace",
+        inspect.Parameter.KEYWORD_ONLY,
+        default=None,
+        annotation=Annotated[str | None, Field(description=WORKSPACE_PARAM_DOC)],
+    )
 
     @functools.wraps(fn)
     async def wrapper(*args, workspace: str | None = None, **kwargs):
@@ -182,31 +195,44 @@ def _with_workspace(fn, workspace_arg: WorkspaceArg):
             workspace_arg.current.reset(token)
         return {**result, RESULT_WORKSPACE_KEY: resolved} if isinstance(result, dict) else result
 
-    wrapper.__signature__ = sig.replace(parameters=[*sig.parameters.values(), param])
-    wrapper.__annotations__ = {**{p.name: p.annotation for p in sig.parameters.values()},
-                               "workspace": param.annotation, "return": sig.return_annotation}
+    # inspect.signature() (and so the tool's schema) reads __signature__; a
+    # function keeps such extra attributes in its __dict__.
+    wrapper.__dict__["__signature__"] = sig.replace(parameters=[*sig.parameters.values(), param])
+    wrapper.__annotations__ = {
+        **{p.name: p.annotation for p in sig.parameters.values()},
+        "workspace": param.annotation,
+        "return": sig.return_annotation,
+    }
     return wrapper
 
 
-def _add_workspace_arg(server: MCPServer, workspace_arg: WorkspaceArg) -> None:
-    """Every tool registered after this takes `workspace` (see above)."""
-    register_tool = server.tool
+class _WorkspaceServer(MCPServer):
+    """Every tool registered on it takes `workspace` (see above)."""
 
-    def tool(*args, **kwargs):
-        register = register_tool(*args, **kwargs)
-        return lambda fn: register(_with_workspace(fn, workspace_arg))
-    server.tool = tool
+    def __init__(self, *args, workspace_arg: WorkspaceArg, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._workspace_arg = workspace_arg
+
+    def tool(self, *args, **kwargs):
+        register = super().tool(*args, **kwargs)
+        return lambda fn: register(_with_workspace(fn, self._workspace_arg))
 
 
 # ── The server ──
 
-def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
-                 workspace_arg: WorkspaceArg | None = None,
-                 unavailable_message: str | None = None,
-                 instructions: str = INSTRUCTIONS) -> MCPServer:
-    server = MCPServer("sellbird", instructions=instructions)
-    if workspace_arg is not None:
-        _add_workspace_arg(server, workspace_arg)
+
+def build_server(
+    client_factory: Callable[[], CoreClient] = default_client,
+    *,
+    workspace_arg: WorkspaceArg | None = None,
+    unavailable_message: str | None = None,
+    instructions: str = INSTRUCTIONS,
+) -> MCPServer:
+    server = (
+        MCPServer("sellbird", instructions=instructions)
+        if workspace_arg is None
+        else _WorkspaceServer("sellbird", instructions=instructions, workspace_arg=workspace_arg)
+    )
 
     async def guarded(call):
         """Run one tool's call; a tool never raises, it answers ok: false."""
@@ -294,13 +320,23 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         return await read("/api/discover/providers")
 
     @server.tool()
-    async def discover_estimate(provider: str, cities: list[str] | None = None,
-                                depth: int = 30, limit: int = 100, preset: str = "") -> dict:
+    async def discover_estimate(
+        provider: str,
+        cities: list[str] | None = None,
+        depth: int = 30,
+        limit: int = 100,
+        preset: str = "",
+    ) -> dict:
         """The searches a discovery run would make and what they'd cost. Runs nothing:
         only the user starts a run, on the Discover tab. `provider` is a key from
         discover_providers; cities default to the ICP's."""
-        body = {"provider": provider, "cities": cities or [], "depth": depth,
-                "limit": limit, "preset": preset}
+        body = {
+            "provider": provider,
+            "cities": cities or [],
+            "depth": depth,
+            "limit": limit,
+            "preset": preset,
+        }
         return await guarded(lambda c: c.post("/api/discover/estimate", body))
 
     @server.tool()
@@ -327,16 +363,23 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         or "call". Answers allowed true or false with the reason (no stored yes, opted
         out, do-not-contact, quiet hours). Sends nothing. You cannot record a yes: only
         the user can, in the dashboard."""
-        return await guarded(lambda c: c.post("/api/consent/check",
-                                              {"channel": channel, "prospect_id": prospect_id, "phone": phone}))
+        return await guarded(
+            lambda c: c.post(
+                "/api/consent/check",
+                {"channel": channel, "prospect_id": prospect_id, "phone": phone},
+            )
+        )
 
     @server.tool()
     async def text_draft(body: str, prospect_id: str = "", phone: str = "") -> dict:
         """Draft one text to a person who has said yes to texts. It waits for the user's
         approval in the dashboard (Inbound, Texts); you cannot send it. Refused when there is
         no stored yes for that number: never try to text someone who has not opted in."""
-        return await guarded(lambda c: c.post("/api/texts",
-                                              {"body": body, "prospect_id": prospect_id, "phone": phone}))
+        return await guarded(
+            lambda c: c.post(
+                "/api/texts", {"body": body, "prospect_id": prospect_id, "phone": phone}
+            )
+        )
 
     @server.tool()
     async def leads_list() -> dict:
@@ -346,9 +389,18 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         return await read("/api/leads")
 
     @server.tool()
-    async def lead_add(email: str = "", phone: str = "", name: str = "", company: str = "",
-                       title: str = "", message: str = "", form_name: str = "",
-                       source: str = "form", answer: str = "", answer_subject: str = "") -> dict:
+    async def lead_add(
+        email: str = "",
+        phone: str = "",
+        name: str = "",
+        company: str = "",
+        title: str = "",
+        message: str = "",
+        form_name: str = "",
+        source: str = "form",
+        answer: str = "",
+        answer_subject: str = "",
+    ) -> dict:
         """Add a lead you heard about anywhere: a form tool you can read, a voicemail, a
         message, a referral. Needs an email or a phone. `source` is form, call, text,
         mention, referral or other. Sellbird adds the person (or finds them), stops any
@@ -356,18 +408,34 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         first email to them: it waits for the user's approval in the Outbox, and you
         cannot send it. Leave it out and Sellbird drafts one on its next cycle. Never
         record that someone agreed to texts or calls: only the user can."""
-        return await guarded(lambda c: c.post("/api/leads", {
-            "email": email, "phone": phone, "name": name, "company": company, "title": title,
-            "message": message, "form_name": form_name, "source": source,
-            "answer": answer, "answer_subject": answer_subject}))
+        return await guarded(
+            lambda c: c.post(
+                "/api/leads",
+                {
+                    "email": email,
+                    "phone": phone,
+                    "name": name,
+                    "company": company,
+                    "title": title,
+                    "message": message,
+                    "form_name": form_name,
+                    "source": source,
+                    "answer": answer,
+                    "answer_subject": answer_subject,
+                },
+            )
+        )
 
     @server.tool()
     async def lead_answer_draft(lead_id: str, body: str, subject: str = "") -> dict:
         """Draft the first email to a lead, or replace the draft still waiting. It goes to
         the Outbox for the user's approval; you cannot approve or send it. Refused when the
         lead has no address or is on the never-email list."""
-        return await guarded(lambda c: c.post(f"/api/leads/{quote(lead_id, safe='')}/answer",
-                                              {"body": body, "subject": subject}))
+        return await guarded(
+            lambda c: c.post(
+                f"/api/leads/{quote(lead_id, safe='')}/answer", {"body": body, "subject": subject}
+            )
+        )
 
     @server.tool()
     async def mentions_list() -> dict:
@@ -388,17 +456,23 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
     async def mention_watch_propose(term: str, kind: str = "brand") -> dict:
         """Propose a term to watch: the user's name ("brand"), a "competitor", or a
         "topic" (a question buyers ask, such as "roofer recommendation Denver"). It
-        stays off until the user turns it on in the dashboard (Inbound, Mentions, What is watched)."""
-        return await guarded(lambda c: c.post("/api/mentions/watches", {"term": term, "kind": kind}))
+        stays off until the user turns it on in the dashboard (Inbound, Mentions,
+        What is watched)."""
+        return await guarded(
+            lambda c: c.post("/api/mentions/watches", {"term": term, "kind": kind})
+        )
 
     @server.tool()
-    async def mention_update(mention_id: str, kind: str | None = None, note: str | None = None,
-                             reply: str | None = None) -> dict:
+    async def mention_update(
+        mention_id: str, kind: str | None = None, note: str | None = None, reply: str | None = None
+    ) -> dict:
         """Sort a mention (`kind`: buyer, complaint, praise, competitor, other), leave a
         `note` on it, or draft the `reply`. The reply is text for the user to copy and
         post from their own account: Sellbird has no way to post it, and you must not
         post it yourself unless the user tells you to. Follow skills/brand_mentions.md."""
-        body = {k: v for k, v in (("kind", kind), ("note", note), ("reply", reply)) if v is not None}
+        body = {
+            k: v for k, v in (("kind", kind), ("note", note), ("reply", reply)) if v is not None
+        }
         return await guarded(lambda c: c.post(f"/api/mentions/{quote(mention_id, safe='')}", body))
 
     @server.tool()
@@ -421,21 +495,34 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         return await read(f"/api/social/playbooks/{quote(key, safe='')}")
 
     @server.tool()
-    async def social_post_draft(playbook: str, platform: str, body: str, media_note: str = "") -> dict:
+    async def social_post_draft(
+        playbook: str, platform: str, body: str, media_note: str = ""
+    ) -> dict:
         """Draft one post from a playbook that is on, for one platform (linkedin, instagram,
         facebook or x). It waits for the user's approval in the dashboard; you cannot
         approve it, and Sellbird cannot post it. `media_note` says which photos go with
         it. Refused when the playbook is off, the text is too long for the platform, or
         too many drafts are already waiting."""
-        return await guarded(lambda c: c.post("/api/social/posts", {
-            "playbook": playbook, "platform": platform, "body": body, "media_note": media_note}))
+        return await guarded(
+            lambda c: c.post(
+                "/api/social/posts",
+                {
+                    "playbook": playbook,
+                    "platform": platform,
+                    "body": body,
+                    "media_note": media_note,
+                },
+            )
+        )
 
     @server.tool()
     async def social_post_mark_posted(post_id: str, url: str = "") -> dict:
         """Record that a post the user approved went out, with its link. Call this only
         after the user asked you to post it and you posted the approved text exactly,
         through an account they connected to you. Refused for a post that is not approved."""
-        return await guarded(lambda c: c.post(f"/api/social/posts/{quote(post_id, safe='')}/posted", {"url": url}))
+        return await guarded(
+            lambda c: c.post(f"/api/social/posts/{quote(post_id, safe='')}/posted", {"url": url})
+        )
 
     @server.tool()
     async def do_not_contact_number(phone: str) -> dict:
@@ -460,16 +547,24 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         """Move one person to a stage: new, talking, meeting_booked, proposal, won or
         lost. Say why in `reason` (the user sees it in Activity). Sends nothing. For a
         booking use meeting_record, which also stops their follow-ups."""
-        return await guarded(lambda c: c.post(
-            f"/api/prospects/{quote(prospect_id, safe='')}/stage", {"stage": stage, "reason": reason}))
+        return await guarded(
+            lambda c: c.post(
+                f"/api/prospects/{quote(prospect_id, safe='')}/stage",
+                {"stage": stage, "reason": reason},
+            )
+        )
 
     @server.tool()
     async def meeting_record(prospect_id: str, starts_at: str = "", note: str = "") -> dict:
         """Record that a meeting was booked with someone. Their follow-ups stop, emails
         queued for them and colleagues at their company are cancelled, and they move to
         meeting_booked. `starts_at` is optional (2026-03-10T15:00)."""
-        return await guarded(lambda c: c.post(
-            f"/api/prospects/{quote(prospect_id, safe='')}/meeting", {"starts_at": starts_at, "note": note}))
+        return await guarded(
+            lambda c: c.post(
+                f"/api/prospects/{quote(prospect_id, safe='')}/meeting",
+                {"starts_at": starts_at, "note": note},
+            )
+        )
 
     @server.tool()
     async def person_get(prospect_id: str) -> dict:
@@ -480,15 +575,23 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         return await read(f"/api/prospects/{quote(prospect_id, safe='')}")
 
     @server.tool()
-    async def person_update_deal(prospect_id: str, value: int | None = None,
-                                 next_step: str | None = None, notes: str | None = None) -> dict:
+    async def person_update_deal(
+        prospect_id: str,
+        value: int | None = None,
+        next_step: str | None = None,
+        notes: str | None = None,
+    ) -> dict:
         """Change the deal on a person: what it is worth (a whole number in the
         user's currency), the next step, and notes. Only what you pass changes.
         Sends nothing. To move the stage use person_set_stage."""
-        body = {k: v for k, v in (("value", value), ("next_step", next_step), ("notes", notes))
-                if v is not None}
-        return await guarded(lambda c: c.post(
-            f"/api/prospects/{quote(prospect_id, safe='')}/deal", body))
+        body = {
+            k: v
+            for k, v in (("value", value), ("next_step", next_step), ("notes", notes))
+            if v is not None
+        }
+        return await guarded(
+            lambda c: c.post(f"/api/prospects/{quote(prospect_id, safe='')}/deal", body)
+        )
 
     @server.tool()
     async def email_records() -> dict:
@@ -514,23 +617,30 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
     @server.tool()
     async def sending_status() -> dict:
         """Whether sending is paused and why, and whether email waits for approval."""
+
         async def call(c: CoreClient) -> dict:
             live = await c.get("/api/live-status")
             mode = await c.get("/api/sending-mode")
             if live.get("ok") is False:
                 return live
             return {"live": live, "mode": mode}
+
         return await guarded(call)
 
     @server.tool()
     async def sending_pause() -> dict:
         """Pause all sending now. Safe to repeat. Only the user can resume, in the dashboard."""
+
         async def call(c: CoreClient) -> dict:
             result = await c.post("/api/sending/pause")
             if result.get("ok") is False:
                 return result
-            return {**result, "paused": True,
-                    "message": "Sending is paused. Only the user can resume it, in the dashboard."}
+            return {
+                **result,
+                "paused": True,
+                "message": "Sending is paused. Only the user can resume it, in the dashboard.",
+            }
+
         return await guarded(call)
 
     @server.tool()
@@ -552,8 +662,9 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         """Write one real first email with `entry` as the offer, for one of the
         user's prospects, so they can judge the offer in a real email. Saves and
         sends nothing."""
-        return await guarded(lambda c: c.post("/api/offer/preview", {"entry": entry},
-                                              timeout=MODEL_CALL_TIMEOUT))
+        return await guarded(
+            lambda c: c.post("/api/offer/preview", {"entry": entry}, timeout=MODEL_CALL_TIMEOUT)
+        )
 
     @server.tool()
     async def offer_propose(entry: str, why: str = "") -> dict:
@@ -582,18 +693,21 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
         """Pause one extra inbox (an id from inboxes_list). Its unsent first emails
         move to the other inboxes. Only the user can resume it, in the dashboard's
         Inboxes tab. To stop every inbox, use sending_pause."""
-        return await guarded(lambda c: c.post(
-            f"/api/inboxes/{quote(inbox_id, safe='')}/pause", {"reason": reason}))
+        return await guarded(
+            lambda c: c.post(f"/api/inboxes/{quote(inbox_id, safe='')}/pause", {"reason": reason})
+        )
 
     # The dashboard in the agent's browser pane, and cards in its chat. The
     # sign-in link is local only: a server reaching several workspaces has
     # no dashboard on this machine to open.
     if workspace_arg is None:
         from sellbird import mcp_cards
+
         mcp_cards.register(server, guarded, read)
 
     # Tools that installed extensions add (sellbird.extensions).
     from sellbird import extensions
+
     for register in extensions.registry().mcp_tools.values():
         register(server, client_factory, guarded)
 

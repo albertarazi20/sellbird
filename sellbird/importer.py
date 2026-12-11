@@ -45,6 +45,11 @@ def _clean(value, limit: int = 200) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
 
+def _cell(row: dict, column: dict[str, str], field: str) -> str:
+    """``field``'s cleaned value in ``row``, or "" when the file has no such column."""
+    return _clean(row.get(column[field])) if field in column else ""
+
+
 def read_rows(text: str) -> tuple[list[dict], list[str]]:
     """(people, problems). Each person is a dict of the fields above; a
     problem is one plain sentence about a row that was left out. A repeated
@@ -52,20 +57,23 @@ def read_rows(text: str) -> tuple[list[dict], list[str]]:
     reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
     if not reader.fieldnames:
         return [], ["The file is empty."]
-    column = {}
+    column: dict[str, str] = {}
     for header in reader.fieldnames:
         for field, spellings in _COLUMNS.items():
             if _key(header) in spellings and field not in column:
                 column[field] = header
     if "email" not in column:
-        return [], ["No email column. The first row must name the columns, and one must be 'email'."]
-    people, problems, seen = [], [], set()
+        return [], [
+            "No email column. The first row must name the columns, and one must be 'email'."
+        ]
+    people: list[dict] = []
+    problems: list[str] = []
+    seen: set[str] = set()
     for number, row in enumerate(reader, start=2):
         if len(people) >= MAX_ROWS:
             problems.append(f"Stopped at {MAX_ROWS} people. Split the file and import the rest.")
             break
-        get = lambda field: _clean(row.get(column[field])) if field in column else ""  # noqa: E731
-        email = get("email").lower()
+        email = _cell(row, column, "email").lower()
         if not email:
             continue
         if not _EMAIL_RE.match(email):
@@ -74,12 +82,20 @@ def read_rows(text: str) -> tuple[list[dict], list[str]]:
         if email in seen:
             continue
         seen.add(email)
-        first, last = get("first_name"), get("last_name")
-        if not first and not last and get("name"):
-            first, _, last = get("name").partition(" ")
-        people.append({"email": email, "first_name": first, "last_name": last.strip(),
-                       "title": get("title"), "company": get("company"),
-                       "phone": get("phone")[:40], "linkedin_url": get("linkedin_url")})
+        first, last = _cell(row, column, "first_name"), _cell(row, column, "last_name")
+        if not first and not last and _cell(row, column, "name"):
+            first, _, last = _cell(row, column, "name").partition(" ")
+        people.append(
+            {
+                "email": email,
+                "first_name": first,
+                "last_name": last.strip(),
+                "title": _cell(row, column, "title"),
+                "company": _cell(row, column, "company"),
+                "phone": _cell(row, column, "phone")[:40],
+                "linkedin_url": _cell(row, column, "linkedin_url"),
+            }
+        )
     return people, problems
 
 
@@ -87,8 +103,15 @@ async def import_people(state, people: list[dict], *, check=None, dry_run: bool 
     """Add these people. ``check`` is an async function that grades one
     address (verified, risky, invalid or guess); without it every address is
     a guess, which is never sent to. Returns the counts."""
-    counts = {"added": 0, "already_here": 0, "never_email": 0, "invalid": 0,
-              "verified": 0, "risky": 0, "guess": 0}
+    counts = {
+        "added": 0,
+        "already_here": 0,
+        "never_email": 0,
+        "invalid": 0,
+        "verified": 0,
+        "risky": 0,
+        "guess": 0,
+    }
     blocked = await state.suppressed_among([p["email"] for p in people])
     for person in people:
         email = person["email"]
@@ -108,10 +131,17 @@ async def import_people(state, people: list[dict], *, check=None, dry_run: bool 
             counts["added"] += 1
             continue
         prospect = Prospect(
-            first_name=person["first_name"], last_name=person["last_name"], email=email,
-            email_status=status, email_verified=status == "verified", phone=person["phone"],
-            linkedin_url=person["linkedin_url"], title=person["title"], company=person["company"],
-            source="import")
+            first_name=person["first_name"],
+            last_name=person["last_name"],
+            email=email,
+            email_status=status,
+            email_verified=status == "verified",
+            phone=person["phone"],
+            linkedin_url=person["linkedin_url"],
+            title=person["title"],
+            company=person["company"],
+            source="import",
+        )
         prospect_id = await state.add_prospect(prospect)
         await state.set_lead_source(prospect_id, "import")
         counts["added"] += 1

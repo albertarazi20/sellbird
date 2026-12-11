@@ -11,20 +11,18 @@ Two kinds of test, kept apart on purpose:
   process, and that Claude is unaffected. They run on every OS.
 """
 
-import asyncio
 import hashlib
-import json
 import os
 import sys
 import tempfile
-from pathlib import Path
 
 import pytest
 
 import sellbird.codex as hc
-from tests.test_codex import (  # noqa: F401  (pytest fixtures)
-    FAKE, PROMPT, _client, _write_login, fake, native_home, private_tempdir,
-)
+from tests.helpers.codex import FAKE, PROMPT, codex_client, write_login
+
+# Every runtime goes under the test's own temp dir (see tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("private_tempdir")
 
 POSIX = os.name == "posix"
 posix_only = pytest.mark.skipif(not POSIX, reason="the Codex provider runs on macOS/Linux only")
@@ -39,7 +37,7 @@ async def test_long_non_ascii_prompt_reaches_codex_intact(fake, native_home):
     """Prompts go over the stdio pipe, never argv, so length and encoding
     don't matter (the Windows command-line limit never applies)."""
     prompt = ("Prospect wrote: Grüße aus Köln — 東京の件、ありがとう 🙏. " * 4000)[:200_000]
-    await _client(native_home).run(prompt, timeout=60)
+    await codex_client(native_home).run(prompt, timeout=60)
     turn = next(e for e in fake.entries() if "prompt_sha" in e)
     assert turn["prompt_chars"] == len(prompt)
     assert turn["prompt_has_non_ascii"] is True
@@ -53,11 +51,11 @@ async def test_long_non_ascii_prompt_reaches_codex_intact(fake, native_home):
 async def test_paths_with_spaces_and_non_ascii(fake, tmp_path, monkeypatch):
     home = tmp_path / "Ünïcode home" / "with space"
     home.mkdir(parents=True)
-    _write_login(home)
+    write_login(home)
     runtimes = tmp_path / "temp dir ü 東京"
     runtimes.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(runtimes))
-    result = await _client(home).run(PROMPT, timeout=30)
+    result = await codex_client(home).run(PROMPT, timeout=30)
     assert result.text
     server = fake.servers()[1]
     assert server["codex_home"].startswith(str(runtimes))
@@ -73,9 +71,7 @@ async def test_real_executable_in_a_path_with_spaces(native_home, tmp_path, monk
     bindir.mkdir(parents=True)
     log = tmp_path / "wrapper.log"
     wrapper = bindir / "codex"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        f'exec "{sys.executable}" "{FAKE}" ok "{log}" "$@"\n')
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" ok "{log}" "$@"\n')
     wrapper.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
     assert hc.find_codex() == str(wrapper)
@@ -86,7 +82,7 @@ async def test_real_executable_in_a_path_with_spaces(native_home, tmp_path, monk
 @pytest.mark.asyncio
 @pytest.mark.skipif(not POSIX, reason="POSIX file modes")
 async def test_private_runtime_and_login_copy_modes(fake, native_home):
-    await _client(native_home).run(PROMPT, timeout=30)
+    await codex_client(native_home).run(PROMPT, timeout=30)
     for server in fake.servers():
         assert server["home_mode"] == 0o700
         assert server["codex_home_mode"] == 0o700
@@ -95,12 +91,23 @@ async def test_private_runtime_and_login_copy_modes(fake, native_home):
 
 
 def test_environment_allowlist_is_case_insensitive_and_drops_secrets():
-    env = hc.build_child_env("/p", "/p/h", base_env={
-        "Path": "C:\\bin", "PATHEXT": ".COM;.EXE;.CMD", "SystemRoot": "C:\\Windows",
-        "ComSpec": "cmd.exe", "OPENAI_API_KEY": "sk-x", "openai_base_url": "https://x",
-        "CODEX_HOME": "C:\\real", "GITHUB_TOKEN": "t", "AWS_PROFILE": "p",
-        "HTTPS_PROXY": "http://proxy:8080", "LC_CTYPE": "UTF-8",
-    })
+    env = hc.build_child_env(
+        "/p",
+        "/p/h",
+        base_env={
+            "Path": "C:\\bin",
+            "PATHEXT": ".COM;.EXE;.CMD",
+            "SystemRoot": "C:\\Windows",
+            "ComSpec": "cmd.exe",
+            "OPENAI_API_KEY": "sk-x",
+            "openai_base_url": "https://x",
+            "CODEX_HOME": "C:\\real",
+            "GITHUB_TOKEN": "t",
+            "AWS_PROFILE": "p",
+            "HTTPS_PROXY": "http://proxy:8080",
+            "LC_CTYPE": "UTF-8",
+        },
+    )
     assert {"Path", "PATHEXT", "SystemRoot", "ComSpec", "HTTPS_PROXY", "LC_CTYPE"} <= set(env)
     for dropped in ("OPENAI_API_KEY", "openai_base_url", "GITHUB_TOKEN", "AWS_PROFILE"):
         assert dropped not in env
@@ -122,12 +129,15 @@ def on_windows(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["run", "read_rate_limits", "preflight"])
-async def test_windows_codex_is_refused_before_login_or_runtime(fake, native_home, on_windows,
-                                                                surface):
-    client = _client(native_home)
-    call = {"run": lambda: client.run(PROMPT, timeout=30),
-            "read_rate_limits": lambda: client.read_rate_limits(timeout=30),
-            "preflight": lambda: client.preflight(timeout=30)}[surface]
+async def test_windows_codex_is_refused_before_login_or_runtime(
+    fake, native_home, on_windows, surface
+):
+    client = codex_client(native_home)
+    call = {
+        "run": lambda: client.run(PROMPT, timeout=30),
+        "read_rate_limits": lambda: client.read_rate_limits(timeout=30),
+        "preflight": lambda: client.preflight(timeout=30),
+    }[surface]
     with pytest.raises(hc.CodexError) as err:
         await call()
     assert err.value.kind == "setup" and not err.value.retryable

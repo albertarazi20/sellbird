@@ -20,12 +20,14 @@ ADDR = "sales@getacme.example"
 
 
 def _ok(data):
-    return httpx.Response(200, json={"success": True, "data": data,
-                                     "errorCode": None, "errorMessage": None})
+    return httpx.Response(
+        200, json={"success": True, "data": data, "errorCode": None, "errorMessage": None}
+    )
 
 
-def _vendor(started="2026-10-01T00:00:00Z", warmup="active", spam=1, sent=100,
-            accounts=None, calls=None):
+def _vendor(
+    started="2026-10-01T00:00:00Z", warmup="active", spam=1, sent=100, accounts=None, calls=None
+):
     def respond(request: httpx.Request):
         if calls is not None:
             calls.append(request)
@@ -35,15 +37,22 @@ def _vendor(started="2026-10-01T00:00:00Z", warmup="active", spam=1, sent=100,
         if path == "/v2/workspaces":
             return _ok([{"id": 42, "name": "Acme"}])
         if path == "/v2/workspaces/42/accounts":
-            return _ok(accounts if accounts is not None
-                       else [{"id": 7, "emailAddress": ADDR.upper()}])
+            return _ok(
+                accounts if accounts is not None else [{"id": 7, "emailAddress": ADDR.upper()}]
+            )
         if path == "/v2/workspaces/42/accounts/7/warmup":
-            return _ok({"warmupStatus": warmup, "accountState": "active",
-                        "warmupStartDate": started})
+            return _ok(
+                {"warmupStatus": warmup, "accountState": "active", "warmupStartDate": started}
+            )
         if path == "/v2/workspaces/42/accounts/7/analytics/stats":
-            return _ok({"deliverabilityRate": 97.5,
-                        "dailyBreakdown": [{"sent": sent, "spamDetected": spam}]})
+            return _ok(
+                {
+                    "deliverabilityRate": 97.5,
+                    "dailyBreakdown": [{"sent": sent, "spamDetected": spam}],
+                }
+            )
         return httpx.Response(404, json={"success": False, "errorCode": "000404"})
+
     return httpx.MockTransport(respond)
 
 
@@ -55,6 +64,7 @@ def _fresh_latch():
 
 
 # ── Reading a mailbox ──
+
 
 @pytest.mark.asyncio
 async def test_reads_the_sending_mailboxs_warmup():
@@ -88,9 +98,14 @@ async def test_only_reads_never_writes():
 
 # ── Errors ──
 
+
 def _fail(status, code, message="nope"):
-    return httpx.MockTransport(lambda r: httpx.Response(
-        status, json={"success": False, "data": None, "errorCode": code, "errorMessage": message}))
+    return httpx.MockTransport(
+        lambda r: httpx.Response(
+            status,
+            json={"success": False, "data": None, "errorCode": code, "errorMessage": message},
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -101,28 +116,33 @@ async def test_a_rejected_key_is_never_sent_again():
     def respond(request):
         calls.append(request)
         return httpx.Response(401, json={"success": False, "errorCode": "150001"})
+
     for _ in range(3):
         with pytest.raises(ti.TrulyInboxError, match="rejected"):
             await ti.TrulyInbox(KEY, transport=httpx.MockTransport(respond)).mailbox_health(ADDR)
     assert len(calls) == 1
-    ti.forget_rejected(KEY)   # connecting a key again clears it
+    ti.forget_rejected(KEY)  # connecting a key again clears it
     with pytest.raises(ti.TrulyInboxError):
         await ti.TrulyInbox(KEY, transport=httpx.MockTransport(respond)).mailbox_health(ADDR)
     assert len(calls) == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status, code, words", [
-    (403, "150003", "scope"),
-    (403, "150007", "Starter"),
-    (403, "040006", "paused"),
-    (429, "150005", "limit"),
-    (500, None, "didn't answer"),
-])
+@pytest.mark.parametrize(
+    "status, code, words",
+    [
+        (403, "150003", "scope"),
+        (403, "150007", "Starter"),
+        (403, "040006", "paused"),
+        (429, "150005", "limit"),
+        (500, None, "didn't answer"),
+    ],
+)
 async def test_errors_say_what_to_do(status, code, words):
     with pytest.raises(ti.TrulyInboxError, match=words):
-        await ti.TrulyInbox(KEY, workspace_id="42",
-                            transport=_fail(status, code)).mailbox_health(ADDR)
+        await ti.TrulyInbox(KEY, workspace_id="42", transport=_fail(status, code)).mailbox_health(
+            ADDR
+        )
 
 
 @pytest.mark.asyncio
@@ -138,9 +158,11 @@ async def test_the_key_never_appears_in_an_error_or_repr():
 async def test_a_network_failure_is_a_plain_error():
     def boom(request):
         raise httpx.ConnectError("down", request=request)
+
     with pytest.raises(ti.TrulyInboxError, match="didn't answer"):
-        await ti.TrulyInbox(KEY, workspace_id="42",
-                            transport=httpx.MockTransport(boom)).mailbox_health(ADDR)
+        await ti.TrulyInbox(
+            KEY, workspace_id="42", transport=httpx.MockTransport(boom)
+        ).mailbox_health(ADDR)
 
 
 @pytest.mark.asyncio
@@ -151,8 +173,10 @@ async def test_odd_shapes_never_crash():
         if request.url.path.endswith("/warmup"):
             return _ok("not a dict")
         return _ok({"deliverabilityRate": "high", "dailyBreakdown": [None, {"sent": True}]})
-    h = await ti.TrulyInbox(KEY, workspace_id="42",
-                            transport=httpx.MockTransport(respond)).mailbox_health(ADDR)
+
+    h = await ti.TrulyInbox(
+        KEY, workspace_id="42", transport=httpx.MockTransport(respond)
+    ).mailbox_health(ADDR)
     assert h.found and not h.warming and h.score is None and h.sent == 0
 
 
@@ -167,8 +191,16 @@ TODAY = date(2026, 10, 25)
 
 
 def _health(**kw):
-    base = dict(address=ADDR, found=True, warming=True, login_ok=True,
-                started_on=TODAY - timedelta(days=24), sent=200, spam=2, score=98.0)
+    base = dict(
+        address=ADDR,
+        found=True,
+        warming=True,
+        login_ok=True,
+        started_on=TODAY - timedelta(days=24),
+        sent=200,
+        spam=2,
+        score=98.0,
+    )
     base.update(kw)
     return ti.MailboxHealth(**base)
 
@@ -194,11 +226,14 @@ def test_too_much_spam_is_not_ready():
     assert c.status == d.FAIL and "8% spam" in c.detail
 
 
-@pytest.mark.parametrize("kw, words", [
-    ({"found": False}, "isn't in your TrulyInbox"),
-    ({"login_ok": False}, "sign in"),
-    ({"warming": False}, "isn't on"),
-])
+@pytest.mark.parametrize(
+    "kw, words",
+    [
+        ({"found": False}, "isn't in your TrulyInbox"),
+        ({"login_ok": False}, "sign in"),
+        ({"warming": False}, "isn't on"),
+    ],
+)
 def test_problems_in_trulyinbox_say_what_to_fix(kw, words):
     c = d.check_warmup_service(_health(**kw), today=TODAY)
     assert c.status in (d.FAIL, d.WARN) and words in c.detail
@@ -221,24 +256,31 @@ def test_another_warmup_service_is_respected():
 
 # ── The link is defined once ──
 
+
 def test_the_link_lives_in_one_constant():
     from sellbird.paths import PROJECT_ROOT
+
     src = [p for p in (PROJECT_ROOT / "sellbird").rglob("*") if p.suffix in (".py", ".js", ".html")]
     # With every other recommended link, in sellbird.recommended (see test_recommended).
-    assert [p.name for p in src if "trulyinbox.com/?via" in p.read_text(encoding="utf-8")] == ["recommended.py"]
+    assert [p.name for p in src if "trulyinbox.com/?via" in p.read_text(encoding="utf-8")] == [
+        "recommended.py"
+    ]
     for name in ("README.md", "CLAUDE.md", "sellbird.yaml"):
         text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
         assert ti.AFFILIATE_URL in text, name
         # every link to the site carries the referral
-        assert text.count("trulyinbox.com/") - text.count("dev.trulyinbox.com/") \
-            == text.count(ti.AFFILIATE_URL), name
+        assert text.count("trulyinbox.com/") - text.count("dev.trulyinbox.com/") == text.count(
+            ti.AFFILIATE_URL
+        ), name
 
 
 # ── Remembering the choice, so nobody is asked twice ──
 
+
 @pytest.mark.asyncio
 async def test_the_choice_is_remembered(tmp_path):
     from sellbird.state import StateManager
+
     state = StateManager(str(tmp_path / "h.db"))
     await state.init_db()
     assert await ti.get_choice(state) == ""
@@ -252,6 +294,7 @@ async def test_the_choice_is_remembered(tmp_path):
 
 # ── Review follow-ups ──
 
+
 @pytest.mark.parametrize("sent", [0, 5, 19])
 def test_too_little_warmup_mail_is_never_called_warmed(sent):
     c = d.check_warmup_service(_health(sent=sent, spam=0), today=TODAY)
@@ -262,6 +305,7 @@ def test_too_little_warmup_mail_is_never_called_warmed(sent):
 async def test_a_workspace_id_that_isnt_a_number_is_refused():
     def respond(request):
         return _ok([{"id": "42\nSMTP_HOST=evil.example", "name": "x"}])
+
     with pytest.raises(ti.TrulyInboxError, match="workspace"):
         await ti.TrulyInbox(KEY, transport=httpx.MockTransport(respond)).mailbox_health(ADDR)
     with pytest.raises(ti.TrulyInboxError, match="TRULYINBOX_WORKSPACE_ID"):
@@ -275,17 +319,21 @@ async def test_an_ip_lockout_is_not_called_a_bad_key():
     def respond(request):
         calls.append(request)
         return httpx.Response(429, json={"success": False, "errorCode": "150006"})
+
     with pytest.raises(ti.TrulyInboxError, match="15 minutes"):
         await ti.TrulyInbox(KEY, "42", transport=httpx.MockTransport(respond)).mailbox_health(ADDR)
     assert ti._hash(KEY) not in ti._REJECTED
 
 
-@pytest.mark.parametrize("health, error, choice, words", [
-    (None, "", "", "not set up"),
-    (None, "", "other", "another warmup service"),
-    (None, ti.KEY_REJECTED, "connected", "connected, but"),
-    ("h", "", "connected", "connected"),
-])
+@pytest.mark.parametrize(
+    "health, error, choice, words",
+    [
+        (None, "", "", "not set up"),
+        (None, "", "other", "another warmup service"),
+        (None, ti.KEY_REJECTED, "connected", "connected, but"),
+        ("h", "", "connected", "connected"),
+    ],
+)
 def test_the_status_line_is_honest(health, error, choice, words):
     h = _health() if health else None
     assert words in ti.describe_status(h, error, choice)

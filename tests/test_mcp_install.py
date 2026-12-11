@@ -25,13 +25,14 @@ def no_cli(_name):
 class FakeRunner:
     """Records argv; never runs anything. Can play `claude mcp` on a file."""
 
-    def __init__(self, returncode=0, claude_json: Path | None = None, fail_adds=0,
-                 skip_write=False):
+    def __init__(
+        self, returncode=0, claude_json: Path | None = None, fail_adds=0, skip_write=False
+    ):
         self.calls = []
         self.returncode = returncode
         self.claude_json = claude_json
-        self.fail_adds = fail_adds          # how many add-json calls fail first
-        self.skip_write = skip_write        # exit 0 but don't touch the file
+        self.fail_adds = fail_adds  # how many add-json calls fail first
+        self.skip_write = skip_write  # exit 0 but don't touch the file
 
     def __call__(self, argv, **kwargs):
         self.calls.append(list(argv))
@@ -40,8 +41,11 @@ class FakeRunner:
             self.fail_adds -= 1
             returncode = 1
         if self.claude_json is not None and returncode == 0 and not self.skip_write:
-            doc = (json.loads(self.claude_json.read_text(encoding="utf-8"))
-                   if self.claude_json.exists() else {})
+            doc = (
+                json.loads(self.claude_json.read_text(encoding="utf-8"))
+                if self.claude_json.exists()
+                else {}
+            )
             servers = doc.setdefault("mcpServers", {})
             if argv[1:3] == ["mcp", "add-json"]:
                 servers[argv[5]] = {"type": "stdio", **json.loads(argv[6])}
@@ -51,6 +55,7 @@ class FakeRunner:
 
         class Done:
             pass
+
         Done.returncode = returncode
         Done.stdout = ""
         Done.stderr = "boom" if returncode else ""
@@ -62,6 +67,7 @@ def backups(folder: Path):
 
 
 # ── Claude Code ──
+
 
 def test_claude_json_merge_keeps_other_servers(tmp_path):
     path = tmp_path / ".claude.json"
@@ -84,14 +90,14 @@ def test_claude_json_merge_keeps_other_servers(tmp_path):
 
 def test_second_install_is_a_no_op_without_backup(tmp_path):
     path = tmp_path / ".claude.json"
-    path.write_text(json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}),
-                    encoding="utf-8")
+    path.write_text(json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}), encoding="utf-8")
     before = path.read_bytes()
 
     change = mi.plan_claude(home=tmp_path, which=no_cli, runner=FakeRunner())
     assert change.action == "none"
-    assert mi.apply_change(change, runner=FakeRunner(), now=NOW) == \
-        "Already set up for Claude Code."
+    assert (
+        mi.apply_change(change, runner=FakeRunner(), now=NOW) == "Already set up for Claude Code."
+    )
     assert path.read_bytes() == before
     assert backups(tmp_path) == []
 
@@ -113,8 +119,9 @@ def test_invalid_json_is_never_rewritten(tmp_path):
 def test_missing_claude_is_refused(tmp_path):
     change = mi.plan_claude(home=tmp_path, which=no_cli, runner=FakeRunner())
     assert change.action == "refuse"
-    assert change.reason == ("Claude Code isn't installed here (no `claude` command "
-                             "and no ~/.claude.json).")
+    assert change.reason == (
+        "Claude Code isn't installed here (no `claude` command and no ~/.claude.json)."
+    )
     assert not (tmp_path / ".claude.json").exists()
 
 
@@ -142,8 +149,9 @@ def test_older_entry_of_ours_is_replaced(tmp_path):
     assert change.action == "replace"
     assert any(line.startswith("-") for line in change.preview.splitlines())
     mi.apply_change(change, runner=FakeRunner(), now=NOW)
-    assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["sellbird"] == \
-        mi.server_entry()
+    assert (
+        json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["sellbird"] == mi.server_entry()
+    )
 
 
 def test_claude_cli_preferred_when_present(tmp_path):
@@ -155,14 +163,13 @@ def test_claude_cli_preferred_when_present(tmp_path):
 
     change = mi.plan_claude(home=tmp_path, which=lambda name: claude, runner=runner)
     assert change.action == "cli"
-    assert list(change.argv[:6]) == [claude, "mcp", "add-json", "--scope", "user",
-                                     "sellbird"]
+    assert list(change.argv[:6]) == [claude, "mcp", "add-json", "--scope", "user", "sellbird"]
     assert json.loads(change.argv[6]) == mi.server_entry()
     assert claude in change.preview and "add-json" in change.preview
-    assert runner.calls == []                       # planning never runs the CLI
+    assert runner.calls == []  # planning never runs the CLI
 
     mi.apply_change(change, runner=runner, now=NOW)
-    assert runner.calls == [list(change.argv)]      # only the CLI wrote the file
+    assert runner.calls == [list(change.argv)]  # only the CLI wrote the file
     assert backups(tmp_path) == [".claude.json.sellbird-backup-20261024093000"]
     assert (tmp_path / backups(tmp_path)[0]).read_bytes() == before
 
@@ -171,11 +178,10 @@ def test_claude_cli_replace_preview_shows_old_and_new(tmp_path):
     path = tmp_path / ".claude.json"
     old = {"command": "/old/bin/sellbird", "args": ["mcp"]}
     path.write_text(json.dumps({"mcpServers": {"sellbird": old}}), encoding="utf-8")
-    change = mi.plan_claude(home=tmp_path, which=lambda name: "/bin/claude",
-                            runner=FakeRunner())
+    change = mi.plan_claude(home=tmp_path, which=lambda name: "/bin/claude", runner=FakeRunner())
     lines = change.preview.splitlines()
-    assert any(l.startswith("-") and "/old/bin/sellbird" in l for l in lines)
-    assert any(l.startswith("+") and json.dumps(sys.executable)[1:-1] in l for l in lines)
+    assert any(line.startswith("-") and "/old/bin/sellbird" in line for line in lines)
+    assert any(line.startswith("+") and json.dumps(sys.executable)[1:-1] in line for line in lines)
     assert "claude mcp remove sellbird --scope user" in change.preview
 
 
@@ -216,12 +222,10 @@ def test_claude_cli_write_is_verified_by_rereading(tmp_path):
         mi.apply_change(change, runner=runner, now=NOW)
     assert ".claude.json.sellbird-backup-20261024093000" in str(err.value)
 
-    path.write_text(json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}),
-                    encoding="utf-8")
-    un = mi.plan_uninstall_claude(home=tmp_path, which=lambda name: "/bin/claude",
-                                  runner=runner)
+    path.write_text(json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}), encoding="utf-8")
+    un = mi.plan_uninstall_claude(home=tmp_path, which=lambda name: "/bin/claude", runner=runner)
     assert un.action == "cli" and un.preview.startswith("-")
-    with pytest.raises(mi.InstallError):              # still there after "remove"
+    with pytest.raises(mi.InstallError):  # still there after "remove"
         mi.apply_change(un, runner=runner, now=NOW)
 
 
@@ -263,7 +267,7 @@ def test_apply_time_errors_are_clean_and_write_nothing(tmp_path, monkeypatch):
     path = tmp_path / ".claude.json"
     path.write_text("{}", encoding="utf-8")
     change = mi.plan_claude(home=tmp_path, which=no_cli, runner=FakeRunner())
-    path.write_text("{not json", encoding="utf-8")         # broken since the preview
+    path.write_text("{not json", encoding="utf-8")  # broken since the preview
     with pytest.raises(mi.InstallError) as err:
         mi.apply_change(change, runner=FakeRunner(), now=NOW)
     assert str(err.value) == mi.REFUSE_BAD_JSON
@@ -273,6 +277,7 @@ def test_apply_time_errors_are_clean_and_write_nothing(tmp_path, monkeypatch):
 
     def no_backup(*a, **k):
         raise PermissionError(13, "Permission denied")
+
     monkeypatch.setattr(mi, "_backup_path", no_backup)
     with pytest.raises(mi.InstallError) as err:
         mi.apply_change(change, runner=FakeRunner(), now=NOW)
@@ -319,15 +324,17 @@ def test_claude_cli_failure_is_reported(tmp_path):
 def test_uninstall_claude_file_removes_only_ours(tmp_path):
     path = tmp_path / ".claude.json"
     other = {"command": "node", "args": ["x.js"]}
-    path.write_text(json.dumps({"mcpServers": {"x": other, "sellbird": mi.server_entry()},
-                                "other": 1}), encoding="utf-8")
+    path.write_text(
+        json.dumps({"mcpServers": {"x": other, "sellbird": mi.server_entry()}, "other": 1}),
+        encoding="utf-8",
+    )
     change = mi.plan_uninstall_claude(home=tmp_path, which=no_cli, runner=FakeRunner())
     assert change.action == "remove"
     mi.apply_change(change, runner=FakeRunner(), now=NOW)
-    assert json.loads(path.read_text(encoding="utf-8")) == {"mcpServers": {"x": other},
-                                                            "other": 1}
-    assert mi.plan_uninstall_claude(home=tmp_path, which=no_cli,
-                                    runner=FakeRunner()).action == "none"
+    assert json.loads(path.read_text(encoding="utf-8")) == {"mcpServers": {"x": other}, "other": 1}
+    assert (
+        mi.plan_uninstall_claude(home=tmp_path, which=no_cli, runner=FakeRunner()).action == "none"
+    )
 
 
 def test_is_ours():
@@ -408,18 +415,20 @@ def test_codex_missing_file_is_created(tmp_path):
 
 
 def test_codex_windows_path_round_trips():
-    entry = {"command": "C:\\Users\\Sam\\pipx\\venvs\\sellbird\\Scripts\\python.exe",
-             "args": ["-m", "sellbird", "mcp"],
-             "env": {"SELLBIRD_HOME": "C:\\Users\\Sam O'Neil\\AppData\\Roaming\\sellbird"}}
+    entry = {
+        "command": "C:\\Users\\Sam\\pipx\\venvs\\sellbird\\Scripts\\python.exe",
+        "args": ["-m", "sellbird", "mcp"],
+        "env": {"SELLBIRD_HOME": "C:\\Users\\Sam O'Neil\\AppData\\Roaming\\sellbird"},
+    }
     block = mi.render_codex_block(entry)
     assert block.splitlines()[0] == mi.CODEX_MARKER
     assert block.splitlines()[1] == "[mcp_servers.sellbird]"
-    assert "'C:\\Users\\Sam\\pipx" in block            # literal string, no escaping
+    assert "'C:\\Users\\Sam\\pipx" in block  # literal string, no escaping
     assert tomllib.loads(block)["mcp_servers"]["sellbird"] == entry
 
 
 def test_codex_newline_value_round_trips():
-    entry = {"command": "/a\"b\\c", "args": ["line\none"], "env": {"SELLBIRD_HOME": "x"}}
+    entry = {"command": '/a"b\\c', "args": ["line\none"], "env": {"SELLBIRD_HOME": "x"}}
     assert tomllib.loads(mi.render_codex_block(entry))["mcp_servers"]["sellbird"] == entry
 
 
@@ -439,7 +448,8 @@ def test_foreign_codex_entry_is_refused(tmp_path):
     assert change.action == "refuse"
     assert change.reason == (
         "~/.codex/config.toml already has a Sellbird server that this command didn't "
-        "add. Edit it yourself, or remove it and run this again.")
+        "add. Edit it yourself, or remove it and run this again."
+    )
     mi.apply_change(change, now=NOW)
     assert mi.plan_uninstall_codex(env=codex_env(tmp_path), home=tmp_path).action == "refuse"
     assert path.read_bytes() == text.encode("utf-8")
@@ -490,10 +500,11 @@ def test_verify_failure_restores_original(tmp_path, monkeypatch):
 
     real_write = mi._write_atomic
 
-    def lossy_write(target, text):          # drops another server: verification must catch it
+    def lossy_write(target, text):  # drops another server: verification must catch it
         doc = json.loads(text)
         doc["mcpServers"].pop("x")
         real_write(target, json.dumps(doc))
+
     monkeypatch.setattr(mi, "_write_atomic", lossy_write)
 
     with pytest.raises(mi.InstallVerifyFailed) as err:
@@ -503,8 +514,9 @@ def test_verify_failure_restores_original(tmp_path, monkeypatch):
 
 
 def test_verify_failure_on_a_new_file_leaves_no_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(mi, "_write_atomic",
-                        lambda target, text: target.write_text("x = 1\n", encoding="utf-8"))
+    monkeypatch.setattr(
+        mi, "_write_atomic", lambda target, text: target.write_text("x = 1\n", encoding="utf-8")
+    )
     change = mi.plan_codex(env=codex_env(tmp_path), home=tmp_path)
     with pytest.raises(mi.InstallVerifyFailed):
         mi.apply_change(change, now=NOW)
@@ -513,14 +525,23 @@ def test_verify_failure_on_a_new_file_leaves_no_file(tmp_path, monkeypatch):
 
 # ── The command ──
 
+
 def run(tmp_path, *argv, which=no_cli, runner=None, tty=False, answer="n", env=None):
     out = []
     code = mi.run_command(
-        argv[0], next((a for a in argv[1:] if a in ("claude", "codex")), None),
-        print_only="--print" in argv, yes="--yes" in argv,
-        home=tmp_path, env=codex_env(tmp_path) if env is None else env, which=which,
-        runner=runner or FakeRunner(), isatty=lambda: tty, ask=lambda prompt: answer,
-        out=out.append, now=NOW)
+        argv[0],
+        next((a for a in argv[1:] if a in ("claude", "codex")), None),
+        print_only="--print" in argv,
+        yes="--yes" in argv,
+        home=tmp_path,
+        env=codex_env(tmp_path) if env is None else env,
+        which=which,
+        runner=runner or FakeRunner(),
+        isatty=lambda: tty,
+        ask=lambda prompt: answer,
+        out=out.append,
+        now=NOW,
+    )
     return code, "\n".join(out)
 
 
@@ -543,8 +564,9 @@ def test_yes_applies(tmp_path):
     path.write_text("{}", encoding="utf-8")
     code, text = run(tmp_path, "install", "--yes")
     assert code == 0
-    assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["sellbird"] == \
-        mi.server_entry()
+    assert (
+        json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["sellbird"] == mi.server_entry()
+    )
     assert "If Claude Code is open, restart it." in text
 
 
@@ -563,14 +585,24 @@ def test_no_client_install_never_touches_codex(tmp_path):
     (tmp_path / ".claude.json").write_text("{}", encoding="utf-8")
     codex = write_codex(tmp_path, CODEX_ORIGINAL)
     runner = FakeRunner()
-    code, text = run(tmp_path, "install", "--yes", runner=runner,
-                     which=lambda name: "/bin/codex" if name == "codex" else None)
+    code, text = run(
+        tmp_path,
+        "install",
+        "--yes",
+        runner=runner,
+        which=lambda name: "/bin/codex" if name == "codex" else None,
+    )
     assert code == 0
     assert codex.read_bytes() == CODEX_ORIGINAL.encode("utf-8")
     assert runner.calls == []
     assert "Codex found. To add Sellbird to it too, run: sellbird mcp install codex" in text
-    code, text = run(tmp_path, "uninstall", "--yes", runner=runner,
-                     which=lambda name: "/bin/codex" if name == "codex" else None)
+    code, text = run(
+        tmp_path,
+        "uninstall",
+        "--yes",
+        runner=runner,
+        which=lambda name: "/bin/codex" if name == "codex" else None,
+    )
     assert code == 0
     assert codex.read_bytes() == CODEX_ORIGINAL.encode("utf-8")
 
@@ -583,7 +615,8 @@ def test_refusal_exits_nonzero_and_says_why(tmp_path):
 
 def test_already_set_up_exits_zero_without_asking(tmp_path):
     (tmp_path / ".claude.json").write_text(
-        json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}), encoding="utf-8")
+        json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}), encoding="utf-8"
+    )
     code, text = run(tmp_path, "install")
     assert code == 0
     assert "Already set up for Claude Code." in text
@@ -613,6 +646,7 @@ def test_cli_routes_install(monkeypatch, capsys):
     def fake_run_command(action, client, *, print_only, yes):
         seen.update(action=action, client=client, print_only=print_only, yes=yes)
         return 0
+
     monkeypatch.setattr(mi, "run_command", fake_run_command)
     monkeypatch.setattr(home, "seed_home", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["sellbird", "mcp", "install", "codex", "--yes"])
@@ -650,7 +684,8 @@ def test_print_config_writes_nothing(tmp_path, capsys):
     assert '"mcpServers"' in config and mi.CODEX_MARKER in config
     assert config.splitlines()[-1] == (
         f"Any other MCP client: command {sys.executable}, args -P -m sellbird mcp, "
-        f"env SELLBIRD_HOME={mi.server_entry()['env']['SELLBIRD_HOME']}")
+        f"env SELLBIRD_HOME={mi.server_entry()['env']['SELLBIRD_HOME']}"
+    )
     first_json = config.split("\n\n")[0]
     assert json.loads(first_json) == {"mcpServers": {"sellbird": mi.server_entry()}}
 
@@ -664,6 +699,7 @@ def test_brain_codex_home_is_still_private():
 
 
 # ── private temp and backup files, parse before backup ──
+
 
 def test_bad_json_at_apply_time_leaves_no_backup(tmp_path):
     path = tmp_path / ".claude.json"
@@ -680,14 +716,14 @@ def test_backup_and_restore_files_are_created_private(tmp_path, monkeypatch):
     """Created 0o600 whatever the umask, before the original's mode is copied."""
     import os
     import shutil
+
     path = tmp_path / ".claude.json"
     path.write_text("{}", encoding="utf-8")
     path.chmod(0o644)
     monkeypatch.setattr(shutil, "copymode", lambda src, dst: None)  # see the creation mode
     old = os.umask(0)
     try:
-        mi.apply_change(mi.plan_claude(home=tmp_path, which=no_cli, runner=FakeRunner()),
-                        now=NOW)
+        mi.apply_change(mi.plan_claude(home=tmp_path, which=no_cli, runner=FakeRunner()), now=NOW)
         backup = tmp_path / backups(tmp_path)[0]
         assert backup.stat().st_mode & 0o777 == 0o600
         target = tmp_path / "restored.json"
@@ -710,8 +746,7 @@ def test_restore_keeps_the_originals_mode(tmp_path):
 
 def test_cli_remove_with_an_unreadable_file_afterwards_is_not_success(tmp_path, monkeypatch):
     path = tmp_path / ".claude.json"
-    path.write_text(json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}),
-                    encoding="utf-8")
+    path.write_text(json.dumps({"mcpServers": {"sellbird": mi.server_entry()}}), encoding="utf-8")
     claude = str(tmp_path / "bin" / "claude")
     runner = FakeRunner(claude_json=path)
     change = mi.plan_uninstall_claude(home=tmp_path, which=lambda name: claude, runner=runner)

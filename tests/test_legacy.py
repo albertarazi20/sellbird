@@ -16,7 +16,6 @@ import pytest
 import harvey
 import harvey.cli
 import sellbird.legacy as legacy
-from tests.test_dashboard_live_status import client, env  # noqa: F401  (fixtures)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -75,8 +74,10 @@ def test_waits_while_harvey_is_still_running(tmp_path, monkeypatch):
 
     notes = legacy.migrate_files(tmp_path)
 
-    assert notes == ["Harvey is still running here (process 4242). Stop it, then run "
-                     "Sellbird again to move its files over."]
+    assert notes == [
+        "Harvey is still running here (process 4242). Stop it, then run "
+        "Sellbird again to move its files over."
+    ]
     assert (tmp_path / "data" / "harvey.db").exists()
     assert not (tmp_path / "data" / "sellbird.db").exists()
 
@@ -96,8 +97,12 @@ def test_clears_a_dead_harveys_pidfile(tmp_path, monkeypatch):
 
 
 def test_harvey_settings_fill_in_unset_sellbird_ones():
-    env = {"HARVEY_HUMANIZER_SKILL": "/old/skill.md", "HARVEY_UID": "501",
-           "SELLBIRD_UID": "1000", "PATH": "/bin"}
+    env = {
+        "HARVEY_HUMANIZER_SKILL": "/old/skill.md",
+        "HARVEY_UID": "501",
+        "SELLBIRD_UID": "1000",
+        "PATH": "/bin",
+    }
 
     adopted = legacy.adopt_legacy_env(env)
 
@@ -110,8 +115,9 @@ def test_harvey_setting_reaches_a_module_that_reads_it_at_import():
     code = "import sellbird.humanize as h; print(h.SKILL_PATH)"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HARVEY_", "SELLBIRD_"))}
     env["HARVEY_HUMANIZER_SKILL"] = "/old/skill.md"
-    out = subprocess.run([sys.executable, "-c", code], env=env, cwd=ROOT,
-                         capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(
+        [sys.executable, "-c", code], env=env, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
     assert Path(out.strip()) == Path("/old/skill.md")  # Windows prints \old\skill.md
 
 
@@ -131,8 +137,9 @@ def test_old_command_says_it_moved_then_runs_sellbird(monkeypatch, capsys):
 
 @pytest.mark.parametrize("module", ["harvey", "sellbird"])
 def test_both_names_run_as_modules(module):
-    result = subprocess.run([sys.executable, "-m", module, "--help"], cwd=ROOT,
-                            capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, "-m", module, "--help"], cwd=ROOT, capture_output=True, text=True
+    )
     assert result.returncode == 0, result.stderr
     assert "sellbird" in result.stdout
     assert ("Harvey is now Sellbird" in result.stderr) == (module == "harvey")
@@ -141,8 +148,10 @@ def test_both_names_run_as_modules(module):
 def test_package_declares_both_commands():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert project["project"]["name"] == "sellbird"
-    assert project["project"]["scripts"] == {"sellbird": "sellbird.cli:main",
-                                             "harvey": "harvey.cli:main"}
+    assert project["project"]["scripts"] == {
+        "sellbird": "sellbird.cli:main",
+        "harvey": "harvey.cli:main",
+    }
     assert "harvey*" in project["tool"]["setuptools"]["packages"]["find"]["include"]
 
 
@@ -175,12 +184,12 @@ def test_no_notice_when_every_file_was_left_alone(tmp_path):
     assert not legacy.welcome_pending(tmp_path)
 
 
-def test_the_dashboard_shows_the_notice_until_dismissed(client, tmp_path, monkeypatch):
+def test_the_dashboard_shows_the_notice_until_dismissed(env_client, tmp_path, monkeypatch):
     root = tmp_path / "install"
     root.mkdir()
     _harvey_install(root)
     legacy.migrate_files(root)
     monkeypatch.setattr(legacy, "PROJECT_ROOT", root)
-    assert client.get("/api/rename-notice").json() == {"show": True}
-    assert client.post("/api/rename-notice/dismiss").json()["success"]
-    assert client.get("/api/rename-notice").json() == {"show": False}
+    assert env_client.get("/api/rename-notice").json() == {"show": True}
+    assert env_client.post("/api/rename-notice/dismiss").json()["success"]
+    assert env_client.get("/api/rename-notice").json() == {"show": False}

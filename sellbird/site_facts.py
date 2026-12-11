@@ -54,16 +54,16 @@ async def site_facts(state, company_id: str) -> list[str]:
         facts.append(
             "  - Their homepage has no JSON-LD structured data (schema.org markup), "
             "so search engines get less to show about them, such as opening hours, "
-            "contact details or reviews")
+            "contact details or reviews"
+        )
     age = current.get("BLOG_STALE")
     if age is not None and age >= STALE_DAYS:
-        facts.append(
-            f"  - The newest date in their sitemap.xml is about {int(age)} days old")
+        facts.append(f"  - The newest date in their sitemap.xml is about {int(age)} days old")
     pages = current.get("SITE_PAGE_COUNT")
     if pages is not None and 0 < pages <= THIN_PAGES:
         facts.append(f"  - Their sitemap.xml lists only {int(pages)} page(s)")
     if current.get("BLOCKS_AI_CRAWLERS") == 1:
         facts.append(
-            "  - Their robots.txt blocks AI crawlers, so AI search answers can't "
-            "read their site")
+            "  - Their robots.txt blocks AI crawlers, so AI search answers can't read their site"
+        )
     return [HEADER] + facts if facts else []

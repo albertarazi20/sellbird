@@ -25,14 +25,23 @@ def _text_io_without_encoding(tree):
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         if name not in ("open", "read_text", "write_text"):
             continue
-        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and \
-                func.value.id in ("os", "webbrowser", "aiosqlite", "sqlite3"):
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id in ("os", "webbrowser", "aiosqlite", "sqlite3")
+        ):
             continue
         if any(k.arg == "encoding" for k in node.keywords):
             continue
         mode = next((a.value for a in node.args[1:2] if isinstance(a, ast.Constant)), None)
-        mode = next((k.value.value for k in node.keywords
-                     if k.arg == "mode" and isinstance(k.value, ast.Constant)), mode)
+        mode = next(
+            (
+                k.value.value
+                for k in node.keywords
+                if k.arg == "mode" and isinstance(k.value, ast.Constant)
+            ),
+            mode,
+        )
         if name == "open" and isinstance(mode, str) and "b" in mode:
             continue
         yield node.lineno
@@ -50,11 +59,12 @@ def test_every_text_file_is_read_and_written_as_utf8():
 
 
 def test_config_and_prompts_with_non_ascii_text_load(tmp_path, monkeypatch):
-    from sellbird.brain import Brain
+    import yaml
+
     import sellbird.brain as brain_mod
+    from sellbird.brain import Brain
     from sellbird.config import load_config
 
-    import yaml
     data = yaml.safe_load((SELLBIRD.parent / "sellbird.yaml").read_text(encoding="utf-8"))
     data["persona"]["company"] = "Acme — Studio ★"
     config = tmp_path / "sellbird.yaml"
@@ -68,6 +78,7 @@ def test_config_and_prompts_with_non_ascii_text_load(tmp_path, monkeypatch):
 
 
 # ── Finding the Claude CLI on Windows ──
+
 
 def _npm_install(tmp_path, with_native=True):
     shim = tmp_path / "npm" / "claude.CMD"
@@ -115,10 +126,21 @@ def test_the_shim_is_read_for_where_it_points(tmp_path, monkeypatch):
     # pnpm/yarn keep the package somewhere else; the shim says where.
     shim = tmp_path / "pnpm" / "claude.CMD"
     shim.parent.mkdir()
-    shim.write_text('@ECHO off\r\n"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\'
-                    'claude-code\\bin\\claude.exe"   %*\r\n', encoding="utf-8")
-    native = shim.parent / "global" / "5" / "node_modules" / "@anthropic-ai" / "claude-code" \
-        / "bin" / "claude.exe"
+    shim.write_text(
+        '@ECHO off\r\n"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\'
+        'claude-code\\bin\\claude.exe"   %*\r\n',
+        encoding="utf-8",
+    )
+    native = (
+        shim.parent
+        / "global"
+        / "5"
+        / "node_modules"
+        / "@anthropic-ai"
+        / "claude-code"
+        / "bin"
+        / "claude.exe"
+    )
     native.parent.mkdir(parents=True)
     native.write_bytes(b"MZ" + bytes(8190))
     monkeypatch.setattr(claude_runtime, "_PLATFORM", "win32")
@@ -126,11 +148,14 @@ def test_the_shim_is_read_for_where_it_points(tmp_path, monkeypatch):
     assert Path(real_find_claude()) == native
 
 
-@pytest.mark.parametrize("platform, found", [
-    ("win32", r"C:\Users\me\.local\bin\claude.exe"),
-    ("darwin", "/usr/local/bin/claude"),
-    ("linux", "/home/me/.local/bin/claude"),
-])
+@pytest.mark.parametrize(
+    "platform, found",
+    [
+        ("win32", r"C:\Users\me\.local\bin\claude.exe"),
+        ("darwin", "/usr/local/bin/claude"),
+        ("linux", "/home/me/.local/bin/claude"),
+    ],
+)
 def test_other_installs_are_used_as_found(platform, found, monkeypatch):
     monkeypatch.setattr(claude_runtime, "_PLATFORM", platform)
     monkeypatch.setattr(claude_runtime.shutil, "which", lambda *a, **k: found)
@@ -145,10 +170,12 @@ def test_not_installed_is_still_none(monkeypatch):
 
 # ── Console output ──
 
+
 def test_cli_output_never_crashes_on_a_legacy_code_page():
     # The dashboard runs `sellbird run` with output going to a log file, which
     # Windows opens in cp1252: "⚠" or "→" in a message would crash print().
     from sellbird.textio import utf8_stdio
+
     raw = io.BytesIO()
     stream = io.TextIOWrapper(raw, encoding="cp1252")
     utf8_stdio(stream)
@@ -171,6 +198,7 @@ def test_installing_the_missing_executable_changes_the_fingerprint(tmp_path, mon
 def test_files_saved_in_the_old_windows_code_page_still_load(tmp_path, caplog):
     # Before this fix, Sellbird on Windows saved trained skills as cp1252.
     from sellbird.textio import read_user_text
+
     old = tmp_path / "product_knowledge.md"
     old.write_bytes("We\u2019re a caf\u00e9 \u2014 fast.".encode("cp1252"))
     text = read_user_text(old)
@@ -183,13 +211,16 @@ def test_files_saved_in_the_old_windows_code_page_still_load(tmp_path, caplog):
 
 def test_a_cp1252_config_loads(tmp_path):
     import yaml
+
     from sellbird.config import load_config
+
     data = yaml.safe_load((SELLBIRD.parent / "sellbird.yaml").read_text(encoding="utf-8"))
     data["persona"]["company"] = "Caf\u00e9 \u2014 Studio"
     config = tmp_path / "sellbird.yaml"
     config.write_bytes(yaml.safe_dump(data, allow_unicode=True).encode("cp1252"))
     company = load_config(str(config)).persona.company
     import locale
+
     if locale.getencoding().lower() in ("cp1252", "windows-1252"):
         assert company == "Caf\u00e9 \u2014 Studio"  # Windows CI, even in UTF-8 mode
     else:
@@ -198,20 +229,28 @@ def test_a_cp1252_config_loads(tmp_path):
 
 # Shim texts as npm's cmd-shim 9 and pnpm's @zkochan/cmd-shim write them.
 SHIMS = {
-    "npm": ('@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
-            'SETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code'
-            '\\bin\\claude.exe"   %*\r\n',
-            "node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
-    "pnpm": ('@SETLOCAL\r\n@"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code'
-             '\\bin\\claude.exe"   %*\r\n',
-             "global/5/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
-    "yarn": ('@"%~dp0\\..\\Data\\global\\node_modules\\@anthropic-ai\\claude-code\\bin'
-             '\\claude.exe"   %*\r\n',
-             "../Data/global/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+    "npm": (
+        "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n"
+        'SETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code'
+        '\\bin\\claude.exe"   %*\r\n',
+        "node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+    ),
+    "pnpm": (
+        '@SETLOCAL\r\n@"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code'
+        '\\bin\\claude.exe"   %*\r\n',
+        "global/5/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+    ),
+    "yarn": (
+        '@"%~dp0\\..\\Data\\global\\node_modules\\@anthropic-ai\\claude-code\\bin'
+        '\\claude.exe"   %*\r\n',
+        "../Data/global/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+    ),
     # An older JS-era shim also names node.exe first: never picked.
-    "node-first": ('@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  '
-                   '"%~dp0\\node_modules\\x\\claude.exe" %*\r\n)\r\n',
-                   "node_modules/x/claude.exe"),
+    "node-first": (
+        '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  '
+        '"%~dp0\\node_modules\\x\\claude.exe" %*\r\n)\r\n',
+        "node_modules/x/claude.exe",
+    ),
 }
 
 
@@ -226,14 +265,20 @@ def test_shim_targets(kind, tmp_path):
 
 def test_a_shim_pointing_to_another_drive(tmp_path):
     shim = tmp_path / "claude.cmd"
-    shim.write_text('@"D:\\pnpm\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\bin'
-                    '\\claude.exe"   %*\r\n', encoding="utf-8")
-    assert str(claude_runtime._shim_target(shim)).replace("\\", "/") == \
-        "D:/pnpm/global/5/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    shim.write_text(
+        '@"D:\\pnpm\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\bin'
+        '\\claude.exe"   %*\r\n',
+        encoding="utf-8",
+    )
+    assert (
+        str(claude_runtime._shim_target(shim)).replace("\\", "/")
+        == "D:/pnpm/global/5/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    )
 
 
 def test_windows_line_endings_read_as_newlines(tmp_path):
     from sellbird.textio import read_user_text
+
     f = tmp_path / "skill.md"
     f.write_bytes(b"# Humanizer\r\nCut the tells.\r\n")
     assert read_user_text(f) == "# Humanizer\nCut the tells.\n"

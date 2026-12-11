@@ -23,10 +23,10 @@ class Graph:
     def __init__(self):
         self.requests = []
         self.inbox = []
-        self.fail = {}          # (method, path suffix) -> status
+        self.fail = {}  # (method, path suffix) -> status
         self.drafts = 0
-        self.pages = {}         # inbox page number -> httpx.Response, or a dict
-                                # merged into that page's normal JSON body
+        self.pages = {}  # inbox page number -> httpx.Response, or a dict
+        # merged into that page's normal JSON body
 
     def __call__(self, request: httpx.Request):
         self.requests.append(request)
@@ -36,33 +36,48 @@ class Graph:
             if m == method and path.endswith(suffix):
                 return httpx.Response(status, json={"error": {"code": "boom"}})
         if request.url.host == "login.microsoftonline.com":
-            return httpx.Response(200, json={
-                "access_token": "at-1", "expires_in": 3600, "refresh_token": "rt-2",
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "at-1",
+                    "expires_in": 3600,
+                    "refresh_token": "rt-2",
+                },
+            )
         if path == "/v1.0/me":
             return httpx.Response(200, json={"mail": "Owner@sender.example"})
         if path == "/v1.0/me/messages" and method == "POST":
             self.drafts += 1
-            return httpx.Response(201, json={
-                "id": f"draft{self.drafts}",
-                "internetMessageId": f"<draft{self.drafts}@sender.example>",
-                "conversationId": "conv1",
-            })
+            return httpx.Response(
+                201,
+                json={
+                    "id": f"draft{self.drafts}",
+                    "internetMessageId": f"<draft{self.drafts}@sender.example>",
+                    "conversationId": "conv1",
+                },
+            )
         if path.endswith("/createReply"):
             self.drafts += 1
-            return httpx.Response(201, json={
-                "id": f"reply{self.drafts}",
-                "internetMessageId": f"<reply{self.drafts}@sender.example>",
-                "conversationId": "conv9",
-            })
+            return httpx.Response(
+                201,
+                json={
+                    "id": f"reply{self.drafts}",
+                    "internetMessageId": f"<reply{self.drafts}@sender.example>",
+                    "conversationId": "conv9",
+                },
+            )
         if path.endswith("/attachments") and method == "POST":
             return httpx.Response(201, json={"id": "att1"})
         if method == "PATCH" or method == "DELETE":
-            return httpx.Response(200 if method == "PATCH" else 204, json={} if method == "PATCH" else None)
+            return httpx.Response(
+                200 if method == "PATCH" else 204, json={} if method == "PATCH" else None
+            )
         if path.endswith("/send"):
             return httpx.Response(202)
-        if path in ("/v1.0/me/mailFolders/inbox/messages",
-                    "/v1.0/me/mailFolders('inbox')/messages"):
+        if path in (
+            "/v1.0/me/mailFolders/inbox/messages",
+            "/v1.0/me/mailFolders('inbox')/messages",
+        ):
             return self._inbox_page(request)
         return httpx.Response(404, json={"error": {"code": "notFound"}})
 
@@ -73,7 +88,7 @@ class Graph:
         top = int(params.get("$top") or params.get("t") or 50)
         skip = int(params.get("$skip", 0))
         page = skip // top + 1
-        body = {"value": self.inbox[skip:skip + top]}
+        body = {"value": self.inbox[skip : skip + top]}
         if skip + top < len(self.inbox):
             body["@odata.nextLink"] = (
                 "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages"
@@ -85,19 +100,27 @@ class Graph:
         return httpx.Response(200, json={**body, **(override or {})})
 
     def calls(self):
-        return [(r.method, r.url.path) for r in self.requests
-                if r.url.host == "graph.microsoft.com"]
+        return [
+            (r.method, r.url.path) for r in self.requests if r.url.host == "graph.microsoft.com"
+        ]
 
     def inbox_requests(self):
-        return [r for r in self.requests
-                if r.url.path.endswith(("/inbox/messages", "('inbox')/messages"))]
+        return [
+            r
+            for r in self.requests
+            if r.url.path.endswith(("/inbox/messages", "('inbox')/messages"))
+        ]
 
 
 def message(i, sender="someone@elsewhere.example", body="hello"):
-    return {"id": f"m{i}", "subject": f"note {i}",
-            "from": {"emailAddress": {"address": sender}},
-            "body": {"content": body}, "internetMessageId": f"<{i}@elsewhere.example>",
-            "receivedDateTime": "2026-10-14T15:00:00Z"}
+    return {
+        "id": f"m{i}",
+        "subject": f"note {i}",
+        "from": {"emailAddress": {"address": sender}},
+        "body": {"content": body},
+        "internetMessageId": f"<{i}@elsewhere.example>",
+        "receivedDateTime": "2026-10-14T15:00:00Z",
+    }
 
 
 @pytest.fixture
@@ -139,8 +162,11 @@ async def test_new_email_is_drafted_then_sent_as_plain_text(graph):
         ("POST", "/v1.0/me/messages"),
         ("POST", "/v1.0/me/messages/draft1/send"),
     ]
-    [draft] = [json.loads(r.content) for r in graph.requests
-               if r.method == "POST" and r.url.path == "/v1.0/me/messages"]
+    [draft] = [
+        json.loads(r.content)
+        for r in graph.requests
+        if r.method == "POST" and r.url.path == "/v1.0/me/messages"
+    ]
     assert draft["body"] == {"contentType": "Text", "content": "Hi Jane."}
     assert draft["toRecipients"] == [{"emailAddress": {"address": "jane@acme.com"}}]
 
@@ -148,8 +174,11 @@ async def test_new_email_is_drafted_then_sent_as_plain_text(graph):
 @pytest.mark.asyncio
 async def test_reply_is_threaded_with_create_reply(graph):
     result = await provider(graph).send_email(
-        "jane@acme.com", "Re: booking", "Tuesday works.",
-        thread_ref="AAMk-their-message", in_reply_to="<r1@acme.com>",
+        "jane@acme.com",
+        "Re: booking",
+        "Tuesday works.",
+        thread_ref="AAMk-their-message",
+        in_reply_to="<r1@acme.com>",
     )
 
     assert result.ok and result.message_id == "<reply1@sender.example>"
@@ -168,7 +197,10 @@ async def test_reply_is_threaded_with_create_reply(graph):
 async def test_reply_to_a_deleted_message_is_sent_unthreaded(graph):
     graph.fail[("POST", "/createReply")] = 404
     result = await provider(graph).send_email(
-        "jane@acme.com", "Re: booking", "Tuesday works.", thread_ref="gone",
+        "jane@acme.com",
+        "Re: booking",
+        "Tuesday works.",
+        thread_ref="gone",
     )
 
     assert result.ok
@@ -197,22 +229,27 @@ async def test_a_send_that_may_have_gone_out_keeps_the_draft(graph):
 
 def signed_config(logo):
     from types import SimpleNamespace
+
     from sellbird.config import SignatureConfig
+
     return SimpleNamespace(
         persona=SimpleNamespace(email="owner@sender.example", company="Acme"),
-        channels=SimpleNamespace(email=SimpleNamespace(
-            signature=SignatureConfig(logo=str(logo), direction="rtl"))),
+        channels=SimpleNamespace(
+            email=SimpleNamespace(signature=SignatureConfig(logo=str(logo), direction="rtl"))
+        ),
     )
 
 
 def signed_provider(graph, logo):
-    return MicrosoftProvider(config=signed_config(logo), env=Env(),
-                             transport=httpx.MockTransport(graph))
+    return MicrosoftProvider(
+        config=signed_config(logo), env=Env(), transport=httpx.MockTransport(graph)
+    )
 
 
 @pytest.mark.asyncio
 async def test_signature_sends_html_with_the_logo_inline(graph, tmp_path):
-    from tests.test_signature import png
+    from tests.helpers.images import png
+
     logo = tmp_path / "logo.png"
     logo.write_bytes(png(200, 100))
 
@@ -225,8 +262,11 @@ async def test_signature_sends_html_with_the_logo_inline(graph, tmp_path):
         ("POST", "/v1.0/me/messages/draft1/attachments"),  # before it's sent
         ("POST", "/v1.0/me/messages/draft1/send"),
     ]
-    posts = [json.loads(r.content) for r in graph.requests
-             if r.url.host == "graph.microsoft.com" and r.method == "POST" and r.content]
+    posts = [
+        json.loads(r.content)
+        for r in graph.requests
+        if r.url.host == "graph.microsoft.com" and r.method == "POST" and r.content
+    ]
     draft, attachment = posts[0], posts[1]
     assert draft["body"]["contentType"] == "HTML"
     assert "Hi Jane." in draft["body"]["content"]
@@ -238,12 +278,14 @@ async def test_signature_sends_html_with_the_logo_inline(graph, tmp_path):
 
 @pytest.mark.asyncio
 async def test_signed_reply_carries_the_logo_too(graph, tmp_path):
-    from tests.test_signature import png
+    from tests.helpers.images import png
+
     logo = tmp_path / "logo.png"
     logo.write_bytes(png(200, 100))
 
     result = await signed_provider(graph, logo).send_email(
-        "jane@acme.com", "Re: booking", "Tuesday works.", thread_ref="AAMk-their-message")
+        "jane@acme.com", "Re: booking", "Tuesday works.", thread_ref="AAMk-their-message"
+    )
 
     assert result.ok
     assert graph.calls()[-2:] == [
@@ -257,7 +299,8 @@ async def test_signed_reply_carries_the_logo_too(graph, tmp_path):
 @pytest.mark.asyncio
 async def test_unusable_logo_sends_nothing(graph, tmp_path):
     result = await signed_provider(graph, tmp_path / "missing.png").send_email(
-        "jane@acme.com", "booking", "Hi Jane.")
+        "jane@acme.com", "booking", "Hi Jane."
+    )
 
     assert not result.ok and result.error.startswith("signature:")
     assert graph.calls() == []  # no draft, so nothing to clean up either
@@ -266,18 +309,29 @@ async def test_unusable_logo_sends_nothing(graph, tmp_path):
 @pytest.mark.asyncio
 async def test_inbox_is_read_without_changing_it(graph):
     graph.inbox = [
-        {"id": "m1", "subject": "Re: booking",
-         "from": {"emailAddress": {"address": "Jane@Acme.com"}},
-         "body": {"contentType": "text", "content": "Sounds good."},
-         "internetMessageId": "<r1@acme.com>", "conversationId": "c1",
-         "receivedDateTime": "2026-10-14T15:00:00Z",
-         "internetMessageHeaders": [{"name": "In-Reply-To", "value": "<draft1@sender.example>"}]},
-        {"id": "m2", "subject": "Undeliverable: booking",
-         "from": {"emailAddress": {"address": "postmaster@sender.example"}},
-         "body": {"content": "couldn't be delivered"},
-         "internetMessageHeaders": [{"name": "In-Reply-To", "value": "<draft2@sender.example>"}]},
-        {"id": "m3", "subject": "note to self",
-         "from": {"emailAddress": {"address": "owner@sender.example"}}, "body": {"content": "x"}},
+        {
+            "id": "m1",
+            "subject": "Re: booking",
+            "from": {"emailAddress": {"address": "Jane@Acme.com"}},
+            "body": {"contentType": "text", "content": "Sounds good."},
+            "internetMessageId": "<r1@acme.com>",
+            "conversationId": "c1",
+            "receivedDateTime": "2026-10-14T15:00:00Z",
+            "internetMessageHeaders": [{"name": "In-Reply-To", "value": "<draft1@sender.example>"}],
+        },
+        {
+            "id": "m2",
+            "subject": "Undeliverable: booking",
+            "from": {"emailAddress": {"address": "postmaster@sender.example"}},
+            "body": {"content": "couldn't be delivered"},
+            "internetMessageHeaders": [{"name": "In-Reply-To", "value": "<draft2@sender.example>"}],
+        },
+        {
+            "id": "m3",
+            "subject": "note to self",
+            "from": {"emailAddress": {"address": "owner@sender.example"}},
+            "body": {"content": "x"},
+        },
     ]
     replies = await provider(graph).get_replies()
 
@@ -285,7 +339,7 @@ async def test_inbox_is_read_without_changing_it(graph):
     jane, bounce = replies
     assert jane.from_email == "jane@acme.com"
     assert jane.body == "Sounds good."
-    assert jane.thread_ref == "m1"           # what createReply needs
+    assert jane.thread_ref == "m1"  # what createReply needs
     assert jane.in_reply_to == "<draft1@sender.example>"
     assert bounce.is_bounce and bounce.in_reply_to == "<draft2@sender.example>"
 
@@ -315,9 +369,10 @@ async def test_not_authorized_raises(graph):
 async def test_handler_holds_sends_when_graph_is_down(graph, tmp_path):
     """End to end with the handler: a Graph outage is a failed read."""
     import os
+
     from sellbird.agents.handler import Handler
     from sellbird.state import StateManager
-    from tests.test_outbox_native import Cfg, StubBrain
+    from tests.helpers.outbox import Cfg, StubBrain
 
     class E(Env):
         instantly_api_key = ""
@@ -333,7 +388,7 @@ async def test_handler_holds_sends_when_graph_is_down(graph, tmp_path):
 
 def test_registry_builds_the_microsoft_provider():
     from sellbird.integrations.mail_provider import NATIVE_PROVIDERS, get_mail_provider
-    from tests.test_outbox_native import Cfg
+    from tests.helpers.outbox import Cfg
 
     class MsCfg(Cfg):
         class channels(Cfg.channels):
@@ -410,17 +465,29 @@ async def test_empty_inbox_is_an_empty_list(graph):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("response", [
-    httpx.Response(200, content=b"<html>not json</html>"),
-    httpx.Response(200, content=b'{"value": ['),
-    httpx.Response(200, json=[{"id": "m1"}]),
-    httpx.Response(200, json="value"),
-    httpx.Response(200, json={}),
-    httpx.Response(200, json={"value": None}),
-    httpx.Response(200, json={"value": {"id": "m1"}}),
-    httpx.Response(200),
-], ids=["html", "truncated", "list", "string", "no-value", "null-value",
-        "object-value", "empty-200"])
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, content=b"<html>not json</html>"),
+        httpx.Response(200, content=b'{"value": ['),
+        httpx.Response(200, json=[{"id": "m1"}]),
+        httpx.Response(200, json="value"),
+        httpx.Response(200, json={}),
+        httpx.Response(200, json={"value": None}),
+        httpx.Response(200, json={"value": {"id": "m1"}}),
+        httpx.Response(200),
+    ],
+    ids=[
+        "html",
+        "truncated",
+        "list",
+        "string",
+        "no-value",
+        "null-value",
+        "object-value",
+        "empty-200",
+    ],
+)
 async def test_malformed_first_page_raises(graph, response):
     graph.pages[1] = response
     with pytest.raises(GraphError):
@@ -428,23 +495,39 @@ async def test_malformed_first_page_raises(graph, response):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("override", [
-    httpx.Response(500, json={"error": {"code": "boom"}}),
-    httpx.Response(200, content=b"not json"),
-    httpx.Response(200, json=["m51"]),
-    {"value": None},
-    {"value": [message(50), "not a message"]},
-    {"value": [{**message(50), "id": None}]},
-    {"value": [{**message(50), "from": "jane@acme.com"}]},
-    {"value": [{**message(50), "from": {"emailAddress": {"address": 7}}}]},
-    {"value": [{**message(50), "body": "text"}]},
-    {"value": [{**message(50), "internetMessageHeaders": {"In-Reply-To": "x"}}]},
-    {"value": [{**message(50), "internetMessageHeaders": [{"name": 1}]}]},
-    {"@odata.nextLink": 42},
-    {"@odata.nextLink": ""},
-], ids=["http-500", "not-json", "list", "null-value", "non-object-message",
-        "no-id", "from-string", "address-number", "body-string", "headers-object",
-        "header-name-number", "nextlink-number", "nextlink-empty"])
+@pytest.mark.parametrize(
+    "override",
+    [
+        httpx.Response(500, json={"error": {"code": "boom"}}),
+        httpx.Response(200, content=b"not json"),
+        httpx.Response(200, json=["m51"]),
+        {"value": None},
+        {"value": [message(50), "not a message"]},
+        {"value": [{**message(50), "id": None}]},
+        {"value": [{**message(50), "from": "jane@acme.com"}]},
+        {"value": [{**message(50), "from": {"emailAddress": {"address": 7}}}]},
+        {"value": [{**message(50), "body": "text"}]},
+        {"value": [{**message(50), "internetMessageHeaders": {"In-Reply-To": "x"}}]},
+        {"value": [{**message(50), "internetMessageHeaders": [{"name": 1}]}]},
+        {"@odata.nextLink": 42},
+        {"@odata.nextLink": ""},
+    ],
+    ids=[
+        "http-500",
+        "not-json",
+        "list",
+        "null-value",
+        "non-object-message",
+        "no-id",
+        "from-string",
+        "address-number",
+        "body-string",
+        "headers-object",
+        "header-name-number",
+        "nextlink-number",
+        "nextlink-empty",
+    ],
+)
 async def test_a_bad_later_page_fails_the_whole_read(graph, override):
     graph.inbox = [message(i) for i in range(120)]
     graph.pages[2] = override
@@ -453,27 +536,47 @@ async def test_a_bad_later_page_fails_the_whole_read(graph, override):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("link", [
-    "http://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://evil.example/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://graph.microsoft.com.evil.example/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://graph.microsoft.com@evil.example/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://user:pass@graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://graph.microsoft.com:8443/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50#frag",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50#",
-    "https://graph.microsoft.com\\@evil.example/v1.0/me/mailFolders/inbox/messages?x=1",
-    "https://graph.microsoft.com/v1.0/me/messages?%24skip=50",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/m1/send?x=1",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/../../../sendMail?x=1",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox%2Fmessages?x=1",
-    "https://graph.microsoft.com/beta/me/mailFolders/inbox/messages?%24skip=50",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages",
-    "/v1.0/me/mailFolders/inbox/messages?%24skip=50",
-    "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?a=1\r\nX-Evil: 1",
-], ids=["http", "off-origin", "suffix-host", "userinfo-host", "credentials", "port",
-        "fragment", "empty-fragment", "backslash", "other-path", "send-path",
-        "dot-segments", "encoded-slash", "beta", "no-query", "relative", "crlf"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://evil.example/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://graph.microsoft.com.evil.example/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://graph.microsoft.com@evil.example/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://user:pass@graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://graph.microsoft.com:8443/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50#frag",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24skip=50#",
+        "https://graph.microsoft.com\\@evil.example/v1.0/me/mailFolders/inbox/messages?x=1",
+        "https://graph.microsoft.com/v1.0/me/messages?%24skip=50",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/m1/send?x=1",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/../../../sendMail?x=1",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox%2Fmessages?x=1",
+        "https://graph.microsoft.com/beta/me/mailFolders/inbox/messages?%24skip=50",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages",
+        "/v1.0/me/mailFolders/inbox/messages?%24skip=50",
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?a=1\r\nX-Evil: 1",
+    ],
+    ids=[
+        "http",
+        "off-origin",
+        "suffix-host",
+        "userinfo-host",
+        "credentials",
+        "port",
+        "fragment",
+        "empty-fragment",
+        "backslash",
+        "other-path",
+        "send-path",
+        "dot-segments",
+        "encoded-slash",
+        "beta",
+        "no-query",
+        "relative",
+        "crlf",
+    ],
+)
 async def test_hostile_next_link_is_refused_before_any_request(graph, link):
     graph.inbox = [message(i) for i in range(60)]
     graph.pages[1] = {"@odata.nextLink": link}
@@ -482,11 +585,14 @@ async def test_hostile_next_link_is_refused_before_any_request(graph, link):
 
     # Only the first page went out; nothing (and no token) followed the link.
     assert len(graph.inbox_requests()) == 1
-    assert all(r.url.host in ("graph.microsoft.com", "login.microsoftonline.com")
-               for r in graph.requests)
+    assert all(
+        r.url.host in ("graph.microsoft.com", "login.microsoftonline.com") for r in graph.requests
+    )
     graph_requests = [r for r in graph.requests if r.url.host == "graph.microsoft.com"]
     assert [r.url.path for r in graph_requests] == [
-        "/v1.0/me", "/v1.0/me/mailFolders/inbox/messages"]
+        "/v1.0/me",
+        "/v1.0/me/mailFolders/inbox/messages",
+    ]
 
 
 @pytest.mark.asyncio
@@ -494,20 +600,27 @@ async def test_hostile_next_link_is_refused_before_any_request(graph, link):
 async def test_next_link_in_odata_key_form_is_followed(graph, folder):
     # Live Graph writes the inbox as mailFolders('inbox') in its nextLink.
     graph.inbox = [message(i) for i in range(60)]
-    graph.pages[1] = {"@odata.nextLink": (
-        f"https://graph.microsoft.com/v1.0/me/{folder}/messages"
-        "?%24select=id&%24top=50&%24skip=50")}
+    graph.pages[1] = {
+        "@odata.nextLink": (
+            f"https://graph.microsoft.com/v1.0/me/{folder}/messages"
+            "?%24select=id&%24top=50&%24skip=50"
+        )
+    }
     replies = await provider(graph).get_replies()
     assert len(replies) == 60
     assert len(graph.inbox_requests()) == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("link", [
-    "https://graph.microsoft.com/v1.0/me/mailFolders('sentitems')/messages?%24skip=50",
-    "https://graph.microsoft.com/v1.0/me/mailFolders('inbox')/messages/m1/send?x=1",
-    "https://graph.microsoft.com/v1.0/me/mailFolders('inbox')/messages",
-], ids=["other-folder", "send-path", "no-query"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://graph.microsoft.com/v1.0/me/mailFolders('sentitems')/messages?%24skip=50",
+        "https://graph.microsoft.com/v1.0/me/mailFolders('inbox')/messages/m1/send?x=1",
+        "https://graph.microsoft.com/v1.0/me/mailFolders('inbox')/messages",
+    ],
+    ids=["other-folder", "send-path", "no-query"],
+)
 async def test_odata_key_form_still_refuses_other_paths(graph, link):
     graph.inbox = [message(i) for i in range(60)]
     graph.pages[1] = {"@odata.nextLink": link}
@@ -532,8 +645,9 @@ async def test_next_link_back_to_the_first_page_is_refused(graph):
     def self_link(request):
         if request.url.path.endswith("/inbox/messages"):
             graph.requests.append(request)
-            return httpx.Response(200, json={
-                "value": [message(0)], "@odata.nextLink": str(request.url)})
+            return httpx.Response(
+                200, json={"value": [message(0)], "@odata.nextLink": str(request.url)}
+            )
         return graph(request)
 
     p = MicrosoftProvider(config=None, env=Env(), transport=httpx.MockTransport(self_link))
@@ -611,15 +725,22 @@ async def test_malformed_identity_response_raises(graph):
 
 async def _handler_with_prospect(tmp_path, graph):
     import os
+
     from sellbird.state import StateManager
-    from tests.test_outbox_native import _now_iso, make_handler, seed_prospect
+    from tests.helpers.outbox import make_handler, now_iso, seed_prospect
 
     state = StateManager(os.path.join(tmp_path, "t.db"))
     await state.init_db()
     pid = await seed_prospect(state, email="jane@acme.com", status="contacted")
     await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.com", subject="s2", body="b",
-        send_at=_now_iso(), status="approved", campaign_id="c1", step=2,
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="s2",
+        body="b",
+        send_at=now_iso(),
+        status="approved",
+        campaign_id="c1",
+        step=2,
     )
     return state, pid, make_handler(state, provider(graph))
 
@@ -637,11 +758,15 @@ async def test_unsubscribe_on_a_later_page_is_honored(graph, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("override", [
-    httpx.Response(503, headers={"Retry-After": "60"}),
-    httpx.Response(200, content=b"not json"),
-    {"value": "nope"},
-], ids=["outage", "not-json", "bad-value"])
+@pytest.mark.parametrize(
+    "override",
+    [
+        httpx.Response(503, headers={"Retry-After": "60"}),
+        httpx.Response(200, content=b"not json"),
+        {"value": "nope"},
+    ],
+    ids=["outage", "not-json", "bad-value"],
+)
 async def test_bad_later_page_holds_sends_and_handles_nothing(graph, tmp_path, override):
     graph.inbox = [message(i) for i in range(60)]
     graph.inbox[3] = message(3, sender="jane@acme.com", body="Please unsubscribe me.")

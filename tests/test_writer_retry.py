@@ -11,57 +11,16 @@ provider outage is not the model's fault and never counts as an attempt.
 from types import SimpleNamespace
 
 import pytest
-import pytest_asyncio
 
 from sellbird.agents.writer import MAX_WRITE_ATTEMPTS, Writer
 from sellbird.main import decide_next_action
-from sellbird.models.prospect import Prospect
-from sellbird.state import StateManager
-
-GOOD = [{"step": 1, "subject": "quick one", "body": "Hi {{first_name}}, who answers at {{company}}?",
-         "delay_days": 0}]
-
-
-class FakeBrain:
-    def __init__(self, reply=None, paused=""):
-        self.reply = reply
-        self.paused_reason = paused
-        self.calls = 0
-
-    def load_skills_for_agent(self, name):
-        return ""
-
-    def load_prompt(self, name, **kw):
-        return "prompt"
-
-    async def think_json(self, prompt, **kw):
-        self.calls += 1
-        return None if self.paused_reason else self.reply
-
+from tests.helpers.writer import GOOD, FakeBrain, add, status
 
 CONFIG = SimpleNamespace(
     channels=SimpleNamespace(email=SimpleNamespace(provider="instantly", require_approval=False)),
     product=SimpleNamespace(name="P", description="D", key_benefits=[], pricing=""),
     persona=SimpleNamespace(name="S", company="C", role="R", tone="t"),
 )
-
-
-@pytest_asyncio.fixture
-async def state(tmp_path):
-    state = StateManager(str(tmp_path / "w.db"))
-    await state.init_db()
-    return state
-
-
-async def add(state, n):
-    return await state.add_prospect(Prospect(
-        first_name=f"P{n}", last_name="Doe", title="Owner", company=f"Co{n}",
-        industry="Roofing", email=f"p{n}@co{n}.test", email_status="verified",
-    ))
-
-
-async def status(state, pid):
-    return (await state.get_prospect(pid)).status
 
 
 @pytest.mark.asyncio
@@ -132,6 +91,7 @@ async def test_an_empty_reply_is_an_outage_not_a_bad_draft(state):
 async def test_the_real_brain_reports_whether_the_model_replied(state, monkeypatch):
     from sellbird.brain import Brain
     from sellbird.config import BrainConfig
+
     brain = Brain(state, BrainConfig())
 
     async def silent(*a, **kw):
@@ -168,6 +128,7 @@ class _ClaudeProcess:
 
     async def communicate(self, data=None):
         import json
+
         return json.dumps(self.payload).encode(), b""
 
 

@@ -72,7 +72,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -260,18 +260,28 @@ class PreclearedClient:
             facts["recipient_name"] = name
         return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
-    async def clear(self, to_email: str, state, country: str = "",
-                    company: str = "", name: str = "") -> Clearance:
+    async def clear(
+        self, to_email: str, state, country: str = "", company: str = "", name: str = ""
+    ) -> Clearance:
         """Return the verdict for one address, from the cache when possible."""
         cached = await self.cached(to_email, state, country, company=company, name=name)
-        return cached if cached is not None else await self.check(to_email, state, country, company=company, name=name)
+        return (
+            cached
+            if cached is not None
+            else await self.check(to_email, state, country, company=company, name=name)
+        )
 
-    async def cached(self, to_email: str, state, country: str = "",
-                    company: str = "", name: str = "") -> Clearance | None:
+    async def cached(
+        self, to_email: str, state, country: str = "", company: str = "", name: str = ""
+    ) -> Clearance | None:
         """The stored verdict for this address and these facts, or None."""
         email = (to_email or "").strip().lower()
-        return self._cached(await state.get_setting(SETTINGS_PREFIX + email), _country(country),
-                            _name(company, MAX_COMPANY_NAME), _name(name, MAX_RECIPIENT_NAME))
+        return self._cached(
+            await state.get_setting(SETTINGS_PREFIX + email),
+            _country(country),
+            _name(company, MAX_COMPANY_NAME),
+            _name(name, MAX_RECIPIENT_NAME),
+        )
 
     def stored_verdicts(self) -> tuple[str, str, str]:
         """What a stored verdict needs to still be used, for counting in SQL:
@@ -280,8 +290,9 @@ class PreclearedClient:
         oldest = (_utcnow() - timedelta(days=CACHE_DAYS)).isoformat()
         return SETTINGS_PREFIX, self._fingerprint(), oldest
 
-    async def check(self, to_email: str, state, country: str = "",
-                    company: str = "", name: str = "") -> Clearance:
+    async def check(
+        self, to_email: str, state, country: str = "", company: str = "", name: str = ""
+    ) -> Clearance:
         """Ask Precleared now, and store a definite verdict for next time."""
         email = (to_email or "").strip().lower()
         company = _name(company, MAX_COMPANY_NAME)
@@ -291,25 +302,37 @@ class PreclearedClient:
         except Exception as e:
             # A failure nobody planned for holds cold email and pauses checks
             # (it may well happen for every address); it never stops the cycle.
-            return Clearance(allowed=False, held=True, pause_checks=True, retry_address=True,
-                             hold_kind="unavailable",
-                             reason=_clean(self._redact(
-                                 f"Precleared check failed ({type(e).__name__}: {e})"))[:240])
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                retry_address=True,
+                hold_kind="unavailable",
+                reason=_clean(self._redact(f"Precleared check failed ({type(e).__name__}: {e})"))[
+                    :240
+                ],
+            )
         if not result.held and result.verdict in DEFINITE_VERDICTS:
             # One entry per address: a fresh verdict replaces any earlier
             # one, including legacy entries written without a fingerprint.
-            await state.set_setting(SETTINGS_PREFIX + email, json.dumps({
-                "verdict": result.verdict,
-                "reason": result.reason,
-                "receipt_id": result.receipt_id,
-                "country": result.country,
-                "checked_at": _utcnow().isoformat(),
-                "inputs": self._fingerprint(_country(country), company, name),
-            }))
+            await state.set_setting(
+                SETTINGS_PREFIX + email,
+                json.dumps(
+                    {
+                        "verdict": result.verdict,
+                        "reason": result.reason,
+                        "receipt_id": result.receipt_id,
+                        "country": result.country,
+                        "checked_at": _utcnow().isoformat(),
+                        "inputs": self._fingerprint(_country(country), company, name),
+                    }
+                ),
+            )
             await state.delete_setting(UNKNOWN_PREFIX + email)
         elif not result.held and result.verdict == "unknown":
             attempts = await self._count_unknown(
-                state, email, self._fingerprint(_country(country), company, name))
+                state, email, self._fingerprint(_country(country), company, name)
+            )
             result.unknown_attempts = attempts
             result.unknown_final = attempts >= UNKNOWN_ATTEMPTS
         return result
@@ -331,26 +354,40 @@ class PreclearedClient:
                 attempts = 0
             else:
                 if at.tzinfo is None:
-                    at = at.replace(tzinfo=timezone.utc)
+                    at = at.replace(tzinfo=UTC)
                 if _utcnow() - at > timedelta(days=CACHE_DAYS):
                     attempts = 0
         attempts += 1
-        await state.set_setting(UNKNOWN_PREFIX + email, json.dumps({
-            "inputs": inputs, "attempts": attempts, "at": _utcnow().isoformat(),
-        }))
+        await state.set_setting(
+            UNKNOWN_PREFIX + email,
+            json.dumps(
+                {
+                    "inputs": inputs,
+                    "attempts": attempts,
+                    "at": _utcnow().isoformat(),
+                }
+            ),
+        )
         return attempts
 
-    async def known_country(self, to_email: str, state, country: str = "",
-                            company: str = "", name: str = "") -> str:
+    async def known_country(
+        self, to_email: str, state, country: str = "", company: str = "", name: str = ""
+    ) -> str:
         """The recipient's country from a cached verdict, or "". Never asks
         Precleared. ``country``, ``company`` and ``name`` are what clear()
         was given for this address, since the verdict is keyed on them."""
         email = (to_email or "").strip().lower()
-        cached = self._cached(await state.get_setting(SETTINGS_PREFIX + email), _country(country),
-                              _name(company, MAX_COMPANY_NAME), _name(name, MAX_RECIPIENT_NAME))
+        cached = self._cached(
+            await state.get_setting(SETTINGS_PREFIX + email),
+            _country(country),
+            _name(company, MAX_COMPANY_NAME),
+            _name(name, MAX_RECIPIENT_NAME),
+        )
         return cached.country if cached is not None else ""
 
-    def _cached(self, raw: str, country: str, company: str = "", name: str = "") -> Clearance | None:
+    def _cached(
+        self, raw: str, country: str, company: str = "", name: str = ""
+    ) -> Clearance | None:
         """The cached verdict for the question _check would ask, or None.
 
         A verdict decided without the names is kept when it already allows
@@ -364,8 +401,9 @@ class PreclearedClient:
                 return earlier
         return cached
 
-    def _same_question(self, raw: str, country: str, company: str = "",
-                       name: str = "") -> Clearance | None:
+    def _same_question(
+        self, raw: str, country: str, company: str = "", name: str = ""
+    ) -> Clearance | None:
         """The verdict cached for exactly these facts, or None.
 
         A verdict decided without the country, for which Precleared found
@@ -379,8 +417,9 @@ class PreclearedClient:
                 return earlier
         return cached
 
-    async def _check(self, email: str, country: str = "", company: str = "",
-                     name: str = "") -> Clearance:
+    async def _check(
+        self, email: str, country: str = "", company: str = "", name: str = ""
+    ) -> Clearance:
         payload = {
             "recipient_email": email,
             "sender_country": self.sender_country,
@@ -416,43 +455,66 @@ class PreclearedClient:
                 # A key is plain printable ASCII. One pasted with a curly
                 # quote, a space or a line break can't be sent as a header,
                 # and the error would print it back, so it isn't tried.
-                return Clearance(allowed=False, held=True, pause_checks=True,
-                                 hold_kind="key_rejected", fix_url=GET_KEY_URL,
-                                 reason="PRECLEARED_API_KEY has a character that can't be "
-                                        "sent (a curly quote, a space or a line break); "
-                                        "check it in .env")
+                return Clearance(
+                    allowed=False,
+                    held=True,
+                    pause_checks=True,
+                    hold_kind="key_rejected",
+                    fix_url=GET_KEY_URL,
+                    reason="PRECLEARED_API_KEY has a character that can't be "
+                    "sent (a curly quote, a space or a line break); "
+                    "check it in .env",
+                )
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT, transport=self._transport) as client:
                 resp = await asyncio.wait_for(
-                    client.post(API_URL, json=payload, headers=headers), TOTAL_TIMEOUT)
+                    client.post(API_URL, json=payload, headers=headers), TOTAL_TIMEOUT
+                )
         except httpx.HTTPError as e:
             # No answer in time may be this address (a slow lookup); no
             # connection, or one dropped (a restart), is the same for everyone.
             slow = isinstance(e, httpx.ReadTimeout)
-            return Clearance(allowed=False, held=True, pause_checks=True, retry_address=slow,
-                             hold_kind="unavailable",
-                             reason=self._redact(f"Precleared unreachable: {e}"))
-        except asyncio.TimeoutError:
-            return Clearance(allowed=False, held=True, pause_checks=True, retry_address=True,
-                             hold_kind="unavailable",
-                             reason="Precleared took too long to answer")
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                retry_address=slow,
+                hold_kind="unavailable",
+                reason=self._redact(f"Precleared unreachable: {e}"),
+            )
+        except TimeoutError:
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                retry_address=True,
+                hold_kind="unavailable",
+                reason="Precleared took too long to answer",
+            )
 
         if resp.status_code == 429:
             if self.api_key or _error_code(resp) == "rate_limited":
                 # A key that runs out of checks gets a 402, so a 429 on a key
                 # is Precleared's per-minute rate limit, not the daily one.
-                return Clearance(allowed=False, held=True, pause_checks=True,
-                                 hold_kind="rate_limited",
-                                 reason="Precleared rate limit reached; asking again next cycle")
+                return Clearance(
+                    allowed=False,
+                    held=True,
+                    pause_checks=True,
+                    hold_kind="rate_limited",
+                    reason="Precleared rate limit reached; asking again next cycle",
+                )
             # Keyless allowance used up: a free key gives this install its own.
             return Clearance(
-                allowed=False, held=True, pause_checks=True,
-                hold_kind="keyless_limit", fix_url=GET_KEY_URL,
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                hold_kind="keyless_limit",
+                fix_url=GET_KEY_URL,
                 reason="Precleared daily allowance used up; add PRECLEARED_API_KEY "
-                       "(`sellbird precleared-key` gets a free one, or "
-                       "https://precleared.dev/get-key) or wait until tomorrow",
+                "(`sellbird precleared-key` gets a free one, or "
+                "https://precleared.dev/get-key) or wait until tomorrow",
             )
         if resp.status_code == 402:
             # The key's free checks for today are used and it has no credits left,
@@ -460,8 +522,11 @@ class PreclearedClient:
             # The 402 answer carries a checkout link for this key.
             buy_url = _buy_url(resp, self.api_key)
             return Clearance(
-                allowed=False, held=True, pause_checks=True,
-                hold_kind="out_of_checks", fix_url=buy_url,
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                hold_kind="out_of_checks",
+                fix_url=buy_url,
                 reason=self._redact(
                     "Precleared: today's free checks on your key are used and it has "
                     f"no credits left; add a pack ({buy_url}) "
@@ -469,22 +534,37 @@ class PreclearedClient:
                 ),
             )
         if resp.status_code == 401:
-            return Clearance(allowed=False, held=True, pause_checks=True,
-                             hold_kind="key_rejected", fix_url=GET_KEY_URL,
-                             reason="PRECLEARED_API_KEY was rejected (wrong or revoked)")
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                hold_kind="key_rejected",
+                fix_url=GET_KEY_URL,
+                reason="PRECLEARED_API_KEY was rejected (wrong or revoked)",
+            )
         if resp.status_code != 200:
             # A busy or unreachable server affects every address; anything
             # else may be about this address alone, so only its email waits.
-            return Clearance(allowed=False, held=True,
-                             pause_checks=resp.status_code in SERVER_BUSY, hold_kind="unavailable",
-                             reason=f"Precleared HTTP {resp.status_code}: "
-                                    f"{_clean(self._redact(resp.text))[:200]}")
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=resp.status_code in SERVER_BUSY,
+                hold_kind="unavailable",
+                reason=f"Precleared HTTP {resp.status_code}: "
+                f"{_clean(self._redact(resp.text))[:200]}",
+            )
 
         try:
             data = resp.json()
         except (ValueError, RecursionError):
-            return Clearance(allowed=False, held=True, pause_checks=True, retry_address=True,
-                             hold_kind="unavailable", reason="Precleared returned invalid JSON")
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                retry_address=True,
+                hold_kind="unavailable",
+                reason="Precleared returned invalid JSON",
+            )
 
         # Only a JSON object with a known verdict counts as an answer.
         # Anything else is treated like an unavailable check, so cold email
@@ -492,22 +572,31 @@ class PreclearedClient:
         # and an answer Sellbird can't read is about the API, not the address,
         # so no more checks are spent on it this cycle.
         if not isinstance(data, dict):
-            return Clearance(allowed=False, held=True, pause_checks=True, retry_address=True,
-                             hold_kind="unavailable",
-                             reason="Precleared returned an unexpected response (not a JSON object)")
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                retry_address=True,
+                hold_kind="unavailable",
+                reason="Precleared returned an unexpected response (not a JSON object)",
+            )
         verdict = data.get("verdict")
         if not isinstance(verdict, str) or verdict not in VERDICTS:
-            return Clearance(allowed=False, held=True, pause_checks=True, retry_address=True,
-                             hold_kind="unavailable",
-                             reason="Precleared returned a response without a known verdict")
+            return Clearance(
+                allowed=False,
+                held=True,
+                pause_checks=True,
+                retry_address=True,
+                hold_kind="unavailable",
+                reason="Precleared returned a response without a known verdict",
+            )
 
         receipt = data.get("receipt")
         receipt_id = _text(receipt.get("id")) if isinstance(receipt, dict) else ""
         facts = data.get("facts")
         country = _country(facts.get("recipient_country")) if isinstance(facts, dict) else ""
         if verdict == "ok_to_email":
-            return Clearance(allowed=True, verdict=verdict, receipt_id=receipt_id,
-                             country=country)
+            return Clearance(allowed=True, verdict=verdict, receipt_id=receipt_id, country=country)
         return Clearance(
             allowed=False,
             verdict=verdict,
@@ -591,9 +680,15 @@ def _buy_url(resp: httpx.Response, api_key: str = "") -> str:
         parsed = urlsplit(url)
         host = parsed.hostname
         port = parsed.port  # Access validates numeric syntax and range.
-        if (parsed.scheme != "https" or not host or parsed.username is not None
-                or parsed.password is not None or "%" in parsed.netloc
-                or parsed.netloc.endswith(":") or port == 0):
+        if (
+            parsed.scheme != "https"
+            or not host
+            or parsed.username is not None
+            or parsed.password is not None
+            or "%" in parsed.netloc
+            or parsed.netloc.endswith(":")
+            or port == 0
+        ):
             return BUY_URL
         if ":" in host:
             ipaddress.IPv6Address(host)
@@ -630,7 +725,9 @@ def _reason(data: dict, next_step_first: bool = False) -> str:
     unexpected shape are skipped.
     """
     reasons = data.get("reasons")
-    first = reasons[0] if isinstance(reasons, list) and reasons and isinstance(reasons[0], dict) else {}
+    first = (
+        reasons[0] if isinstance(reasons, list) and reasons and isinstance(reasons[0], dict) else {}
+    )
     text = _text(first.get("text")) or _text(first.get("note"))
     source = _text(first.get("source_title"))
     parts = []
@@ -664,7 +761,7 @@ def _from_cache(raw: str, inputs: str) -> Clearance | None:
     except (KeyError, ValueError, TypeError):
         return None
     if checked_at.tzinfo is None:
-        checked_at = checked_at.replace(tzinfo=timezone.utc)
+        checked_at = checked_at.replace(tzinfo=UTC)
     if _utcnow() - checked_at > timedelta(days=CACHE_DAYS):
         return None
     return Clearance(
@@ -694,8 +791,9 @@ class NewKey:
     bad_email: bool = False
 
 
-def create_free_key(email: str, country: str = "",
-                    transport: httpx.BaseTransport | None = None) -> NewKey:
+def create_free_key(
+    email: str, country: str = "", transport: httpx.BaseTransport | None = None
+) -> NewKey:
     """Ask Precleared for a free key for ``email`` (POST /api/v1/keys).
 
     New keys get 100 checks a day for their first 14 days, then 25 a day.
@@ -731,12 +829,14 @@ def create_free_key(email: str, country: str = "",
             return NewKey(key=key)
         return NewKey(error="Precleared's answer had no key in it")
     message = " ".join(_clean(_text(data.get("message"))).split())[:200].rstrip(". ")
-    return NewKey(error=message or f"Precleared answered HTTP {resp.status_code}",
-                  bad_email=resp.status_code == 400 and data.get("error") == "invalid_request")
+    return NewKey(
+        error=message or f"Precleared answered HTTP {resp.status_code}",
+        bad_email=resp.status_code == 400 and data.get("error") == "invalid_request",
+    )
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 # ── Holds: what `sellbird status` and the Today page show ──
@@ -764,13 +864,25 @@ async def record_hold(state, clearance: Clearance, waiting: int) -> None:
         previous = await current_hold(state)
         kind = clearance.hold_kind if clearance.hold_kind in HOLD_KINDS else "unavailable"
         now = _utcnow().replace(microsecond=0).isoformat()
-        since = previous.get("since") if (
-            previous.get("status") == "held" and previous.get("kind") == kind) else None
-        await state.set_setting(STATUS_KEY, json.dumps({
-            "status": "held", "kind": kind, "reason": _clean(clearance.reason)[:300],
-            "url": _clean(clearance.fix_url), "waiting": max(1, int(waiting)),
-            "since": since or now, "at": now,
-        }))
+        since = (
+            previous.get("since")
+            if (previous.get("status") == "held" and previous.get("kind") == kind)
+            else None
+        )
+        await state.set_setting(
+            STATUS_KEY,
+            json.dumps(
+                {
+                    "status": "held",
+                    "kind": kind,
+                    "reason": _clean(clearance.reason)[:300],
+                    "url": _clean(clearance.fix_url),
+                    "waiting": max(1, int(waiting)),
+                    "since": since or now,
+                    "at": now,
+                }
+            ),
+        )
     except Exception as e:
         logger.warning(f"Precleared: failed to record the hold: {e}")
 
@@ -789,8 +901,7 @@ def hold_applies(config) -> bool:
     from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 
     settings = getattr(getattr(config, "compliance", None), "precleared", None)
-    provider = getattr(getattr(getattr(config, "channels", None), "email", None),
-                       "provider", None)
+    provider = getattr(getattr(getattr(config, "channels", None), "email", None), "provider", None)
     return getattr(settings, "enabled", False) is True and provider in NATIVE_PROVIDERS
 
 
@@ -811,7 +922,7 @@ async def current_hold(state, config=None) -> dict:
     except (TypeError, ValueError):
         return {}
     if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
+        at = at.replace(tzinfo=UTC)
     if _utcnow() - at > STATUS_MAX_AGE:
         return {}
     return {k: _clean(v) if isinstance(v, str) else v for k, v in status.items()}
@@ -830,48 +941,69 @@ def hold_message(hold: dict) -> dict:
         waiting = max(1, int(hold.get("waiting") or 1))
     except (TypeError, ValueError):
         waiting = 1
-    emails = f"{waiting} cold email is waiting" if waiting == 1 else f"{waiting} cold emails are waiting"
+    emails = (
+        f"{waiting} cold email is waiting" if waiting == 1 else f"{waiting} cold emails are waiting"
+    )
     replies = "Replies are not held."
     if kind == "keyless_limit":
         return {
-            "tone": "warn", "url": url or GET_KEY_URL, "url_label": "Get a free key",
+            "tone": "warn",
+            "url": url or GET_KEY_URL,
+            "url_label": "Get a free key",
             "title": "Precleared's free checks for today are used up",
-            "detail": (f"{emails}. Without a key, Precleared allows 10 checks a day. "
-                       "A free key gives Sellbird its own allowance: 100 a day for the first 14 days, "
-                       "then 25. Run `sellbird precleared-key` to get one with just your email "
-                       f"address, or get one at {url or GET_KEY_URL} and put it in .env as "
-                       "PRECLEARED_API_KEY. Otherwise the waiting emails go out after the "
-                       f"checks reset at midnight UK time. {replies}"),
+            "detail": (
+                f"{emails}. Without a key, Precleared allows 10 checks a day. "
+                "A free key gives Sellbird its own allowance: 100 a day for the first 14 days, "
+                "then 25. Run `sellbird precleared-key` to get one with just your email "
+                f"address, or get one at {url or GET_KEY_URL} and put it in .env as "
+                "PRECLEARED_API_KEY. Otherwise the waiting emails go out after the "
+                f"checks reset at midnight UK time. {replies}"
+            ),
         }
     if kind == "out_of_checks":
         return {
-            "tone": "warn", "url": url or BUY_URL, "url_label": "Buy checks",
+            "tone": "warn",
+            "url": url or BUY_URL,
+            "url_label": "Buy checks",
             "title": "Your Precleared key is out of checks for today",
-            "detail": (f"{emails}. The key has used today's free checks and has no pack "
-                       f"left. Buy checks to send them now: {url or BUY_URL}. Otherwise they "
-                       "go out after the free checks reset at midnight UK time, or switch the "
-                       f"check off (compliance.precleared.enabled: false). {replies}"),
+            "detail": (
+                f"{emails}. The key has used today's free checks and has no pack "
+                f"left. Buy checks to send them now: {url or BUY_URL}. Otherwise they "
+                "go out after the free checks reset at midnight UK time, or switch the "
+                f"check off (compliance.precleared.enabled: false). {replies}"
+            ),
         }
     if kind == "key_rejected":
         return {
-            "tone": "bad", "url": url or GET_KEY_URL, "url_label": "Get a new key",
+            "tone": "bad",
+            "url": url or GET_KEY_URL,
+            "url_label": "Get a new key",
             "title": "Precleared rejected your key",
-            "detail": (f"{emails}. PRECLEARED_API_KEY was rejected (wrong or revoked). "
-                       "Check the key in .env, get a new free key at "
-                       f"{url or GET_KEY_URL}, or switch the check off "
-                       f"(compliance.precleared.enabled: false). {replies}"),
+            "detail": (
+                f"{emails}. PRECLEARED_API_KEY was rejected (wrong or revoked). "
+                "Check the key in .env, get a new free key at "
+                f"{url or GET_KEY_URL}, or switch the check off "
+                f"(compliance.precleared.enabled: false). {replies}"
+            ),
         }
     if kind == "rate_limited":
         return {
-            "tone": "warn", "url": "", "url_label": "",
+            "tone": "warn",
+            "url": "",
+            "url_label": "",
             "title": "Precleared is limiting how fast Sellbird can check",
-            "detail": (f"{emails}. Precleared allows a set number of checks a minute, "
-                       f"and Sellbird asks again next cycle. {replies}"),
+            "detail": (
+                f"{emails}. Precleared allows a set number of checks a minute, "
+                f"and Sellbird asks again next cycle. {replies}"
+            ),
         }
     reason = _text(_clean(_text(hold.get("reason")))) or "no answer"
     return {
-        "tone": "warn", "url": "", "url_label": "",
+        "tone": "warn",
+        "url": "",
+        "url_label": "",
         "title": "Precleared can't be reached right now",
-        "detail": (f"{emails} until it answers ({reason}). Sellbird asks again every "
-                   f"cycle. {replies}"),
+        "detail": (
+            f"{emails} until it answers ({reason}). Sellbird asks again every cycle. {replies}"
+        ),
     }

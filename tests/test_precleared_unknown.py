@@ -11,13 +11,10 @@ call goes to an httpx.MockTransport.
 """
 
 import json
-import os
-import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-import pytest_asyncio
 
 from sellbird.agents.sender import ADDRESS_RETRY_AFTER
 from sellbird.integrations.precleared import (
@@ -27,10 +24,18 @@ from sellbird.integrations.precleared import (
     UNKNOWN_RETRY_AFTER,
     PreclearedClient,
 )
-from sellbird.state import MOVED_BACK_PREFIXES, RECHECK_PREFIX, UNKNOWN_HOLD_PREFIX, StateManager
-from tests.test_outbox_native import FakeProvider, make_sender, seed_prospect
-from tests.test_precleared import CONSENT_BODY, OK_BODY, mock_status, queue, with_check
-from tests.test_precleared_pause import make_due_again, people, send_at
+from sellbird.state import MOVED_BACK_PREFIXES, RECHECK_PREFIX, UNKNOWN_HOLD_PREFIX
+from tests.helpers.outbox import FakeProvider, make_sender, seed_prospect
+from tests.helpers.precleared import (
+    CONSENT_BODY,
+    OK_BODY,
+    make_due_again,
+    mock_status,
+    people,
+    queue,
+    send_at,
+    with_check,
+)
 
 JANE = "jane@acme.example"
 SAM = "sam@beta.example"
@@ -38,24 +43,18 @@ SAM = "sam@beta.example"
 UNKNOWN_BODY = {
     "verdict": "unknown",
     "confidence": "low",
-    "reasons": [{
-        "rule_key": "xx_unknown_country",
-        "text": "The recipient's country could not be determined from the caller, "
-                "the domain or Companies House, so no rule can be applied.",
-    }],
+    "reasons": [
+        {
+            "rule_key": "xx_unknown_country",
+            "text": "The recipient's country could not be determined from the caller, "
+            "the domain or Companies House, so no rule can be applied.",
+        }
+    ],
     "next_step": "Pass recipient_country, or default_recipient_country if all your "
-                 "prospects are in one country (prospect_country in Sellbird), or a "
-                 "company number, and check again. Until then treat as consent needed.",
+    "prospects are in one country (prospect_country in Sellbird), or a "
+    "company number, and check again. Until then treat as consent needed.",
     "receipt": {"id": "cc_rcpt_UN0000000001"},
 }
-
-
-@pytest_asyncio.fixture
-async def state():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        sm = StateManager(os.path.join(tmpdir, "test.db"))
-        await sm.init_db()
-        yield sm
 
 
 def answering(calls, bodies):
@@ -67,6 +66,7 @@ def answering(calls, bodies):
         calls.append(json.loads(request.content)["recipient_email"])
         body = queue_.pop(0) if len(queue_) > 1 else queue_[0]
         return httpx.Response(200, json=body)
+
     return httpx.MockTransport(handler)
 
 
@@ -94,7 +94,7 @@ async def test_an_unknown_answer_holds_the_email_with_what_would_settle_it(state
     calls = []
     provider = FakeProvider()
     sender = with_check(make_sender(state, provider), answering(calls, [UNKNOWN_BODY]))
-    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    before = datetime.now(UTC).replace(tzinfo=None)
 
     await sender._drain_due()
 
@@ -135,7 +135,7 @@ async def test_the_second_hold_waits_a_day_and_the_third_unknown_fails_it(state)
 
     await sender._drain_due()  # 1: held for six hours
     await make_due_again(state)
-    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    before = datetime.now(UTC).replace(tzinfo=None)
     await sender._drain_due()  # 2: held for a day
     item = await the_item(state, JANE)
     assert item["status"] == "approved" and item["error"].startswith(UNKNOWN_HOLD_PREFIX)
@@ -177,8 +177,9 @@ async def test_a_definite_answer_on_a_later_try_sends_and_clears_the_note(state)
 async def test_a_stopping_answer_on_a_later_try_fails_it_as_usual(state):
     await people(state, [JANE])
     calls = []
-    sender = with_check(make_sender(state, FakeProvider()),
-                        answering(calls, [UNKNOWN_BODY, CONSENT_BODY]))
+    sender = with_check(
+        make_sender(state, FakeProvider()), answering(calls, [UNKNOWN_BODY, CONSENT_BODY])
+    )
 
     await sender._drain_due()
     await make_due_again(state)
@@ -203,8 +204,9 @@ async def test_changed_facts_start_the_count_again(state):
     assert await unknown_count(state, JANE) == 2
 
     # The user sets prospect_country: a different question to Precleared.
-    sender.precleared = PreclearedClient(sender_country="GB", prospect_country="US",
-                                         transport=answering(calls, [UNKNOWN_BODY]))
+    sender.precleared = PreclearedClient(
+        sender_country="GB", prospect_country="US", transport=answering(calls, [UNKNOWN_BODY])
+    )
     await make_due_again(state)
     await sender._drain_due()
 
@@ -223,6 +225,7 @@ async def test_other_addresses_are_not_held_up_by_an_unknown(state):
         email = json.loads(request.content)["recipient_email"]
         calls.append(email)
         return httpx.Response(200, json=UNKNOWN_BODY if email == JANE else OK_BODY)
+
     sender = with_check(make_sender(state, provider), httpx.MockTransport(answer))
 
     await sender._drain_due()
@@ -251,10 +254,16 @@ async def test_rejecting_a_held_email_drops_the_note(state):
 @pytest.mark.asyncio
 async def test_an_old_count_starts_again(state):
     await people(state, [JANE])
-    await state.set_setting(UNKNOWN_PREFIX + JANE, json.dumps({
-        "inputs": PreclearedClient("GB")._fingerprint(), "attempts": 2,
-        "at": (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(),
-    }))
+    await state.set_setting(
+        UNKNOWN_PREFIX + JANE,
+        json.dumps(
+            {
+                "inputs": PreclearedClient("GB")._fingerprint(),
+                "attempts": 2,
+                "at": (datetime.now(UTC) - timedelta(days=40)).isoformat(),
+            }
+        ),
+    )
     sender = with_check(make_sender(state, FakeProvider()), mock_status(200, UNKNOWN_BODY))
 
     await sender._drain_due()

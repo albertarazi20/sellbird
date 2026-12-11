@@ -1,32 +1,18 @@
 """Tests for the pattern-first email pipeline."""
 
-import os
-import tempfile
-
 import pytest
-import pytest_asyncio
 
-from sellbird.state import StateManager
 from sellbird.integrations import email_finder as ef
 from sellbird.integrations.email_finder import (
-    EmailResult,
+    _status_from_verdict,
+    _translate_hunter_pattern,
     build_email,
     classify_mx,
     derive_pattern,
     find_email,
     generate_patterns,
     infer_pattern_from_email,
-    _status_from_verdict,
-    _translate_hunter_pattern,
 )
-
-
-@pytest_asyncio.fixture
-async def state():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        sm = StateManager(os.path.join(tmpdir, "test.db"))
-        await sm.init_db()
-        yield sm
 
 
 class Env:
@@ -48,7 +34,7 @@ def test_build_email_patterns():
 
 def test_generate_patterns_dedup_and_order():
     patterns = generate_patterns("Jane", "Doe", "acme.com")
-    assert patterns[0] == "jane.doe@acme.com"   # most common first
+    assert patterns[0] == "jane.doe@acme.com"  # most common first
     assert "jdoe@acme.com" in patterns
     assert len(patterns) == len(set(patterns))
 
@@ -130,6 +116,7 @@ async def test_derive_pattern_default_no_signal(state, monkeypatch):
 async def test_find_email_no_mx_is_invalid(state, monkeypatch):
     async def no_mx(domain):
         return None
+
     monkeypatch.setattr(ef, "get_mx_host", no_mx)
     result = await find_email("Jane", "Doe", "acme.com", state=state)
     assert result.status == "invalid"
@@ -140,6 +127,7 @@ async def test_find_email_no_mx_is_invalid(state, monkeypatch):
 async def test_find_email_verify_false_is_guess(state, monkeypatch):
     async def google_mx(domain):
         return "aspmx.l.google.com"
+
     monkeypatch.setattr(ef, "get_mx_host", google_mx)
     monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
 
@@ -156,16 +144,16 @@ async def test_find_email_verify_false_is_guess(state, monkeypatch):
 async def test_find_email_verified_via_reoon(state, monkeypatch):
     async def google_mx(domain):
         return "aspmx.l.google.com"
+
     monkeypatch.setattr(ef, "get_mx_host", google_mx)
     monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
 
     async def fake_reoon(email, key):
         return {"status": "valid", "catch_all": False}
+
     monkeypatch.setattr(ef, "verify_reoon", fake_reoon)
 
-    result = await find_email(
-        "Jane", "Doe", "acme.com", env=Env(reoon="k"), state=state
-    )
+    result = await find_email("Jane", "Doe", "acme.com", env=Env(reoon="k"), state=state)
     assert result.status == "verified"
     assert result.verified and result.sendable
 
@@ -174,18 +162,18 @@ async def test_find_email_verified_via_reoon(state, monkeypatch):
 async def test_find_email_catch_all_is_risky(state, monkeypatch):
     async def ms_mx(domain):
         return "acme.mail.protection.outlook.com"
+
     monkeypatch.setattr(ef, "get_mx_host", ms_mx)
     monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
 
     async def fake_zb(email, key):
         return {"status": "valid", "catch_all": True}
+
     monkeypatch.setattr(ef, "verify_zerobounce", fake_zb)
 
-    result = await find_email(
-        "Jane", "Doe", "acme.com", env=Env(zerobounce="k"), state=state
-    )
+    result = await find_email("Jane", "Doe", "acme.com", env=Env(zerobounce="k"), state=state)
     assert result.status == "risky"
-    assert not result.sendable   # verified-only by default
+    assert not result.sendable  # verified-only by default
     # catch-all flag persisted
     cached = await state.get_email_pattern("acme.com")
     assert cached["is_catch_all"] == 1
@@ -195,24 +183,26 @@ async def test_find_email_catch_all_is_risky(state, monkeypatch):
 async def test_find_email_invalid_from_provider(state, monkeypatch):
     async def google_mx(domain):
         return "aspmx.l.google.com"
+
     monkeypatch.setattr(ef, "get_mx_host", google_mx)
     monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
 
     async def fake_reoon(email, key):
         return {"status": "invalid", "catch_all": False}
+
     monkeypatch.setattr(ef, "verify_reoon", fake_reoon)
 
-    result = await find_email(
-        "Jane", "Doe", "acme.com", env=Env(reoon="k"), state=state
-    )
+    result = await find_email("Jane", "Doe", "acme.com", env=Env(reoon="k"), state=state)
     assert result.status == "invalid"
 
 
 @pytest.mark.asyncio
 async def test_find_email_inconclusive_is_guess_not_verified(state, monkeypatch):
     """The core bug fix: no verifier confirmation → 'guess', never 'verified'."""
+
     async def google_mx(domain):
         return "aspmx.l.google.com"
+
     monkeypatch.setattr(ef, "get_mx_host", google_mx)
     monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
     # No verifier keys configured at all → nothing can confirm.

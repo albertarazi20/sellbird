@@ -25,33 +25,32 @@ import os
 import random
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
-import dns.resolver
 import aiosmtplib
+import dns.resolver
 import httpx
 
 logger = logging.getLogger("sellbird.email_finder")
 
 # Cache MX host + type per domain to avoid repeated lookups.
-_mx_cache: dict[str, Optional[str]] = {}
+_mx_cache: dict[str, str | None] = {}
 
 API_TIMEOUT = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
 
 # Named email-format patterns → builder. {f}=first, {l}=last, {fi}=first initial,
 # {li}=last initial. Ordered by real-world prevalence for the default fallback.
 PATTERN_BUILDERS = {
-    "{f}.{l}": lambda f, l: f"{f}.{l}",
-    "{f}{l}": lambda f, l: f"{f}{l}",
-    "{fi}{l}": lambda f, l: f"{f[0]}{l}",
-    "{f}": lambda f, l: f"{f}",
-    "{fi}.{l}": lambda f, l: f"{f[0]}.{l}",
-    "{f}_{l}": lambda f, l: f"{f}_{l}",
-    "{l}": lambda f, l: f"{l}",
-    "{l}.{f}": lambda f, l: f"{l}.{f}",
-    "{f}-{l}": lambda f, l: f"{f}-{l}",
-    "{l}{fi}": lambda f, l: f"{l}{f[0]}",
+    "{f}.{l}": lambda first, last: f"{first}.{last}",
+    "{f}{l}": lambda first, last: f"{first}{last}",
+    "{fi}{l}": lambda first, last: f"{first[0]}{last}",
+    "{f}": lambda first, last: f"{first}",
+    "{fi}.{l}": lambda first, last: f"{first[0]}.{last}",
+    "{f}_{l}": lambda first, last: f"{first}_{last}",
+    "{l}": lambda first, last: f"{last}",
+    "{l}.{f}": lambda first, last: f"{last}.{first}",
+    "{f}-{l}": lambda first, last: f"{first}-{last}",
+    "{l}{fi}": lambda first, last: f"{last}{first[0]}",
 }
 DEFAULT_PATTERN = "{f}.{l}"
 # A business with a handful of people and no evidence of its format: the
@@ -74,8 +73,9 @@ class HunterUnavailable(Exception):
 @dataclass
 class EmailResult:
     """Outcome of an email lookup. status is the source of truth."""
+
     email: str
-    status: str          # verified / risky / guess / invalid
+    status: str  # verified / risky / guess / invalid
     pattern: str = ""
     mx_type: str = ""
 
@@ -131,6 +131,7 @@ def generate_patterns(first_name: str, last_name: str, domain: str) -> list[str]
 
 # ── MX classification ──
 
+
 def classify_mx(mx_host: str) -> str:
     """Bucket a domain by its mail host — decides the verification strategy."""
     if not mx_host:
@@ -140,13 +141,24 @@ def classify_mx(mx_host: str) -> str:
         return "google"
     if "outlook" in h or "protection.outlook" in h or "microsoft" in h:
         return "microsoft"
-    if any(g in h for g in ("pphosted", "mimecast", "barracuda", "proofpoint",
-                            "messagelabs", "cisco", "fortinet", "trendmicro")):
+    if any(
+        g in h
+        for g in (
+            "pphosted",
+            "mimecast",
+            "barracuda",
+            "proofpoint",
+            "messagelabs",
+            "cisco",
+            "fortinet",
+            "trendmicro",
+        )
+    ):
         return "gateway"
     return "other"
 
 
-async def get_mx_host(domain: str) -> Optional[str]:
+async def get_mx_host(domain: str) -> str | None:
     """Primary MX host for a domain (cached; None on failure)."""
     domain = _clean_domain(domain)
     if not domain:
@@ -155,9 +167,7 @@ async def get_mx_host(domain: str) -> Optional[str]:
         return _mx_cache[domain]
     try:
         loop = asyncio.get_event_loop()
-        answers = await loop.run_in_executor(
-            None, lambda: dns.resolver.resolve(domain, "MX")
-        )
+        answers = await loop.run_in_executor(None, lambda: dns.resolver.resolve(domain, "MX"))
         records = sorted(answers, key=lambda x: x.preference)
         mx_host = str(records[0].exchange).rstrip(".") if records else None
         _mx_cache[domain] = mx_host or None
@@ -170,7 +180,8 @@ async def get_mx_host(domain: str) -> Optional[str]:
 
 # ── Pattern derivation ──
 
-def infer_pattern_from_email(email: str, first: str, last: str) -> Optional[str]:
+
+def infer_pattern_from_email(email: str, first: str, last: str) -> str | None:
     """Given one known address, work out which named pattern produced it."""
     email = (email or "").strip().lower()
     if "@" not in email:
@@ -191,7 +202,8 @@ def infer_pattern_from_email(email: str, first: str, last: str) -> Optional[str]
 
 # Mailboxes that are a function, not a person: they never reveal how the
 # business spells its people's addresses.
-ROLE_LOCALS = frozenset("""
+ROLE_LOCALS = frozenset(
+    """
 info office contact contactus hello hi team admin administrator support help sales
 service services estimates estimate quotes quote inquiries inquiry enquiries enquiry
 billing accounts accounting accountspayable ap ar invoices payments orders order
@@ -201,9 +213,11 @@ reception frontdesk front appointments appointment schedule scheduling dispatch
 customerservice customercare care clients client mail email general main owner
 manager management operations ops legal privacy compliance security it tech
 feedback reviews referrals warranty claims insurance parts shop store
-""".split())
+""".split()
+)
 
-def pattern_from_local(local: str) -> Optional[tuple[str, float]]:
+
+def pattern_from_local(local: str) -> tuple[str, float] | None:
     """The likely pattern behind one published address when nobody on the
     site is tied to it: corwin@ -> {f}, jsmith@ -> {fi}{l}, j.smith@ ->
     {fi}.{l}, john.smith@ -> {f}.{l}. None for role mailboxes and junk.
@@ -220,7 +234,12 @@ def pattern_from_local(local: str) -> Optional[tuple[str, float]]:
         first, sep, last = m.groups()
         if sep == "." and len(first) == 1 and len(last) >= 2:
             return "{fi}.{l}", 0.6
-        if len(first) >= 2 and len(last) >= 2 and first not in ROLE_LOCALS and last not in ROLE_LOCALS:
+        if (
+            len(first) >= 2
+            and len(last) >= 2
+            and first not in ROLE_LOCALS
+            and last not in ROLE_LOCALS
+        ):
             return {".": "{f}.{l}", "_": "{f}_{l}", "-": "{f}-{l}"}[sep], 0.6
         return None
     # A lone dotless address is ambiguous: kmorrow@ may be a first name or
@@ -229,7 +248,7 @@ def pattern_from_local(local: str) -> Optional[tuple[str, float]]:
     return None
 
 
-def _disambiguate(local: str, people) -> Optional[tuple[str, float]]:
+def _disambiguate(local: str, people) -> tuple[str, float] | None:
     """A dotless address no named person owns, read with the names the site
     does list: jsmith@ where an Amy Smith works is an initial plus a
     surname. Anything else stays ambiguous."""
@@ -247,7 +266,9 @@ def _disambiguate(local: str, people) -> Optional[tuple[str, float]]:
 
 
 def site_email_evidence(
-    addresses: list[str], people: list[tuple[str, str]], domain: str,
+    addresses: list[str],
+    people: list[tuple[str, str]],
+    domain: str,
 ) -> tuple[list[tuple[str, str, str]], str, float]:
     """What a site's own published addresses say about its email format.
 
@@ -290,10 +311,10 @@ def site_email_evidence(
         if guess:
             loose_votes[guess[0]] = loose_votes.get(guess[0], 0) + 1
     if tied_votes:
-        pattern = max(tied_votes, key=tied_votes.get)
+        pattern = max(tied_votes, key=tied_votes.__getitem__)
         return known, pattern, 0.95 if tied_votes[pattern] >= 2 else 0.9
     if loose_votes:
-        pattern = max(loose_votes, key=loose_votes.get)
+        pattern = max(loose_votes, key=loose_votes.__getitem__)
         n = loose_votes[pattern]
         return known, pattern, min(0.55 + 0.05 * n, 0.7)
     return known, "", 0.0
@@ -306,6 +327,7 @@ def site_email_evidence(
 # a header, so it never enters a URL. Reoon and ZeroBounce only take it as a
 # query parameter: there the httpx/httpcore loggers are held at WARNING
 # (sellbird.main) and anything Sellbird logs itself goes through _redact().
+
 
 def _hunter_headers(api_key: str) -> dict:
     """Hunter reads the key from X-API-KEY (documented alternative to the
@@ -321,7 +343,7 @@ def _redact(error, api_key: str) -> str:
     return text
 
 
-async def _hunter_domain_pattern(domain: str, api_key: str) -> Optional[tuple[str, float]]:
+async def _hunter_domain_pattern(domain: str, api_key: str) -> tuple[str, float] | None:
     """Hunter's free domain-search returns the org's dominant email pattern.
 
     Hunter formats it with {first}/{last}/{f} tokens; translate to ours.
@@ -344,8 +366,8 @@ async def _hunter_domain_pattern(domain: str, api_key: str) -> Optional[tuple[st
         return None
     try:
         data = (resp.json() or {}).get("data") or {}
-    except ValueError:
-        raise HunterUnavailable("bad JSON")
+    except ValueError as e:
+        raise HunterUnavailable("bad JSON") from e
 
     hunter_pattern = data.get("pattern") or ""
     translated = _translate_hunter_pattern(hunter_pattern)
@@ -358,7 +380,7 @@ async def _hunter_domain_pattern(domain: str, api_key: str) -> Optional[tuple[st
     return None
 
 
-def _translate_hunter_pattern(hunter_pattern: str) -> Optional[str]:
+def _translate_hunter_pattern(hunter_pattern: str) -> str | None:
     """Map Hunter's {first}.{last}-style tokens to our named patterns."""
     if not hunter_pattern:
         return None
@@ -401,7 +423,7 @@ def _hunter_monthly_cap() -> int:
 
 
 def _hunter_usage_key() -> str:
-    return f"hunter_domain_search_count:{datetime.now(timezone.utc):%Y-%m}"
+    return f"hunter_domain_search_count:{datetime.now(UTC):%Y-%m}"
 
 
 async def hunter_searches_remaining(state) -> int:
@@ -431,9 +453,7 @@ async def record_hunter_search(state) -> None:
         logger.debug(f"Hunter usage write failed: {e}")
 
 
-async def hunter_domain_people(
-    domain: str, api_key: str, limit: int = 10
-) -> Optional[list[dict]]:
+async def hunter_domain_people(domain: str, api_key: str, limit: int = 10) -> list[object] | None:
     """Hunter's domain-search doesn't just give a pattern — it lists real
     named people it already has on file for the domain (name, title, email,
     and its own verification verdict). Returns the raw ``emails`` list, or
@@ -465,7 +485,7 @@ async def hunter_domain_people(
 
 async def derive_pattern(
     domain: str,
-    known_emails: Optional[list[tuple[str, str, str]]] = None,
+    known_emails: list[tuple[str, str, str]] | None = None,
     state=None,
     default_pattern: str = DEFAULT_PATTERN,
 ) -> tuple[str, str, float]:
@@ -498,7 +518,11 @@ async def derive_pattern(
         return cached["pattern"], source or "cache", cached.get("confidence", 0.6)
 
     # A site guess is better than nothing, but Hunter gets one look first.
-    site_guess = cached if cached and cached.get("pattern") and source.startswith("site_address_guess") else None
+    site_guess = (
+        cached
+        if cached and cached.get("pattern") and source.startswith("site_address_guess")
+        else None
+    )
     hunter_tried = source.endswith("_after_hunter")
     key = _hunter_api_key()
     if key and not hunter_tried and await hunter_searches_remaining(state) > 0:
@@ -515,7 +539,11 @@ async def derive_pattern(
         if answered:
             # Remembered, so the monthly budget isn't spent on this domain again.
             if site_guess:
-                return site_guess["pattern"], "site_address_guess_after_hunter", site_guess.get("confidence", 0.6)
+                return (
+                    site_guess["pattern"],
+                    "site_address_guess_after_hunter",
+                    site_guess.get("confidence", 0.6),
+                )
             return default_pattern, "default_after_hunter", 0.3
 
     if site_guess:
@@ -525,7 +553,8 @@ async def derive_pattern(
 
 # ── Verification channels ──
 
-async def verify_reoon(email: str, api_key: str) -> Optional[dict]:
+
+async def verify_reoon(email: str, api_key: str) -> dict | None:
     """Reoon email-verifier — generous free tier, good catch-all flagging.
 
     Returns {'status': ..., 'catch_all': bool} or None if unavailable.
@@ -558,7 +587,7 @@ async def verify_reoon(email: str, api_key: str) -> Optional[dict]:
     return {"status": status, "catch_all": is_catch_all}
 
 
-async def verify_zerobounce(email: str, api_key: str) -> Optional[dict]:
+async def verify_zerobounce(email: str, api_key: str) -> dict | None:
     """ZeroBounce — its 2026 engine is the reliable one for M365/Workspace catch-alls."""
     try:
         async with httpx.AsyncClient(timeout=API_TIMEOUT) as client:
@@ -582,7 +611,7 @@ async def verify_zerobounce(email: str, api_key: str) -> Optional[dict]:
     return {"status": status, "catch_all": sub == "catch-all" or status == "catch-all"}
 
 
-async def verify_hunter(email: str, api_key: str) -> Optional[dict]:
+async def verify_hunter(email: str, api_key: str) -> dict | None:
     try:
         async with httpx.AsyncClient(timeout=API_TIMEOUT) as client:
             resp = await client.get(
@@ -603,7 +632,7 @@ async def verify_hunter(email: str, api_key: str) -> Optional[dict]:
     return {"status": status, "catch_all": bool(data.get("accept_all"))}
 
 
-async def verify_email_smtp(email: str) -> Optional[bool]:
+async def verify_email_smtp(email: str) -> bool | None:
     """SMTP RCPT check — only trustworthy for small, self-hosted mail servers.
 
     Returns True (accepted), False (rejected), or None (couldn't tell).
@@ -636,7 +665,7 @@ async def verify_email_smtp(email: str) -> Optional[bool]:
             pass
 
 
-async def detect_catch_all(domain: str) -> Optional[bool]:
+async def detect_catch_all(domain: str) -> bool | None:
     """Probe a definitely-fake address; if accepted, the domain is catch-all.
 
     Only works where SMTP probing works at all (small hosts). Returns None
@@ -645,13 +674,13 @@ async def detect_catch_all(domain: str) -> Optional[bool]:
     fake = f"zz-no-such-user-{random.randint(10000, 99999)}@{_clean_domain(domain)}"
     result = await verify_email_smtp(fake)
     if result is True:
-        return True   # accepted a fake address → catch-all
+        return True  # accepted a fake address → catch-all
     if result is False:
         return False  # rejected a fake address → not catch-all
     return None
 
 
-def _status_from_verdict(verdict: dict) -> Optional[str]:
+def _status_from_verdict(verdict: dict) -> str | None:
     """Map a provider verdict dict to our status, or None if inconclusive."""
     if verdict.get("catch_all"):
         return "risky"
@@ -665,7 +694,7 @@ def _status_from_verdict(verdict: dict) -> Optional[str]:
     return None  # unknown / risky-unknown — inconclusive
 
 
-async def _verify_candidate(email: str, mx_type: str, env) -> tuple[Optional[str], bool]:
+async def _verify_candidate(email: str, mx_type: str, env) -> tuple[str | None, bool]:
     """Run the best available verifier for this domain type.
 
     Returns (status_or_None, catch_all_seen). Order is chosen so scarce
@@ -748,10 +777,15 @@ async def verify_published_address(email: str, env=None) -> str:
     return status or "guess"
 
 
-def _belongs_to_someone_else(candidate, pattern, person, domain, other_people, known_emails) -> bool:
+def _belongs_to_someone_else(
+    candidate, pattern, person, domain, other_people, known_emails
+) -> bool:
     me = (_clean_name_part(person[0]), _clean_name_part(person[1]))
     for email, first, last in known_emails or []:
-        if email.strip().lower() == candidate and (_clean_name_part(first), _clean_name_part(last)) != me:
+        if (
+            email.strip().lower() == candidate
+            and (_clean_name_part(first), _clean_name_part(last)) != me
+        ):
             return True
     for first, last in other_people or []:
         if (_clean_name_part(first), _clean_name_part(last)) == me:
@@ -763,6 +797,7 @@ def _belongs_to_someone_else(candidate, pattern, person, domain, other_people, k
 
 # ── Top-level entry point ──
 
+
 async def find_email(
     first_name: str,
     last_name: str,
@@ -770,9 +805,9 @@ async def find_email(
     verify: bool = True,
     env=None,
     state=None,
-    known_emails: Optional[list[tuple[str, str, str]]] = None,
+    known_emails: list[tuple[str, str, str]] | None = None,
     default_pattern: str = DEFAULT_PATTERN,
-    other_people: Optional[list[tuple[str, str]]] = None,
+    other_people: list[tuple[str, str]] | None = None,
 ) -> EmailResult:
     """Find and honestly grade one email for a person at a company.
 
@@ -800,20 +835,27 @@ async def find_email(
     mx_type = classify_mx(mx_host)
 
     pattern, source, confidence = await derive_pattern(
-        domain, known_emails=known_emails, state=state, default_pattern=default_pattern,
+        domain,
+        known_emails=known_emails,
+        state=state,
+        default_pattern=default_pattern,
     )
     candidate = build_email(pattern, first_name, last_name, domain)
     own = _clean_name_part(first_name), _clean_name_part(last_name)
     for email, first, last in known_emails or []:
-        if (_clean_name_part(first), _clean_name_part(last)) == own \
-                and email.split("@")[-1].lower() == domain:
+        if (_clean_name_part(first), _clean_name_part(last)) == own and email.split("@")[
+            -1
+        ].lower() == domain:
             candidate = email.strip().lower()
             pattern = infer_pattern_from_email(candidate, first, last) or pattern
             break
-    if _belongs_to_someone_else(candidate, pattern, (first_name, last_name), domain,
-                                other_people, known_emails):
-        logger.info(f"Email for {first_name} {last_name}@{domain}: {candidate} could be "
-                    "another named person's mailbox; not guessed")
+    if _belongs_to_someone_else(
+        candidate, pattern, (first_name, last_name), domain, other_people, known_emails
+    ):
+        logger.info(
+            f"Email for {first_name} {last_name}@{domain}: {candidate} could be "
+            "another named person's mailbox; not guessed"
+        )
         return EmailResult(email="", status="guess", pattern=pattern, mx_type=mx_type)
     if not candidate:
         candidate = build_email(DEFAULT_PATTERN, first_name, last_name, domain)
@@ -822,8 +864,11 @@ async def find_email(
     if state is not None:
         try:
             await state.save_email_pattern(
-                domain, pattern=pattern, source=source,
-                confidence=confidence, mx_type=mx_type,
+                domain,
+                pattern=pattern,
+                source=source,
+                confidence=confidence,
+                mx_type=mx_type,
             )
         except Exception as e:
             logger.debug(f"Pattern cache write failed for {domain}: {e}")

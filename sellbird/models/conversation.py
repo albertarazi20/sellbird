@@ -1,18 +1,20 @@
 """Conversation data model."""
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
 
 def _utcnow() -> datetime:
     """Naive UTC now (consistent with DB storage; avoids deprecated utcnow)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Message(BaseModel):
-    sender: str  # "prospect" is them; anything else ("sellbird", or "harvey" from before the rename) is us
+    # "prospect" is them; anything else ("sellbird", or "harvey" from before
+    # the rename) is us.
+    sender: str
     content: str
     timestamp: datetime = Field(default_factory=_utcnow)
 
@@ -20,13 +22,13 @@ class Message(BaseModel):
 # Sales stages: tracks where the deal is in the pipeline
 STAGES = [
     "initial_outreach",  # first emails sent, no reply yet
-    "engaged",           # prospect replied positively
-    "qualifying",        # assessing fit (budget, authority, need, timing)
-    "presenting",        # sharing product details, case studies
-    "negotiating",       # discussing terms, pricing, objections
-    "closing",           # moving toward a meeting or deal
-    "closed_won",        # meeting booked or deal closed
-    "closed_lost",       # prospect said no or went dark
+    "engaged",  # prospect replied positively
+    "qualifying",  # assessing fit (budget, authority, need, timing)
+    "presenting",  # sharing product details, case studies
+    "negotiating",  # discussing terms, pricing, objections
+    "closing",  # moving toward a meeting or deal
+    "closed_won",  # meeting booked or deal closed
+    "closed_lost",  # prospect said no or went dark
 ]
 
 

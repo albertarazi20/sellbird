@@ -10,39 +10,34 @@ with monkeypatch, and Precleared calls go to an httpx.MockTransport.
 
 import asyncio
 import json
-import os
 import random
-import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import aiosqlite
 import httpx
 import pytest
-import pytest_asyncio
 import pytz
 from pydantic import ValidationError
 
 import sellbird.agents.sender as sender_mod
 from sellbird.config import EmailChannelConfig, SellbirdConfig, SendWindowConfig
 from sellbird.integrations.precleared import SETTINGS_PREFIX, PreclearedClient
-from sellbird.models.company import Company
-from sellbird.models.prospect import Prospect
 from sellbird.send_window import (
-    START_SPREAD, country_for, icp_country, in_window, next_send_time, recipient_country,
-    recipient_zone, zone_country, zone_for,
+    START_SPREAD,
+    country_for,
+    icp_country,
+    in_window,
+    next_send_time,
+    recipient_country,
+    recipient_zone,
+    zone_country,
+    zone_for,
 )
 from sellbird.state import MIGRATIONS, StateManager
-from tests.test_outbox_native import FakeProvider, make_sender, seed_campaign
-
-BASE = {
-    "persona": {"name": "H", "company": "A", "role": "B", "email": "e", "linkedin": "", "tone": "t"},
-    "product": {"name": "P", "description": "D", "pricing": "$1", "key_benefits": [],
-                "objection_responses": {}},
-    "icp": {"industries": [], "company_size": "", "titles": [], "geography": []},
-}
-WINDOW = SendWindowConfig()  # 08:00 to 17:00, weekdays, recipient's zone
-WED_0200 = datetime(2026, 10, 21, 2, 0)  # a Wednesday, 02:00 UTC
+from tests.helpers.heartbeat import BASE, patch_heartbeat
+from tests.helpers.outbox import FakeProvider, make_sender, seed_campaign
+from tests.helpers.send_window import WED_0200, WINDOW, approved, pin_now, seed_at, window_sender
 
 
 def local(at: datetime, zone: str) -> datetime:
@@ -55,66 +50,32 @@ def assert_office_hours(at: datetime, zone: str, window=WINDOW):
     assert window.start <= when.strftime("%H:%M") < window.end, when
 
 
-@pytest_asyncio.fixture
-async def state():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        sm = StateManager(os.path.join(tmpdir, "test.db"))
-        await sm.init_db()
-        yield sm
-
-
-def window_sender(state, provider, monkeypatch, window=WINDOW, operator_zone="Europe/Oslo"):
-    sender = make_sender(state, provider, require_approval=False)
-    # The test config is a shared class: monkeypatch restores it afterwards.
-    monkeypatch.setattr(sender.config.channels.email, "send_window", window, raising=False)
-    monkeypatch.setattr(sender.config, "usage", SimpleNamespace(
-        quiet_hours=SimpleNamespace(timezone=operator_zone)), raising=False)
-    return sender
-
-
-def pin_now(monkeypatch, at: datetime):
-    monkeypatch.setattr(sender_mod, "_utcnow", lambda: at)
-
-
-async def seed_at(state, location: str, email: str, status="queued") -> str:
-    domain = email.split("@")[1]
-    company_id = await state.add_company(Company(name=domain, domain=domain, location=location))
-    return await state.add_prospect(Prospect(
-        company_id=company_id, first_name="Jane", last_name="Doe", title="VP",
-        company=domain, email=email, email_status="verified", email_verified=True,
-        status=status))
-
-
-async def approved(state, pid, to, kind="sequence", step=1, campaign="c1"):
-    past = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)).isoformat()
-    return await state.add_outbox_item(
-        prospect_id=pid, to_email=to, subject="hello there",
-        body="A short, plain note. Question?", send_at=past, status="approved",
-        campaign_id=campaign if kind == "sequence" else "", step=step, kind=kind)
-
-
 async def outbox_row(state, item_id):
     return await state.get_outbox_item(item_id)
 
 
 # ── Working out the zone ──
 
-@pytest.mark.parametrize("location, zone", [
-    ("Austin, TX 78701", "America/Chicago"),
-    ("Brooklyn, New York", "America/New_York"),
-    ("Washington, DC", "America/New_York"),
-    ("Oslo, Norway", "Europe/Oslo"),
-    ("London EC1A 1BB, United Kingdom", "Europe/London"),
-    ("Amsterdam, NL", "Europe/Amsterdam"),          # the Netherlands, not Newfoundland
-    ("St. John's, NL, Canada", "America/St_Johns"),
-    ("Toronto, ON", "America/Toronto"),
-    ("Montréal, Québec", "America/Toronto"),
-    ("Sydney NSW 2000", "Australia/Sydney"),
-    ("Perth, WA, Australia", "Australia/Perth"),
-    ("Berlin, Germany", "Europe/Berlin"),            # two zones, one clock
-    ("Madrid, Spain", "Europe/Madrid"),              # mainland, not the Canaries
-    ("Dublin, Ireland", "Europe/Dublin"),
-])
+
+@pytest.mark.parametrize(
+    "location, zone",
+    [
+        ("Austin, TX 78701", "America/Chicago"),
+        ("Brooklyn, New York", "America/New_York"),
+        ("Washington, DC", "America/New_York"),
+        ("Oslo, Norway", "Europe/Oslo"),
+        ("London EC1A 1BB, United Kingdom", "Europe/London"),
+        ("Amsterdam, NL", "Europe/Amsterdam"),  # the Netherlands, not Newfoundland
+        ("St. John's, NL, Canada", "America/St_Johns"),
+        ("Toronto, ON", "America/Toronto"),
+        ("Montréal, Québec", "America/Toronto"),
+        ("Sydney NSW 2000", "Australia/Sydney"),
+        ("Perth, WA, Australia", "Australia/Perth"),
+        ("Berlin, Germany", "Europe/Berlin"),  # two zones, one clock
+        ("Madrid, Spain", "Europe/Madrid"),  # mainland, not the Canaries
+        ("Dublin, Ireland", "Europe/Dublin"),
+    ],
+)
 def test_zone_from_location(location, zone):
     assert zone_for(location) == zone
 
@@ -124,20 +85,23 @@ def test_location_that_cannot_settle_a_zone(location):
     assert zone_for(location) == ""
 
 
-@pytest.mark.parametrize("location, country, zone", [
-    # Countries with several zones and nothing more precise: the main one.
-    ("Melbourne, Australia", "", "Australia/Sydney"),
-    ("Jakarta, Indonesia", "", "Asia/Jakarta"),
-    ("Moscow, Russia", "", "Europe/Moscow"),
-    ("Toronto, Canada", "", "America/Toronto"),
-    ("Recife, Brazil", "", "America/Sao_Paulo"),
-    ("Monterrey, Mexico", "", "America/Mexico_City"),
-    ("", "AU", "Australia/Sydney"),
-    ("", "ID", "Asia/Jakarta"),
-    ("", "RU", "Europe/Moscow"),
-    # The US is left to the operator's zone: no single main one.
-    ("", "US", ""),
-])
+@pytest.mark.parametrize(
+    "location, country, zone",
+    [
+        # Countries with several zones and nothing more precise: the main one.
+        ("Melbourne, Australia", "", "Australia/Sydney"),
+        ("Jakarta, Indonesia", "", "Asia/Jakarta"),
+        ("Moscow, Russia", "", "Europe/Moscow"),
+        ("Toronto, Canada", "", "America/Toronto"),
+        ("Recife, Brazil", "", "America/Sao_Paulo"),
+        ("Monterrey, Mexico", "", "America/Mexico_City"),
+        ("", "AU", "Australia/Sydney"),
+        ("", "ID", "Asia/Jakarta"),
+        ("", "RU", "Europe/Moscow"),
+        # The US is left to the operator's zone: no single main one.
+        ("", "US", ""),
+    ],
+)
 def test_main_zone_of_a_country_with_several(location, country, zone):
     assert zone_for(location, country=country) == zone
 
@@ -169,7 +133,7 @@ async def test_a_main_zone_is_used_but_not_stored(state):
 def test_country_from_elsewhere():
     assert zone_for(country="GB") == "Europe/London"
     assert zone_for(country="uk") == "Europe/London"
-    assert zone_for(country="US") == ""              # several zones
+    assert zone_for(country="US") == ""  # several zones
     assert zone_for(country="ZZ") == ""
 
 
@@ -189,35 +153,40 @@ def test_two_letter_code_that_is_a_state_and_a_country():
     assert zone_for("Austin, TX", country="GB") == "America/Chicago"
 
 
-@pytest.mark.parametrize("location, country, point, zone", [
-    # Coordinates settle a code that is a region and a country, either way.
-    ("Jakarta, ID", "", "-6.21,106.85", "Asia/Jakarta"),
-    ("Boise, ID", "", "43.62,-116.20", "America/Boise"),
-    ("Mumbai, IN", "", "19.08,72.88", "Asia/Kolkata"),
-    ("Tel Aviv, IL", "", "32.09,34.78", "Asia/Jerusalem"),
-    ("St. John's, NL", "", "47.56,-52.71", "America/St_Johns"),
-    ("Amsterdam, NL", "", "52.37,4.90", "Europe/Amsterdam"),
-    ("Adelaide, SA", "", "-34.93,138.60", "Australia/Adelaide"),
-    ("Riyadh, SA", "", "24.71,46.68", "Asia/Riyadh"),
-    # So does a country from elsewhere (Precleared or prospect_country).
-    ("Jakarta, ID", "ID", "", "Asia/Jakarta"),
-    ("Berlin, DE", "GB", "", "Europe/London"),       # it beats the code's guess
-    ("Mumbai, IN", "IN", "", "Asia/Kolkata"),
-    ("Indianapolis, IN", "US", "", "America/Indiana/Indianapolis"),
-    ("St. John's, NL", "CA", "", "America/St_Johns"),
-    ("Adelaide, SA", "AU", "", "Australia/Adelaide"),
-    ("Lima, PE", "PE", "", "America/Lima"),
-    ("Charlottetown, PE", "CA", "", "America/Halifax"),
-    # With nothing else, the reading stays as before: US state first.
-    ("Tel Aviv, IL", "", "", "America/Chicago"),
-    ("Amsterdam, NL", "", "", "Europe/Amsterdam"),
-])
+@pytest.mark.parametrize(
+    "location, country, point, zone",
+    [
+        # Coordinates settle a code that is a region and a country, either way.
+        ("Jakarta, ID", "", "-6.21,106.85", "Asia/Jakarta"),
+        ("Boise, ID", "", "43.62,-116.20", "America/Boise"),
+        ("Mumbai, IN", "", "19.08,72.88", "Asia/Kolkata"),
+        ("Tel Aviv, IL", "", "32.09,34.78", "Asia/Jerusalem"),
+        ("St. John's, NL", "", "47.56,-52.71", "America/St_Johns"),
+        ("Amsterdam, NL", "", "52.37,4.90", "Europe/Amsterdam"),
+        ("Adelaide, SA", "", "-34.93,138.60", "Australia/Adelaide"),
+        ("Riyadh, SA", "", "24.71,46.68", "Asia/Riyadh"),
+        # So does a country from elsewhere (Precleared or prospect_country).
+        ("Jakarta, ID", "ID", "", "Asia/Jakarta"),
+        ("Berlin, DE", "GB", "", "Europe/London"),  # it beats the code's guess
+        ("Mumbai, IN", "IN", "", "Asia/Kolkata"),
+        ("Indianapolis, IN", "US", "", "America/Indiana/Indianapolis"),
+        ("St. John's, NL", "CA", "", "America/St_Johns"),
+        ("Adelaide, SA", "AU", "", "Australia/Adelaide"),
+        ("Lima, PE", "PE", "", "America/Lima"),
+        ("Charlottetown, PE", "CA", "", "America/Halifax"),
+        # With nothing else, the reading stays as before: US state first.
+        ("Tel Aviv, IL", "", "", "America/Chicago"),
+        ("Amsterdam, NL", "", "", "Europe/Amsterdam"),
+    ],
+)
 def test_code_that_is_a_region_and_a_country_is_settled_by_what_else_is_known(
-        location, country, point, zone):
+    location, country, point, zone
+):
     assert zone_for(location, country=country, point=point) == zone
 
 
 # ── The country, for Precleared ──
+
 
 def test_country_for_names_a_country():
     assert country_for("Oslo, Norway") == ("NO", True)
@@ -235,8 +204,8 @@ def test_country_for_treats_a_state_and_country_code_as_a_guess():
     assert country_for("Berlin, DE") == ("US", False)
     assert country_for("Berlin, DE", point="52.52,13.40") == ("DE", True)
     assert country_for("Dublin, CA", point="37.70,-121.94") == ("US", True)
-    assert country_for("Denver, CO") == ("US", False)       # CO is Colombia's code too
-    assert country_for("Amsterdam, NL") == ("NL", False)    # or Newfoundland
+    assert country_for("Denver, CO") == ("US", False)  # CO is Colombia's code too
+    assert country_for("Amsterdam, NL") == ("NL", False)  # or Newfoundland
 
 
 def test_country_for_does_not_trust_coordinates_alone():
@@ -266,7 +235,9 @@ def test_zone_country():
 
 
 def _icp(geography, coordinates=None):
-    return SimpleNamespace(icp=SimpleNamespace(geography=geography, geo_coordinates=coordinates or {}))
+    return SimpleNamespace(
+        icp=SimpleNamespace(geography=geography, geo_coordinates=coordinates or {})
+    )
 
 
 def test_icp_country():
@@ -280,7 +251,12 @@ def test_icp_country():
     # "CO" is Colombia's code too: a guess unless the coordinates settle it.
     assert icp_country(_icp(["Denver, CO"])) == ""
     assert icp_country(_icp(["Denver, CO"], {"Denver, CO": "39.7392,-104.9903,50"})) == "US"
-    assert icp_country(SellbirdConfig(**{**BASE, "icp": {**BASE["icp"], "geography": ["Oslo, Norway"]}})) == "NO"
+    assert (
+        icp_country(
+            SellbirdConfig(**{**BASE, "icp": {**BASE["icp"], "geography": ["Oslo, Norway"]}})
+        )
+        == "NO"
+    )
 
 
 @pytest.mark.asyncio
@@ -329,6 +305,7 @@ def test_faraway_coordinates_do_not_settle_an_ambiguous_country_code():
 
 # ── The window ──
 
+
 def test_new_york_and_oslo_staged_at_the_same_moment():
     ny = next_send_time(WED_0200, "America/New_York", WINDOW)
     oslo = next_send_time(WED_0200, "Europe/Oslo", WINDOW)
@@ -359,22 +336,34 @@ def test_opening_time_is_spread_but_stays_near_the_start():
         @staticmethod
         def uniform(a, b):
             return b
+
     latest = next_send_time(WED_0200, "Europe/Oslo", WINDOW, rng=Highest)
     assert local(latest, "Europe/Oslo").strftime("%H:%M") == "08:30"
     assert START_SPREAD == timedelta(minutes=30)
     short = SendWindowConfig(start="08:00", end="09:00")
-    assert local(next_send_time(WED_0200, "Europe/Oslo", short, rng=Highest),
-                 "Europe/Oslo").strftime("%H:%M") == "08:15"  # a quarter of the window
-    seeded = [next_send_time(WED_0200, "Europe/Oslo", WINDOW, rng=random.Random(n))
-              for n in range(20)]
+    assert (
+        local(next_send_time(WED_0200, "Europe/Oslo", short, rng=Highest), "Europe/Oslo").strftime(
+            "%H:%M"
+        )
+        == "08:15"
+    )  # a quarter of the window
+    seeded = [
+        next_send_time(WED_0200, "Europe/Oslo", WINDOW, rng=random.Random(n)) for n in range(20)
+    ]
     assert len(set(seeded)) > 1
 
 
 def test_dst_change_in_europe_keeps_local_office_hours():
     # Oslo moves from UTC+2 to UTC+1 on Sunday 25 October 2026.
-    before = next_send_time(datetime(2026, 10, 16, 18, 0), "Europe/Oslo", WINDOW, rng=random.Random(1))
-    after = next_send_time(datetime(2026, 10, 23, 18, 0), "Europe/Oslo", WINDOW, rng=random.Random(1))
-    assert local(before, "Europe/Oslo").strftime("%a %H:%M") == local(after, "Europe/Oslo").strftime("%a %H:%M")
+    before = next_send_time(
+        datetime(2026, 10, 16, 18, 0), "Europe/Oslo", WINDOW, rng=random.Random(1)
+    )
+    after = next_send_time(
+        datetime(2026, 10, 23, 18, 0), "Europe/Oslo", WINDOW, rng=random.Random(1)
+    )
+    assert local(before, "Europe/Oslo").strftime("%a %H:%M") == local(
+        after, "Europe/Oslo"
+    ).strftime("%a %H:%M")
     assert after.hour - before.hour == 1  # same local time, an hour later in UTC
 
 
@@ -391,11 +380,15 @@ def test_window_edges_on_the_clock_change_days():
     # 02:30 doesn't exist on 14 March 2027 in New York: the window opens
     # right after the gap.
     gap = SendWindowConfig(start="02:30", end="05:00", **every_day)
-    opens = next_send_time(datetime(2027, 3, 14, 5, 0), "America/New_York", gap, rng=random.Random(0))
+    opens = next_send_time(
+        datetime(2027, 3, 14, 5, 0), "America/New_York", gap, rng=random.Random(0)
+    )
     assert local(opens, "America/New_York").strftime("%H:%M %Z")[:2] == "03"
     # 01:30 happens twice on 1 November 2026: the first one counts.
     twice = SendWindowConfig(start="01:30", end="03:00", **every_day)
-    first = next_send_time(datetime(2026, 11, 1, 4, 0), "America/New_York", twice, rng=random.Random(0))
+    first = next_send_time(
+        datetime(2026, 11, 1, 4, 0), "America/New_York", twice, rng=random.Random(0)
+    )
     assert local(first, "America/New_York").tzname() == "EDT"
 
 
@@ -404,20 +397,23 @@ def test_window_that_crosses_utc_midnight():
     la = "America/Los_Angeles"
     just_before = datetime(2026, 10, 21, 23, 30)  # 16:30 there
     assert next_send_time(just_before, la, WINDOW) == just_before
-    just_after = datetime(2026, 10, 22, 0, 30)    # 17:30 there
+    just_after = datetime(2026, 10, 22, 0, 30)  # 17:30 there
     nxt = next_send_time(just_after, la, WINDOW)
     assert local(nxt, la).date() == date(2026, 10, 22) and nxt.date() == date(2026, 10, 22)
     assert_office_hours(nxt, la)
     # In Sydney the working day starts the evening before in UTC, so the
     # weekday is judged locally: Sunday 21:30 UTC is Monday morning there.
     sydney = "Australia/Sydney"
-    assert next_send_time(datetime(2026, 10, 25, 21, 30), sydney, WINDOW) == datetime(2026, 10, 25, 21, 30)
+    assert next_send_time(datetime(2026, 10, 25, 21, 30), sydney, WINDOW) == datetime(
+        2026, 10, 25, 21, 30
+    )
     saturday_there = datetime(2026, 10, 23, 22, 0)  # Saturday 09:00 in Sydney
     monday = next_send_time(saturday_there, sydney, WINDOW)
     assert local(monday, sydney).strftime("%a") == "Mon" and monday.strftime("%a") == "Sun"
 
 
 # ── Config ──
+
 
 def test_window_is_off_unless_configured():
     assert EmailChannelConfig().send_window is None
@@ -433,8 +429,12 @@ def test_window_settings():
         SendWindowConfig(start="8am")
     with pytest.raises(ValidationError):
         SendWindowConfig(start="17:00", end="08:00")  # can't run past midnight
-    cfg = SellbirdConfig(**BASE, channels={"email": {
-        "provider": "gmail", "send_window": {"start": "09:00", "end": "16:30"}}})
+    cfg = SellbirdConfig(
+        **BASE,
+        channels={
+            "email": {"provider": "gmail", "send_window": {"start": "09:00", "end": "16:30"}}
+        },
+    )
     assert cfg.channels.email.send_window.end == "16:30"
 
 
@@ -443,6 +443,7 @@ def test_which_configs_send_through_quiet_hours():
 
     def cfg(**email):
         return SellbirdConfig(**BASE, channels={"email": {"provider": "gmail", **email}})
+
     assert sends_through_quiet_hours(cfg(send_window={}))
     assert not sends_through_quiet_hours(cfg())
     assert not sends_through_quiet_hours(cfg(send_window={"recipient_timezone": False}))
@@ -451,6 +452,7 @@ def test_which_configs_send_through_quiet_hours():
 
 
 # ── Staging ──
+
 
 @pytest.mark.asyncio
 async def test_staged_emails_land_in_each_recipients_office_hours(state, monkeypatch):
@@ -465,7 +467,9 @@ async def test_staged_emails_land_in_each_recipients_office_hours(state, monkeyp
     for row in rows:
         assert_office_hours(datetime.fromisoformat(row["send_at"]), zones[row["prospect_id"]])
     for pid, zone in zones.items():
-        steps = {r["step"]: datetime.fromisoformat(r["send_at"]) for r in rows if r["prospect_id"] == pid}
+        steps = {
+            r["step"]: datetime.fromisoformat(r["send_at"]) for r in rows if r["prospect_id"] == pid
+        }
         assert local(steps[1], zone).date() == date(2026, 10, 21)
         # Three days on is the weekend in both places: Monday morning.
         assert local(steps[2], zone).strftime("%a %Y-%m-%d") == "Mon 2026-10-26"
@@ -477,11 +481,12 @@ async def test_unknown_location_uses_the_quiet_hours_timezone(state, monkeypatch
     pid = await seed_at(state, "", "sam@nowhere-acme.com", status="new")
     campaign = await seed_campaign(state, [pid])
     pin_now(monkeypatch, WED_0200)
-    await window_sender(state, FakeProvider(), monkeypatch,
-                        operator_zone="Asia/Tokyo")._stage_campaign_native(campaign)
+    await window_sender(
+        state, FakeProvider(), monkeypatch, operator_zone="Asia/Tokyo"
+    )._stage_campaign_native(campaign)
     first = [r for r in await state.get_outbox(limit=10) if r["step"] == 1][0]
     assert datetime.fromisoformat(first["send_at"]) == WED_0200  # 11:00 in Tokyo: now
-    assert (await state.get_prospect(pid)).timezone == ""        # nothing to remember
+    assert (await state.get_prospect(pid)).timezone == ""  # nothing to remember
 
 
 @pytest.mark.asyncio
@@ -490,8 +495,9 @@ async def test_one_zone_for_everyone_without_recipient_timezone(state, monkeypat
     campaign = await seed_campaign(state, [pid])
     pin_now(monkeypatch, WED_0200)
     one_zone = SendWindowConfig(recipient_timezone=False)
-    await window_sender(state, FakeProvider(), monkeypatch, window=one_zone,
-                        operator_zone="Europe/Oslo")._stage_campaign_native(campaign)
+    await window_sender(
+        state, FakeProvider(), monkeypatch, window=one_zone, operator_zone="Europe/Oslo"
+    )._stage_campaign_native(campaign)
     first = [r for r in await state.get_outbox(limit=10) if r["step"] == 1][0]
     assert_office_hours(datetime.fromisoformat(first["send_at"]), "Europe/Oslo", one_zone)
 
@@ -507,6 +513,7 @@ async def test_without_a_window_staging_is_unchanged(state, monkeypatch):
 
 
 # ── Draining ──
+
 
 @pytest.mark.asyncio
 async def test_due_cold_email_waits_for_its_window_and_replies_go(state, monkeypatch):
@@ -548,7 +555,9 @@ async def test_follow_up_ready_time_moves_into_the_window(state, monkeypatch):
 
 
 OK_GB = {
-    "verdict": "ok_to_email", "confidence": "high", "reasons": [],
+    "verdict": "ok_to_email",
+    "confidence": "high",
+    "reasons": [],
     "facts": {"recipient_country": "GB", "country_source": "domain"},
     "receipt": {"id": "cc_rcpt_GB0000000001"},
 }
@@ -558,6 +567,7 @@ def precleared_mock(calls, body):
     def handler(request):
         calls.append(json.loads(request.content))
         return httpx.Response(200, json=body)
+
     return httpx.MockTransport(handler)
 
 
@@ -568,7 +578,9 @@ async def test_precleared_country_sets_the_zone_when_nothing_else_does(state, mo
     calls = []
     provider = FakeProvider()
     sender = window_sender(state, provider, monkeypatch, operator_zone="Asia/Tokyo")
-    sender.precleared = PreclearedClient(sender_country="GB", transport=precleared_mock(calls, OK_GB))
+    sender.precleared = PreclearedClient(
+        sender_country="GB", transport=precleared_mock(calls, OK_GB)
+    )
 
     # 06:30 UTC: 15:30 in Tokyo (inside the fallback window), 07:30 in London.
     pin_now(monkeypatch, datetime(2026, 10, 21, 6, 30))
@@ -591,15 +603,22 @@ async def test_precleared_country_wins_over_the_configured_prospect_country(stat
     # recipient: once Precleared says Germany, the window is Berlin's, not
     # the London one the configured default gave before the check ran.
     from sellbird.config import ComplianceConfig
+
     pid = await seed_at(state, "", "lena@de-acme.example")
     item = await approved(state, pid, "lena@de-acme.example")
     calls = []
     provider = FakeProvider()
     sender = window_sender(state, provider, monkeypatch, operator_zone="Asia/Tokyo")
-    monkeypatch.setattr(sender.config, "compliance", ComplianceConfig(
-        precleared={"prospect_country": "GB"}), raising=False)
+    monkeypatch.setattr(
+        sender.config,
+        "compliance",
+        ComplianceConfig(precleared={"prospect_country": "GB"}),
+        raising=False,
+    )
     ok_de = {**OK_GB, "facts": {"recipient_country": "DE"}}
-    sender.precleared = PreclearedClient(sender_country="GB", transport=precleared_mock(calls, ok_de))
+    sender.precleared = PreclearedClient(
+        sender_country="GB", transport=precleared_mock(calls, ok_de)
+    )
 
     # 15:30 UTC on a Wednesday: 16:30 in London, 17:30 in Berlin.
     pin_now(monkeypatch, datetime(2026, 10, 21, 15, 30))
@@ -620,7 +639,9 @@ async def test_precleared_country_settles_a_code_that_is_a_state_and_a_country(s
     provider = FakeProvider()
     sender = window_sender(state, provider, monkeypatch)
     ok_de = {**OK_GB, "facts": {"recipient_country": "DE"}}
-    sender.precleared = PreclearedClient(sender_country="GB", transport=precleared_mock(calls, ok_de))
+    sender.precleared = PreclearedClient(
+        sender_country="GB", transport=precleared_mock(calls, ok_de)
+    )
 
     # 15:30 UTC on a Wednesday: 11:30 in New York, 17:30 in Berlin.
     pin_now(monkeypatch, datetime(2026, 10, 21, 15, 30))
@@ -655,17 +676,22 @@ async def test_precleared_keeps_the_country_with_the_cached_verdict(state):
     assert first.country == again.country == "GB" and len(calls) == 1
     cached = json.loads(await state.get_setting(SETTINGS_PREFIX + "kate@uk-acme.co.uk"))
     assert cached["country"] == "GB"
-    odd = PreclearedClient(sender_country="GB", transport=precleared_mock(
-        [], {**OK_GB, "facts": {"recipient_country": "Great Britain"}}))
+    odd = PreclearedClient(
+        sender_country="GB",
+        transport=precleared_mock([], {**OK_GB, "facts": {"recipient_country": "Great Britain"}}),
+    )
     assert (await odd.clear("x@y.co.uk", state)).country == ""
 
 
 # ── The country Sellbird gives Precleared ──
 
+
 def checked_sender(state, provider, calls, body=OK_GB, **client):
     """A sender without a window, so only the check matters, on a mocked Precleared."""
     sender = make_sender(state, provider, require_approval=False)
-    sender.precleared = PreclearedClient(sender_country="GB", transport=precleared_mock(calls, body), **client)
+    sender.precleared = PreclearedClient(
+        sender_country="GB", transport=precleared_mock(calls, body), **client
+    )
     return sender
 
 
@@ -723,6 +749,7 @@ async def test_country_lookup_failure_does_not_stop_the_drain(state, monkeypatch
 
     async def boom(state, prospect):
         raise RuntimeError("country lookup failed")
+
     monkeypatch.setattr(sender_mod, "recipient_country", boom)
     await sender._drain_due()
     # The check still runs, without a country, and the email still sends.
@@ -732,62 +759,6 @@ async def test_country_lookup_failure_does_not_stop_the_drain(state, monkeypatch
 
 # ── Quiet hours ──
 
-class _Brain:
-    provider_label = "Claude"
-    model = ""
-    paused_reason = None
-
-    def __init__(self, *a, **k):
-        pass
-
-    async def preflight(self):
-        return None
-
-    async def is_within_budget(self, *a, **k):
-        return True
-
-
-def _patch_heartbeat(monkeypatch, cfg, state, calls, stop):
-    import sellbird.agents.analyst
-    import sellbird.agents.handler
-    import sellbird.agents.scout
-    import sellbird.agents.writer
-    import sellbird.main as main_mod
-
-    def agent(name):
-        class Agent:
-            is_native = True
-
-            def __init__(self, *a, **k):
-                pass
-
-            async def run(self):
-                calls.append(name)
-                if name == "send":
-                    stop.set()
-                return True
-
-            async def cold_due_in_window(self):  # the real check has its own tests
-                return bool(await state.get_outbox(status="approved", limit=1))
-        return Agent
-
-    async def stop_instead_of_sleeping(seconds, event):
-        event.set()
-        return True
-
-    monkeypatch.setattr(main_mod, "load_config", lambda: cfg)
-    monkeypatch.setattr(main_mod, "load_env", lambda: SimpleNamespace())
-    monkeypatch.setattr(main_mod, "StateManager", lambda: state)
-    monkeypatch.setattr(main_mod, "Brain", _Brain)
-    monkeypatch.setattr(main_mod, "in_quiet_hours", lambda c: True)
-    monkeypatch.setattr(main_mod, "_interruptible_sleep", stop_instead_of_sleeping)
-    monkeypatch.setattr(sellbird.agents.scout, "Scout", agent("prospect"))
-    monkeypatch.setattr(sellbird.agents.writer, "Writer", agent("write"))
-    monkeypatch.setattr(sender_mod, "Sender", agent("send"))
-    monkeypatch.setattr(sellbird.agents.handler, "Handler", agent("replies"))
-    monkeypatch.setattr(sellbird.agents.analyst, "Analyst", agent("analyze"))
-    return main_mod
-
 
 @pytest.mark.asyncio
 async def test_quiet_hours_read_replies_then_send_what_is_due(state, monkeypatch):
@@ -795,7 +766,7 @@ async def test_quiet_hours_read_replies_then_send_what_is_due(state, monkeypatch
     pid = await seed_at(state, "Tokyo, Japan", "aiko@tokyo-acme.jp")
     await approved(state, pid, "aiko@tokyo-acme.jp")
     calls, stop = [], asyncio.Event()
-    main_mod = _patch_heartbeat(monkeypatch, cfg, state, calls, stop)
+    main_mod = patch_heartbeat(monkeypatch, cfg, state, calls, stop)
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == ["replies", "send"]  # no prospecting or writing
 
@@ -804,7 +775,7 @@ async def test_quiet_hours_read_replies_then_send_what_is_due(state, monkeypatch
 async def test_quiet_hours_with_nothing_due_do_nothing(state, monkeypatch):
     cfg = SellbirdConfig(**BASE, channels={"email": {"provider": "gmail", "send_window": {}}})
     calls, stop = [], asyncio.Event()
-    main_mod = _patch_heartbeat(monkeypatch, cfg, state, calls, stop)
+    main_mod = patch_heartbeat(monkeypatch, cfg, state, calls, stop)
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == []
 
@@ -815,7 +786,7 @@ async def test_without_recipient_zones_quiet_hours_hold_everything(state, monkey
     pid = await seed_at(state, "Tokyo, Japan", "aiko@tokyo-acme.jp")
     await approved(state, pid, "aiko@tokyo-acme.jp")
     calls, stop = [], asyncio.Event()
-    main_mod = _patch_heartbeat(monkeypatch, cfg, state, calls, stop)
+    main_mod = patch_heartbeat(monkeypatch, cfg, state, calls, stop)
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == []
 
@@ -823,7 +794,7 @@ async def test_without_recipient_zones_quiet_hours_hold_everything(state, monkey
 def _patch_heartbeat_real_sender(monkeypatch, cfg, state, calls, stop, provider):
     """The heartbeat with the real Sender on a FakeProvider; other agents stubbed."""
     real_sender = sender_mod.Sender
-    main_mod = _patch_heartbeat(monkeypatch, cfg, state, calls, stop)
+    main_mod = patch_heartbeat(monkeypatch, cfg, state, calls, stop)
     monkeypatch.setattr(sender_mod, "Sender", real_sender)
     monkeypatch.setattr(sender_mod, "get_mail_provider", lambda c, e: provider)
     monkeypatch.setattr(sender_mod, "SEND_JITTER_SECONDS", (0, 0))
@@ -832,8 +803,12 @@ def _patch_heartbeat_real_sender(monkeypatch, cfg, state, calls, stop, provider)
 
 
 def _quiet_cfg(**email):
-    return SellbirdConfig(**BASE, channels={"email": {
-        "provider": "gmail", "require_approval": False, "send_window": {}, **email}})
+    return SellbirdConfig(
+        **BASE,
+        channels={
+            "email": {"provider": "gmail", "require_approval": False, "send_window": {}, **email}
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -872,7 +847,8 @@ async def test_quiet_hours_dont_wake_for_mail_that_cannot_go(state, monkeypatch,
         await state.update_outbox_item(done, status="sent", sent_at=_utc_now_iso())
     provider, calls, stop = FakeProvider(), [], asyncio.Event()
     main_mod = _patch_heartbeat_real_sender(
-        monkeypatch, _quiet_cfg(**email), state, calls, stop, provider)
+        monkeypatch, _quiet_cfg(**email), state, calls, stop, provider
+    )
     pin_now(monkeypatch, WED_0200)
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == [] and provider.sent == []  # no reading mail, no Claude
@@ -904,6 +880,7 @@ async def test_a_zone_that_cannot_be_worked_out_doesnt_stop_the_drain(state, mon
 
     async def boom(prospect, country="", given=""):
         raise RuntimeError("zone lookup failed")
+
     monkeypatch.setattr(sender, "_send_zone", boom)
     pin_now(monkeypatch, WED_0200)  # 11:00 in Tokyo, the fallback zone too
     await sender._drain_due()
@@ -914,7 +891,7 @@ async def test_a_zone_that_cannot_be_worked_out_doesnt_stop_the_drain(state, mon
 async def test_quiet_hours_send_cold_email_queued_behind_many_replies(state, monkeypatch):
     tokyo = await seed_at(state, "Tokyo, Japan", "aiko@tokyo.example")
     cold = await approved(state, tokyo, "aiko@tokyo.example")
-    earlier = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)).isoformat()
+    earlier = (datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)).isoformat()
     for n in range(30):
         pid = await seed_at(state, "New York, NY", f"r{n}@replies{n}.example", status="replied")
         item = await approved(state, pid, f"r{n}@replies{n}.example", kind="reply")
@@ -932,13 +909,18 @@ async def test_quiet_hours_send_cold_email_queued_behind_many_replies(state, mon
 @pytest.mark.asyncio
 async def test_quiet_hours_dont_wake_under_the_warmup_cap(state, monkeypatch):
     from sellbird.config import WarmupConfig
+
     pid = await seed_at(state, "Tokyo, Japan", "aiko@tokyo.example")
     await approved(state, pid, "aiko@tokyo.example")
     sender = window_sender(state, FakeProvider(), monkeypatch)
     pin_now(monkeypatch, WED_0200)
     assert await sender.cold_due_in_window()
-    monkeypatch.setattr(sender.config.channels.email, "warmup",
-                        WarmupConfig(start_date=date.today().isoformat()), raising=False)
+    monkeypatch.setattr(
+        sender.config.channels.email,
+        "warmup",
+        WarmupConfig(start_date=date.today().isoformat()),
+        raising=False,
+    )
     assert not await sender.cold_due_in_window()  # day one: warmup only, no cold email
 
 
@@ -952,7 +934,9 @@ async def test_precleared_main_zone_is_used_on_every_check(state, monkeypatch):
     calls, provider = [], FakeProvider()
     sender = window_sender(state, provider, monkeypatch, operator_zone="America/New_York")
     ok_au = {**OK_GB, "facts": {"recipient_country": "AU"}}
-    sender.precleared = PreclearedClient(sender_country="GB", transport=precleared_mock(calls, ok_au))
+    sender.precleared = PreclearedClient(
+        sender_country="GB", transport=precleared_mock(calls, ok_au)
+    )
     pin_now(monkeypatch, datetime(2026, 10, 21, 14, 0))  # 10:00 New York, 01:00 Sydney
     await sender._drain_due()
     assert provider.sent == [] and len(calls) == 1
@@ -965,10 +949,11 @@ async def test_precleared_main_zone_is_used_on_every_check(state, monkeypatch):
 
 
 def _utc_now_iso():
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 # ── Storage ──
+
 
 @pytest.mark.asyncio
 async def test_existing_prospects_get_an_empty_zone_on_upgrade(tmp_path):
@@ -977,7 +962,9 @@ async def test_existing_prospects_get_an_empty_zone_on_upgrade(tmp_path):
         for script in MIGRATIONS[:13]:  # a database from before v14
             await db.executescript(script)
         await db.execute("PRAGMA user_version = 13")
-        await db.execute("INSERT INTO prospects (id, email, first_name) VALUES ('p1', 'a@b.co', 'A')")
+        await db.execute(
+            "INSERT INTO prospects (id, email, first_name) VALUES ('p1', 'a@b.co', 'A')"
+        )
         await db.commit()
     sm = StateManager(db_path)
     await sm.init_db()

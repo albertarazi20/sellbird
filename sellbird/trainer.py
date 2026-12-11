@@ -20,16 +20,15 @@ from dotenv import load_dotenv
 
 from sellbird.brain import Brain
 from sellbird.config import BrainConfig, load_brain_config
+from sellbird.paths import PROJECT_ROOT
 from sellbird.public_http import UnsafeURLError, public_http_client
 from sellbird.state import StateManager
+from sellbird.textio import read_user_text
+from sellbird.untrusted import UNTRUSTED_RULE, fence
 
 logger = logging.getLogger("sellbird.trainer")
 
 MAX_OBJECTION_ATTEMPTS = 3
-
-from sellbird.paths import PROJECT_ROOT
-from sellbird.textio import read_user_text
-from sellbird.untrusted import UNTRUSTED_RULE, fence
 
 
 def _normalize_start_url(url: str) -> str:
@@ -39,12 +38,30 @@ def _normalize_start_url(url: str) -> str:
         url = f"https://{url}"
     return url
 
+
 # Fallback: pages to try if Cloudflare crawl is unavailable
 FALLBACK_PATHS = [
-    "/", "/about", "/about-us", "/pricing", "/features", "/product",
-    "/products", "/solutions", "/services", "/how-it-works", "/why-us",
-    "/case-studies", "/customers", "/testimonials", "/faq", "/contact",
-    "/team", "/our-team", "/blog", "/resources", "/integrations",
+    "/",
+    "/about",
+    "/about-us",
+    "/pricing",
+    "/features",
+    "/product",
+    "/products",
+    "/solutions",
+    "/services",
+    "/how-it-works",
+    "/why-us",
+    "/case-studies",
+    "/customers",
+    "/testimonials",
+    "/faq",
+    "/contact",
+    "/team",
+    "/our-team",
+    "/blog",
+    "/resources",
+    "/integrations",
 ]
 
 # Cloudflare API
@@ -52,7 +69,7 @@ CF_API_BASE = "https://api.cloudflare.com/client/v4/accounts"
 
 # How long to poll before giving up (seconds)
 CRAWL_TIMEOUT = 600  # 10 minutes
-POLL_INTERVAL = 10   # check every 10 seconds
+POLL_INTERVAL = 10  # check every 10 seconds
 
 
 class CloudflareCrawler:
@@ -163,15 +180,13 @@ class CloudflareCrawler:
         pages = await self._collect_results(client, job_id)
         return pages
 
-    async def _collect_results(
-        self, client: httpx.AsyncClient, job_id: str
-    ) -> dict[str, str]:
+    async def _collect_results(self, client: httpx.AsyncClient, job_id: str) -> dict[str, str]:
         """Paginate through all crawl results and collect markdown content."""
         pages: dict[str, str] = {}
         cursor = None
 
         while True:
-            params = {"limit": 50, "status": "completed"}
+            params: dict[str, str | int] = {"limit": 50, "status": "completed"}
             if cursor:
                 params["cursor"] = cursor
 
@@ -259,9 +274,7 @@ class FallbackCrawler:
         print()  # newline after progress
         return pages
 
-    async def _fetch_page(
-        self, client: httpx.AsyncClient, url: str
-    ) -> tuple[str, str]:
+    async def _fetch_page(self, client: httpx.AsyncClient, url: str) -> tuple[str, str]:
         """Fetch a page. Returns (raw_html, clean_text)."""
         try:
             resp = await client.get(url)
@@ -297,6 +310,8 @@ class FallbackCrawler:
 
         for a in soup.find_all("a", href=True):
             href = a["href"]
+            if not isinstance(href, str):  # href isn't multi-valued; never a list
+                continue
 
             # Skip anchors, mailto, tel, javascript
             if href.startswith(("#", "mailto:", "tel:", "javascript:")):
@@ -310,7 +325,10 @@ class FallbackCrawler:
                 # Strip query params and fragments for cleaner crawling
                 clean = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
                 # Skip file downloads
-                if not any(clean.endswith(ext) for ext in (".pdf", ".zip", ".png", ".jpg", ".svg", ".css", ".js")):
+                if not any(
+                    clean.endswith(ext)
+                    for ext in (".pdf", ".zip", ".png", ".jpg", ".svg", ".css", ".js")
+                ):
                     if clean not in links:
                         links.append(clean)
 
@@ -487,21 +505,20 @@ class Trainer:
         base_url = f"{parsed.scheme}://{domain}"
 
         logger.info(f"Training Sellbird on {base_url}...")
-        print(f"\n{'='*60}")
-        print(f"  Sellbird Training Mode")
+        print(f"\n{'=' * 60}")
+        print("  Sellbird Training Mode")
         print(f"  Learning from: {base_url}")
-        print(f"{'='*60}\n")
+        print(f"{'=' * 60}\n")
 
         # Step 1: Deep crawl
         cf_account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
         cf_api_token = os.getenv("CLOUDFLARE_API_TOKEN", "")
 
+        crawler: CloudflareCrawler | FallbackCrawler
         if cf_account_id and cf_api_token:
             print(f"[1/6] Deep crawling with Cloudflare (up to {max_pages} pages)...")
             crawler = CloudflareCrawler(cf_account_id, cf_api_token)
-            self.scraped_pages = await crawler.crawl(
-                base_url, max_pages=max_pages, depth=10
-            )
+            self.scraped_pages = await crawler.crawl(base_url, max_pages=max_pages, depth=10)
         else:
             print("[1/6] Crawling website (add CLOUDFLARE_ACCOUNT_ID and")
             print("      CLOUDFLARE_API_TOKEN to .env for deep JS-rendered crawling)...")
@@ -570,9 +587,9 @@ class Trainer:
         if competitive_intel.get("competitors"):
             await self._generate_battle_cards(product_info, competitive_intel)
 
-        print(f"\n{'='*60}")
-        print(f"  Training complete!")
-        print(f"{'='*60}")
+        print(f"\n{'=' * 60}")
+        print("  Training complete!")
+        print(f"{'=' * 60}")
         print(f"\n  Product:      {config['product']['name']}")
         print(f"  Company:      {config['persona']['company']}")
         print(f"  ICP titles:   {', '.join(config['icp']['titles'])}")
@@ -586,18 +603,18 @@ class Trainer:
             print("  to work it out with you, or open the dashboard's Your company tab.")
             if offer.get("entry_ideas"):
                 print("  Ideas to start from: " + "; ".join(offer["entry_ideas"]))
-        print(f"\n  Files generated:")
+        print("\n  Files generated:")
         print(f"    - {config_path}")
-        print(f"    - skills/product_knowledge.md")
+        print("    - skills/product_knowledge.md")
         if competitive_intel.get("competitors"):
-            print(f"    - skills/competitive_intel.md")
+            print("    - skills/competitive_intel.md")
         if config["persona"].get("email") == guessed_email:
             print(f"\n  Review {config_path} and adjust as needed — especially the")
-            print(f"  persona name/email, which I guessed from your domain.")
+            print("  persona name/email, which I guessed from your domain.")
         else:
             print(f"\n  Review {config_path} and adjust as needed. Emails still go out as")
             print(f"  {config['persona'].get('name', '')} <{config['persona']['email']}>.")
-        print(f"  Then run: sellbird run\n")
+        print("  Then run: sellbird run\n")
 
         return config
 
@@ -621,7 +638,8 @@ class Trainer:
         """Ask Claude to extract product information from all crawled content."""
         all_content = self._get_all_content()
 
-        prompt = f"""Analyze this entire website and extract comprehensive product/company information.
+        prompt = f"""Analyze this entire website and extract comprehensive product/company \
+information.
 
 WEBSITE CONTENT ({len(self.scraped_pages)} pages):
 {all_content}
@@ -633,7 +651,8 @@ Extract the following and return as JSON:
   "company_name": "the company name",
   "product_name": "the main product or service name",
   "product_description": "2-3 sentence description of what the product does and who it's for",
-  "pricing": "pricing info if available (tiers, starting price, etc.), otherwise 'Contact for pricing'",
+  "pricing": "pricing info if available (tiers, starting price, etc.), otherwise 'Contact for \
+pricing'",
   "key_benefits": ["benefit 1", "benefit 2", "benefit 3", "benefit 4", "benefit 5"],
   "features": ["feature 1", "feature 2", "feature 3", "feature 4", "feature 5", "feature 6"],
   "target_audience": "who this product is for — be specific about roles and company types",
@@ -644,7 +663,11 @@ Extract the following and return as JSON:
   "integrations": ["tools and platforms this integrates with"],
   "use_cases": ["specific use case 1", "use case 2", "use case 3"],
   "tone": "describe the brand's communication tone in 3-4 words",
-  "entry_offer_ideas": ["3 or 4 things this business could offer a prospect for free in a first cold email: specific, useful on their own, quick for this business to deliver, and tied to what it sells. E.g. for a web designer 'a mockup of your homepage with online booking', for an SEO agency 'a one-page report on where you rank and why', for inventory software 'a reorder forecast for your top 20 SKUs'. Never a discount or a generic call."]
+  "entry_offer_ideas": ["3 or 4 things this business could offer a prospect for free in a first \
+cold email: specific, useful on their own, quick for this business to deliver, and tied to what it \
+sells. E.g. for a web designer 'a mockup of your homepage with online booking', for an SEO agency \
+'a one-page report on where you rank and why', for inventory software 'a reorder forecast for your \
+top 20 SKUs'. Never a discount or a generic call."]
 }}
 
 Be thorough — you have access to the full website. Extract everything relevant."""
@@ -671,7 +694,8 @@ Return as JSON:
   "company_size": "employee range like '10-200 employees'",
   "titles": ["decision maker title 1", "title 2", "title 3", "title 4"],
   "geography": ["country or region 1", "region 2"],
-  "buyer_persona": "A detailed description of the ideal buyer — their role, daily challenges, goals, and what success looks like for them",
+  "buyer_persona": "A detailed description of the ideal buyer — their role, daily challenges, \
+goals, and what success looks like for them",
   "pain_points": ["specific pain point 1", "pain point 2", "pain point 3", "pain point 4"],
   "buying_triggers": ["trigger event that makes them ready to buy 1", "trigger 2", "trigger 3"],
   "disqualifiers": ["signals that someone is NOT a good fit 1", "disqualifier 2"]
@@ -700,23 +724,28 @@ produce ["Owner", "President", "CEO", "Founder", "Managing Partner"], a
 Prefer more titles over fewer; a missed real title costs a contact forever,
 an extra one costs nothing.
 
-Be specific — don't guess generically. Base this on what the website actually says about their customers."""
+Be specific — don't guess generically. Base this on what the website actually says about their \
+customers."""
 
         result = await self.brain.think_json(prompt, session_id="sellbird-trainer")
-        return result if isinstance(result, dict) else {
-            "industries": ["Technology"],
-            "company_size": "10-200 employees",
-            "titles": ["VP", "Director", "Head of"],
-            "geography": ["United States"],
-        }
+        return (
+            result
+            if isinstance(result, dict)
+            else {
+                "industries": ["Technology"],
+                "company_size": "10-200 employees",
+                "titles": ["VP", "Director", "Head of"],
+                "geography": ["United States"],
+            }
+        )
 
     async def _extract_competitive_intel(self, product_info: dict) -> dict:
         """Extract competitive positioning and differentiators."""
         all_content = self._get_all_content(max_chars=40000)
 
         prompt = f"""Analyze this website for competitive intelligence.
-The product is: {product_info.get('product_name', '')}
-Known competitors: {', '.join(product_info.get('competitors', []))}
+The product is: {product_info.get("product_name", "")}
+Known competitors: {", ".join(product_info.get("competitors", []))}
 
 WEBSITE CONTENT:
 {all_content}
@@ -741,11 +770,11 @@ Return as JSON:
   "common_alternatives": ["what prospects do instead of buying this — DIY, spreadsheets, etc."]
 }}
 
-If the website doesn't mention specific competitors, infer the most likely ones based on the product category."""
+If the website doesn't mention specific competitors, infer the most likely ones based on the \
+product category."""
 
         result = await self.brain.think_json(prompt, session_id="sellbird-trainer")
         return result if isinstance(result, dict) else {"competitors": []}
-
 
     async def _generate_objections(
         self, product_info: dict, competitive_intel: dict
@@ -765,15 +794,16 @@ If the website doesn't mention specific competitors, infer the most likely ones 
         if not isinstance(differentiators, list):
             differentiators = []
 
-        prompt = f"""You are a world-class B2B sales trainer. Based on this product and its competitive
+        prompt = f"""You are a world-class B2B sales trainer. \
+Based on this product and its competitive
 landscape, generate the most common objections a prospect would raise, with consultative responses.
 
-Product: {product_info.get('product_name', '')}
-Description: {product_info.get('product_description', '')}
-Pricing: {product_info.get('pricing', '')}
-Key Benefits: {', '.join(str(item) for item in key_benefits)}
-Competitors: {', '.join(competitor_names)}
-Differentiators: {', '.join(str(item) for item in differentiators)}
+Product: {product_info.get("product_name", "")}
+Description: {product_info.get("product_description", "")}
+Pricing: {product_info.get("pricing", "")}
+Key Benefits: {", ".join(str(item) for item in key_benefits)}
+Competitors: {", ".join(competitor_names)}
+Differentiators: {", ".join(str(item) for item in differentiators)}
 
 Generate 8-12 objections covering:
 - Price/budget concerns
@@ -796,9 +826,7 @@ Return a JSON object where keys are objections and values are non-empty response
 
             # A provider outage is different from malformed model output.
             if getattr(self.brain, "last_reply_empty", False):
-                logger.warning(
-                    "Objection generation stopped: provider returned no response."
-                )
+                logger.warning("Objection generation stopped: provider returned no response.")
                 return None
 
             # Accept only a non-empty dictionary of non-empty string pairs.
@@ -815,9 +843,7 @@ Return a JSON object where keys are objections and values are non-empty response
                         objection.strip(): response.strip()
                         for objection, response in result.items()
                     }
-                    logger.info(
-                        "Generated %s valid objection responses.", len(cleaned)
-                    )
+                    logger.info("Generated %s valid objection responses.", len(cleaned))
                     return cleaned
 
             if attempt < MAX_OBJECTION_ATTEMPTS - 1:
@@ -849,59 +875,59 @@ Do not return an empty object, markdown, or explanations.
         knowledge = f"""# Product Knowledge: {product_name}
 
 ## What We Sell
-{product_info.get('product_description', '')}
+{product_info.get("product_description", "")}
 
 ## Core Value Proposition
-{product_info.get('value_proposition', '')}
+{product_info.get("value_proposition", "")}
 
 ## Key Benefits
-{chr(10).join('- ' + b for b in product_info.get('key_benefits', []))}
+{chr(10).join("- " + b for b in product_info.get("key_benefits", []))}
 
 ## Features
-{chr(10).join('- ' + f for f in product_info.get('features', []))}
+{chr(10).join("- " + f for f in product_info.get("features", []))}
 
 ## Use Cases
-{chr(10).join('- ' + u for u in product_info.get('use_cases', []))}
+{chr(10).join("- " + u for u in product_info.get("use_cases", []))}
 
 ## Pricing
-{product_info.get('pricing', 'Contact for pricing')}
+{product_info.get("pricing", "Contact for pricing")}
 
 ## Target Audience
-{product_info.get('target_audience', '')}
+{product_info.get("target_audience", "")}
 
 ## Ideal Buyer Persona
-{icp_info.get('buyer_persona', '')}
+{icp_info.get("buyer_persona", "")}
 
 ## Integrations
-{chr(10).join('- ' + i for i in product_info.get('integrations', []))}
+{chr(10).join("- " + i for i in product_info.get("integrations", []))}
 
 ## What Makes Us Different
-{chr(10).join('- ' + d for d in product_info.get('differentiators', []))}
+{chr(10).join("- " + d for d in product_info.get("differentiators", []))}
 
 ## Social Proof & Case Studies
-{chr(10).join('- ' + s for s in product_info.get('social_proof', []))}
+{chr(10).join("- " + s for s in product_info.get("social_proof", []))}
 
 ## Prospect Pain Points
-{chr(10).join('- ' + p for p in icp_info.get('pain_points', []))}
+{chr(10).join("- " + p for p in icp_info.get("pain_points", []))}
 
 ## Buying Triggers
 When these events happen, prospects are most likely to buy:
-{chr(10).join('- ' + t for t in icp_info.get('buying_triggers', []))}
+{chr(10).join("- " + t for t in icp_info.get("buying_triggers", []))}
 
 ## Disqualifiers
 Do NOT pursue prospects who:
-{chr(10).join('- ' + d for d in icp_info.get('disqualifiers', []))}
+{chr(10).join("- " + d for d in icp_info.get("disqualifiers", []))}
 
 ## Market Positioning
-{competitive_intel.get('positioning', '')}
+{competitive_intel.get("positioning", "")}
 
 ## Tone & Voice
-{product_info.get('tone', 'professional, consultative, confident')}
+{product_info.get("tone", "professional, consultative, confident")}
 """
 
         skills_path = PROJECT_ROOT / "skills" / "product_knowledge.md"
         skills_path.write_text(knowledge, encoding="utf-8")
-        print(f"      Generated: skills/product_knowledge.md")
+        print("      Generated: skills/product_knowledge.md")
 
     async def _generate_battle_cards(self, product_info: dict, competitive_intel: dict):
         """Generate competitive battle cards as a skill file."""
@@ -916,14 +942,14 @@ Do NOT pursue prospects who:
 Use these when a prospect mentions a competitor or asks "how are you different?"
 
 ## Market Positioning
-{competitive_intel.get('positioning', '')}
+{competitive_intel.get("positioning", "")}
 
 ## Our Unique Strengths
-{chr(10).join('- ' + s for s in competitive_intel.get('unique_strengths', []))}
+{chr(10).join("- " + s for s in competitive_intel.get("unique_strengths", []))}
 
 ## Common Alternatives (Non-Competitors)
 What prospects do instead of buying a solution like ours:
-{chr(10).join('- ' + a for a in competitive_intel.get('common_alternatives', []))}
+{chr(10).join("- " + a for a in competitive_intel.get("common_alternatives", []))}
 
 ---
 """
@@ -935,21 +961,22 @@ What prospects do instead of buying a solution like ours:
             cards += f"""
 ## vs. {name}
 
-**How we win:** {comp.get('how_we_win', 'N/A')}
+**How we win:** {comp.get("how_we_win", "N/A")}
 
-**Their weakness:** {comp.get('their_weakness', 'N/A')}
+**Their weakness:** {comp.get("their_weakness", "N/A")}
 
-**Migration angle:** {comp.get('migration_angle', 'N/A')}
+**Migration angle:** {comp.get("migration_angle", "N/A")}
 
 **When a prospect says "We use {name}":**
-"That's a solid tool. The teams that've moved to {product_name} from {name} tell us the biggest difference is {comp.get('how_we_win', 'the experience')}. Worth a quick comparison?"
+"That's a solid tool. The teams that've moved to {product_name} from {name} tell us the biggest \
+difference is {comp.get("how_we_win", "the experience")}. Worth a quick comparison?"
 
 ---
 """
 
         skills_path = PROJECT_ROOT / "skills" / "competitive_intel.md"
         skills_path.write_text(cards, encoding="utf-8")
-        print(f"      Generated: skills/competitive_intel.md")
+        print("      Generated: skills/competitive_intel.md")
 
     def _build_config(
         self,
@@ -1055,5 +1082,6 @@ def main():
 
 if __name__ == "__main__":
     from sellbird.textio import utf8_stdio
+
     utf8_stdio()
     main()

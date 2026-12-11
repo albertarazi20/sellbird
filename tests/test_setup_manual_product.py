@@ -9,10 +9,17 @@ import yaml
 import sellbird.setup as setup
 
 SHIPPED = {
-    "persona": {"name": "Alex", "company": "Your Company", "email": "alex@yourcompany.com",
-                "linkedin": "linkedin.com/in/alex-yourcompany"},
-    "product": {"name": "Your Product", "key_benefits": ["Benefit 1"],
-                "objection_responses": {"not interested": "No worries."}},
+    "persona": {
+        "name": "Alex",
+        "company": "Your Company",
+        "email": "alex@yourcompany.com",
+        "linkedin": "linkedin.com/in/alex-yourcompany",
+    },
+    "product": {
+        "name": "Your Product",
+        "key_benefits": ["Benefit 1"],
+        "objection_responses": {"not interested": "No worries."},
+    },
     "icp": {"industries": ["SaaS"], "titles": ["CMO"], "hiring_signals": []},
     "channels": {"email": {"enabled": True, "max_daily_sends": 50}},
     "usage": {"heartbeat_interval_minutes": 15},
@@ -20,12 +27,26 @@ SHIPPED = {
 
 # Step 5 answers, in the order _setup_product asks them.
 ANSWERS = [
-    "manual", "Acme Widgets", "WidgetPro", "Widgets for small bakeries", "$49/mo",
-    "Saves an hour a day", "",                       # benefits, then finish
-    "Bakeries, Cafes", "Owner, Head Baker", "1-20 employees", "Springfield, Illinois",
-    "Monthly plan", "Free trial", "1",               # offer, entry, goal = book a call
-    "https://calendar.example.com/acme", "20 minutes", "Sales lead",
-    "Pat", "pat@acme.example", "Founder",
+    "manual",
+    "Acme Widgets",
+    "WidgetPro",
+    "Widgets for small bakeries",
+    "$49/mo",
+    "Saves an hour a day",
+    "",  # benefits, then finish
+    "Bakeries, Cafes",
+    "Owner, Head Baker",
+    "1-20 employees",
+    "Springfield, Illinois",
+    "Monthly plan",
+    "Free trial",
+    "1",  # offer, entry, goal = book a call
+    "https://calendar.example.com/acme",
+    "20 minutes",
+    "Sales lead",
+    "Pat",
+    "pat@acme.example",
+    "Founder",
 ]
 
 

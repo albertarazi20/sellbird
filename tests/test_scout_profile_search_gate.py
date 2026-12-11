@@ -6,8 +6,12 @@ import pytest
 from sellbird.agents.scout import Scout
 
 STRATEGIES = (
-    "hunter", "known_companies", "linkedin",
-    "hiring_boards", "profile_search", "company_discovery",
+    "hunter",
+    "known_companies",
+    "linkedin",
+    "hiring_boards",
+    "profile_search",
+    "company_discovery",
 )
 
 

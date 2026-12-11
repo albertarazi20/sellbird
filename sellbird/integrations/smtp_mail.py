@@ -34,8 +34,13 @@ from sellbird.integrations.mail_provider import (
 )
 from sellbird.integrations.signature import SignatureError, load_signature, set_body
 
-_AUTO_REPLY_HEADERS = ("Auto-Submitted", "X-Autoreply", "X-Autorespond", "X-Autoresponse",
-                       "Precedence")
+_AUTO_REPLY_HEADERS = (
+    "Auto-Submitted",
+    "X-Autoreply",
+    "X-Autorespond",
+    "X-Autoresponse",
+    "Precedence",
+)
 logger = logging.getLogger("sellbird.smtp")
 
 
@@ -43,10 +48,14 @@ logger = logging.getLogger("sellbird.smtp")
 # (a drop or timeout mid-conversation, an unknown error) might have come after
 # DATA was accepted, so the outcome is uncertain.
 _DEFINITE_SMTP_ERRORS = (
-    aiosmtplib.SMTPConnectError, aiosmtplib.SMTPConnectTimeoutError,
-    aiosmtplib.SMTPAuthenticationError, aiosmtplib.SMTPHeloError,
-    aiosmtplib.SMTPNotSupported, aiosmtplib.SMTPRecipientsRefused,
-    aiosmtplib.SMTPSenderRefused, aiosmtplib.SMTPDataError,
+    aiosmtplib.SMTPConnectError,
+    aiosmtplib.SMTPConnectTimeoutError,
+    aiosmtplib.SMTPAuthenticationError,
+    aiosmtplib.SMTPHeloError,
+    aiosmtplib.SMTPNotSupported,
+    aiosmtplib.SMTPRecipientsRefused,
+    aiosmtplib.SMTPSenderRefused,
+    aiosmtplib.SMTPDataError,
 )
 
 
@@ -65,10 +74,15 @@ def imap_problem(user: str, error: Exception) -> str:
     low = text.lower()
     who = f"IMAP login for {user}" if user else "IMAP login"
     if "application-specific password" in low:
-        return (f"{who} needs an app password: the mail provider refused the account "
-                "password. Create an app password and reconnect this inbox with it.")
+        return (
+            f"{who} needs an app password: the mail provider refused the account "
+            "password. Create an app password and reconnect this inbox with it."
+        )
     if "authenticationfailed" in low or "invalid credentials" in low:
-        return f"{who} was refused (invalid credentials). Reconnect this inbox with a working password."
+        return (
+            f"{who} was refused (invalid credentials). "
+            "Reconnect this inbox with a working password."
+        )
     return f"Couldn't read the inbox over IMAP: {text[:200]}"
 
 
@@ -94,8 +108,9 @@ class SmtpImapProvider(MailProvider):
     name = "smtp"
     carries_headers = True
 
-    def __init__(self, config, env, *, identity: MailIdentity | None = None,
-                 smtp: SmtpSettings | None = None):
+    def __init__(
+        self, config, env, *, identity: MailIdentity | None = None, smtp: SmtpSettings | None = None
+    ):
         self.config = config
         # Settable: a mailbox transport points it at the inbox it sends from.
         self.identity = identity or identity_from_config(config)
@@ -158,8 +173,9 @@ class SmtpImapProvider(MailProvider):
             )
         except Exception as e:
             logger.error(f"SMTP send failed to {to_email}: {e}")
-            return SendResult(ok=False, error=str(e)[:300],
-                              uncertain=not isinstance(e, _DEFINITE_SMTP_ERRORS))
+            return SendResult(
+                ok=False, error=str(e)[:300], uncertain=not isinstance(e, _DEFINITE_SMTP_ERRORS)
+            )
         return SendResult(ok=True, message_id=message_id, thread_ref=message_id)
 
     async def get_replies(self, limit: int = 50) -> list[InboundMessage]:
@@ -215,6 +231,7 @@ class SmtpImapProvider(MailProvider):
                 body = part.get_content()
                 if part.get_content_type() == "text/html":
                     import re
+
                     body = re.sub(r"<[^>]+>", " ", body)
         except Exception:
             pass
@@ -231,8 +248,11 @@ class SmtpImapProvider(MailProvider):
             date=str(msg.get("Date", "")),
             is_bounce=looks_like_bounce(from_email, subject),
             # Hosted H7: what tells an automatic reply from a person's.
-            headers={name.lower(): str(msg.get(name, "")) for name in _AUTO_REPLY_HEADERS
-                     if msg.get(name)},
+            headers={
+                name.lower(): str(msg.get(name, ""))
+                for name in _AUTO_REPLY_HEADERS
+                if msg.get(name)
+            },
         )
 
     async def test_connection(self) -> tuple[bool, str]:
@@ -241,9 +261,11 @@ class SmtpImapProvider(MailProvider):
         # SMTP handshake
         try:
             smtp = aiosmtplib.SMTP(
-                hostname=self.smtp_host, port=self.smtp_port,
+                hostname=self.smtp_host,
+                port=self.smtp_port,
                 start_tls=(self.smtp_port == 587),
-                use_tls=(self.smtp_port == 465), timeout=15,
+                use_tls=(self.smtp_port == 465),
+                timeout=15,
             )
             await smtp.connect()
             await smtp.login(self.smtp_user, self.smtp_pass)

@@ -21,16 +21,16 @@ import pytest
 
 import sellbird.brain as brain_mod
 import sellbird.codex as hc
-
-# The Codex provider supports macOS and Linux only (see sellbird.codex).
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="the Codex provider isn't supported on Windows")
 from sellbird.brain import Brain
 from sellbird.config import BrainConfig
 from sellbird.state import StateManager
-from tests.test_codex import _write_login
+from tests.helpers.codex import FAKE, write_login
 
-FAKE = str(Path(__file__).with_name("fake_codex.py"))
+# The Codex provider supports macOS and Linux only (see sellbird.codex).
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the Codex provider isn't supported on Windows"
+)
+
 # A call's deadline includes waiting for its Brain's runtime lock, and the
 # mixed soak queues 8 calls per Brain. Healthy runtime start-ups take ~0.1 s
 # each natively but seconds under CPU emulation (x86_64 on arm64 measured:
@@ -54,7 +54,7 @@ def soak(monkeypatch, tmp_path):
     monkeypatch.setattr(brain_mod, "RETRY_BASE_DELAY", 0)
     native = tmp_path / "native"
     native.mkdir()
-    _write_login(native)
+    write_login(native)
     logs = tmp_path / "logs"
     logs.mkdir()
     real_exec = asyncio.create_subprocess_exec
@@ -63,8 +63,9 @@ def soak(monkeypatch, tmp_path):
         # "codex@<scenario>" selects the fake's scenario per client.
         assert program.startswith("codex@"), program
         scenario = program.split("@", 1)[1]
-        return await real_exec(sys.executable, FAKE, scenario, str(logs / f"{scenario}.log"),
-                               *args, **kwargs)
+        return await real_exec(
+            sys.executable, FAKE, scenario, str(logs / f"{scenario}.log"), *args, **kwargs
+        )
 
     monkeypatch.setattr(hc.asyncio, "create_subprocess_exec", exec_routed)
 
@@ -91,8 +92,9 @@ def soak(monkeypatch, tmp_path):
             return brain
 
         def client(self, scenario):
-            return hc.CodexClient(model="gpt-5.5", codex_path=f"codex@{scenario}",
-                                  native_home=native)
+            return hc.CodexClient(
+                model="gpt-5.5", codex_path=f"codex@{scenario}", native_home=native
+            )
 
     return Soak()
 
@@ -120,7 +122,7 @@ async def _timed(coro):
     started = time.monotonic()
     try:
         return await coro, time.monotonic() - started
-    except BaseException as e:  # noqa: BLE001 - recorded for assertions
+    except BaseException as e:  # recorded for the assertions
         return e, time.monotonic() - started
 
 
@@ -131,9 +133,9 @@ async def test_soak_mixed_faults_across_concurrent_brains(soak, tmp_path):
     before = _native_identity(soak.native)
 
     healthy = soak.brain(state, "smart")
-    faulty = soak.brain(state, "smart")         # healthy CLI, faults per prompt
-    isolation = soak.brain(state, "hooks")      # persistent: unsafe config layer
-    auth = soak.brain(state, "logged_out")      # persistent: no ChatGPT account
+    faulty = soak.brain(state, "smart")  # healthy CLI, faults per prompt
+    isolation = soak.brain(state, "hooks")  # persistent: unsafe config layer
+    auth = soak.brain(state, "logged_out")  # persistent: no ChatGPT account
     version = soak.brain(state, "old_version")  # persistent: unverified CLI
     limited = soak.brain(state, "smart")
     # Its own Brain: the tool-call fault above (correctly) pauses `faulty`.
@@ -142,16 +144,27 @@ async def test_soak_mixed_faults_across_concurrent_brains(soak, tmp_path):
     rounds = 8
     jobs = []
     for i in range(rounds):
-        jobs.append(("ok", healthy.think(f"Classify this email reply #{i}: pricing?",
-                                         timeout=CALL_TIMEOUT, max_retries=1)))
+        jobs.append(
+            (
+                "ok",
+                healthy.think(
+                    f"Classify this email reply #{i}: pricing?", timeout=CALL_TIMEOUT, max_retries=1
+                ),
+            )
+        )
         fault = TURN_FAULTS[i % len(TURN_FAULTS)]
-        jobs.append((fault, faulty.think(f"FAULT:{fault} #{i}", timeout=CALL_TIMEOUT,
-                                         max_retries=1)))
+        jobs.append(
+            (fault, faulty.think(f"FAULT:{fault} #{i}", timeout=CALL_TIMEOUT, max_retries=1))
+        )
         jobs.append(("isolation", isolation.think(f"q{i}", timeout=CALL_TIMEOUT)))
         jobs.append(("auth", auth.think(f"q{i}", timeout=CALL_TIMEOUT)))
         jobs.append(("version", version.think(f"q{i}", timeout=CALL_TIMEOUT)))
-        jobs.append(("limit", limited.think("FAULT:usage_limit" if i == 0 else f"q{i}",
-                                            timeout=CALL_TIMEOUT)))
+        jobs.append(
+            (
+                "limit",
+                limited.think("FAULT:usage_limit" if i == 0 else f"q{i}", timeout=CALL_TIMEOUT),
+            )
+        )
     # One hang, bounded by its own deadline.
     jobs.append(("hang", hanger.think("FAULT:hang", timeout=2.0, max_retries=0)))
 
@@ -160,7 +173,7 @@ async def test_soak_mixed_faults_across_concurrent_brains(soak, tmp_path):
     elapsed = time.monotonic() - started
 
     outcomes = {}
-    for (kind, _), (value, seconds) in zip(jobs, results):
+    for (kind, _), (value, seconds) in zip(jobs, results, strict=True):
         assert not isinstance(value, BaseException), (kind, value)
         # Retries double the worst case for retried kinds.
         assert seconds < 2 * CALL_BOUND, (kind, seconds)
@@ -198,9 +211,13 @@ async def test_soak_many_concurrent_clients(soak):
     clients = [soak.client("smart") for _ in range(6)]
     before = _native_identity(soak.native)
     started = time.monotonic()
-    results = await asyncio.gather(*(
-        c.run(f"Classify this email reply {i}-{n}: pricing?", timeout=30)
-        for i, c in enumerate(clients) for n in range(5)))
+    results = await asyncio.gather(
+        *(
+            c.run(f"Classify this email reply {i}-{n}: pricing?", timeout=30)
+            for i, c in enumerate(clients)
+            for n in range(5)
+        )
+    )
     elapsed = time.monotonic() - started
     assert [r.text for r in results] == ["interested"] * 30
     assert len({r.thread_id for r in results}) == 30  # one runtime per call
@@ -223,7 +240,9 @@ async def test_soak_cancellation_storm(soak):
         with pytest.raises(asyncio.CancelledError):
             await task
     # The client still works after all that.
-    assert (await client.run("Classify this email reply: pricing?", timeout=30)).text == "interested"
+    assert (
+        await client.run("Classify this email reply: pricing?", timeout=30)
+    ).text == "interested"
     if os.name == "posix":
         assert not [p for p in soak.pids() if _alive(p)]
     assert list(soak.runtimes.iterdir()) == []

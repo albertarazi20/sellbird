@@ -70,14 +70,15 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "FOUND_IN_SERP",
         "label": "Discovered via search",
-        "description": "The business appeared in a target-market search. This is how Sellbird found it at all.",
+        "description": (
+            "The business appeared in a target-market search. This is how Sellbird found it at all."
+        ),
         "category": "discovery",
         "value_type": "text",
         "collector": "discover",
         "cost_note": "included in the search above",
         "confidence_floor": 0.0,
     },
-
     {
         "code": "NO_WEBSITE",
         "label": "No website at all",
@@ -133,7 +134,6 @@ SIGNAL_CATALOG: list[dict] = [
         "cost_note": "included in the business listing lookup",
         "confidence_floor": 0.0,
     },
-
     # ── Profile: what they are (free — HTML Sellbird already fetches) ──
     {
         "code": "INCUMBENT_AGENCY",
@@ -154,7 +154,10 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "RUNNING_GOOGLE_ADS",
         "label": "Running Google Ads",
-        "description": "Google Ads tag on the site. They are spending on acquisition TODAY. Strong budget signal.",
+        "description": (
+            "Google Ads tag on the site. They are spending "
+            "on acquisition TODAY. Strong budget signal."
+        ),
         "category": "profile",
         "value_type": "bool",
         "collector": "profile",
@@ -174,7 +177,10 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "TECH_STACK",
         "label": "Website platform / tools",
-        "description": "What the site is built on and which tools it runs (WordPress, Shopify, HubSpot, chat widgets, booking tools).",
+        "description": (
+            "What the site is built on and which tools it runs "
+            "(WordPress, Shopify, HubSpot, chat widgets, booking tools)."
+        ),
         "category": "profile",
         "value_type": "text",
         "collector": "profile",
@@ -184,7 +190,9 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "NO_SCHEMA_MARKUP",
         "label": "Missing structured data",
-        "description": "No JSON-LD schema markup. A concrete, checkable SEO gap you can name in an email.",
+        "description": (
+            "No JSON-LD schema markup. A concrete, checkable SEO gap you can name in an email."
+        ),
         "category": "profile",
         "value_type": "bool",
         "collector": "profile",
@@ -194,7 +202,10 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "NO_ONLINE_BOOKING",
         "label": "No online booking/scheduling",
-        "description": "No booking or scheduling widget detected. Leads have to phone in, so after-hours demand is lost.",
+        "description": (
+            "No booking or scheduling widget detected. Leads "
+            "have to phone in, so after-hours demand is lost."
+        ),
         "category": "profile",
         "value_type": "bool",
         "collector": "profile",
@@ -204,7 +215,10 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "SITE_PAGE_COUNT",
         "label": "Site size",
-        "description": "Page count from sitemap.xml. A very thin site suggests little investment; a large stale one suggests neglect.",
+        "description": (
+            "Page count from sitemap.xml. A very thin site suggests "
+            "little investment; a large stale one suggests neglect."
+        ),
         "category": "profile",
         "value_type": "num",
         "collector": "profile",
@@ -234,9 +248,11 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "YC_BACKED",
         "label": "Backed by Y Combinator",
-        "description": ("The company says on its own site that it's YC-backed (a batch like "
-                        "W24, a YC badge, or a link to its YC page). Pairs with the YC-startups "
-                        "discovery preset and the startup-founder writing playbook."),
+        "description": (
+            "The company says on its own site that it's YC-backed (a batch like "
+            "W24, a YC badge, or a link to its YC page). Pairs with the YC-startups "
+            "discovery preset and the startup-founder writing playbook."
+        ),
         "category": "profile",
         "value_type": "bool",
         "collector": "profile",
@@ -246,11 +262,13 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "ACCELERATOR",
         "label": "Went through an accelerator",
-        "description": ("The company says on its own site that an accelerator backed it: Techstars, "
-                        "500 Global, Antler, Entrepreneur First, South Park Commons, Neo, AI Grant, "
-                        "a16z speedrun, Pioneer or Plug and Play, with the cohort when stated. YC is "
-                        "YC_BACKED. Pairs with the accelerator discovery preset and the startup-founder "
-                        "writing playbook."),
+        "description": (
+            "The company says on its own site that an accelerator backed it: Techstars, "
+            "500 Global, Antler, Entrepreneur First, South Park Commons, Neo, AI Grant, "
+            "a16z speedrun, Pioneer or Plug and Play, with the cohort when stated. YC is "
+            "YC_BACKED. Pairs with the accelerator discovery preset and the startup-founder "
+            "writing playbook."
+        ),
         "category": "profile",
         "value_type": "bool",
         "collector": "profile",
@@ -260,9 +278,11 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "FUNDING_ROUND",
         "label": "Announced a funding round",
-        "description": ("The company announces its own raise on its site (\"we raised\", \"Acme raises "
-                        "$12M Series A\"): round, amount and date when stated. Raises over 18 months old "
-                        "aren't written to as news. Pairs with the recently-funded discovery preset."),
+        "description": (
+            'The company announces its own raise on its site ("we raised", "Acme raises '
+            '$12M Series A"): round, amount and date when stated. Raises over 18 months old '
+            "aren't written to as news. Pairs with the recently-funded discovery preset."
+        ),
         "category": "profile",
         "value_type": "bool",
         "collector": "profile",
@@ -297,7 +317,6 @@ SIGNAL_CATALOG: list[dict] = [
         "cost_note": "free (public job-board feed, one request)",
         "confidence_floor": 0.0,
     },
-
     # ── People: who decides ──
     {
         "code": "CONTACT_FOUND",
@@ -312,7 +331,10 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "DECISION_MAKER_TITLE",
         "label": "Decision-maker title",
-        "description": "Title matches an owner/decision-maker pattern (Owner, President, Practice Manager, Marketing Director).",
+        "description": (
+            "Title matches an owner/decision-maker pattern (Owner, "
+            "President, Practice Manager, Marketing Director)."
+        ),
         "category": "people",
         "value_type": "text",
         "collector": "people",
@@ -348,12 +370,14 @@ SIGNAL_CATALOG: list[dict] = [
         "cost_note": "free (company website)",
         "confidence_floor": 0.0,
     },
-
     # ── Verification ──
     {
         "code": "EMAIL_PATTERN",
         "label": "Company email pattern",
-        "description": "The domain's address format (first.last@, flast@). One real address cracks the whole company.",
+        "description": (
+            "The domain's address format (first.last@, flast@). "
+            "One real address cracks the whole company."
+        ),
         "category": "verification",
         "value_type": "text",
         "collector": "verify",
@@ -363,7 +387,9 @@ SIGNAL_CATALOG: list[dict] = [
     {
         "code": "EMAIL_STATUS",
         "label": "Email deliverability",
-        "description": "Whether the address is verified, catch-all/risky, an unverified guess, or invalid.",
+        "description": (
+            "Whether the address is verified, catch-all/risky, an unverified guess, or invalid."
+        ),
         "category": "verification",
         "value_type": "text",
         "collector": "verify",

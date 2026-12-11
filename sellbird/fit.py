@@ -32,7 +32,7 @@ def _hiring_terms(icp) -> list[str]:
     return [t.strip().lower() for t in (getattr(icp, "hiring_signals", None) or []) if t.strip()]
 
 
-def _role_matches(text: str, terms: list[str]) -> str:
+def _role_matches(text: str | None, terms: list[str]) -> str:
     """The first hiring term found in ``text`` as whole words, or ""."""
     low = (text or "").lower()
     for term in terms:
@@ -44,15 +44,25 @@ def _role_matches(text: str, terms: list[str]) -> str:
 def current_roles(observations: list[dict]) -> list[dict]:
     """HIRING_ROLE rows still current: those after the latest "board lists
     nothing relevant" row (num 0, no text), which closes earlier roles."""
-    roles = sorted((o for o in observations if o.get("signal_code") == "HIRING_ROLE"),
-                   key=lambda o: o.get("observed_at") or "")
-    closed = [i for i, o in enumerate(roles)
-              if o.get("value_num") == 0 and not (o.get("value_text") or "").strip()]
-    return roles[closed[-1]:] if closed else roles
+    roles = sorted(
+        (o for o in observations if o.get("signal_code") == "HIRING_ROLE"),
+        key=lambda o: o.get("observed_at") or "",
+    )
+    closed = [
+        i
+        for i, o in enumerate(roles)
+        if o.get("value_num") == 0 and not (o.get("value_text") or "").strip()
+    ]
+    return roles[closed[-1] :] if closed else roles
 
 
-def company_fit(company: dict, prospects: list[dict], observations: list[dict],
-                config, dnc: list[str] | None = None) -> tuple[int, list[str]]:
+def company_fit(
+    company: dict,
+    prospects: list[dict],
+    observations: list[dict],
+    config,
+    dnc: list[str] | None = None,
+) -> tuple[int, list[str]]:
     """(score, reasons) for one company. ``prospects`` and ``observations``
     are that company's rows, as dicts. ``dnc`` is the do-not-contact list
     (default: the config's)."""
@@ -72,8 +82,12 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
 
     # Someone who opted out or is on the list won't be written to: they
     # don't make the company reachable.
-    live = [p for p in prospects if (p.get("status") or "") not in DEAD_STATUSES
-            and not (dnc and p.get("email") and do_not_contact_match(p["email"], dnc))]
+    live = [
+        p
+        for p in prospects
+        if (p.get("status") or "") not in DEAD_STATUSES
+        and not (dnc and p.get("email") and do_not_contact_match(p["email"], dnc))
+    ]
     named = [p for p in live if (p.get("first_name") or "").strip()]
     makers = [p for p in named if icp.titles and title_matches(p.get("title") or "", icp.titles)]
     if not makers:
@@ -94,7 +108,9 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
         score += 5
         reasons.append("general inbox only")
 
-    best = max((EMAIL_POINTS.get((p.get("email_status") or "").lower(), 0) for p in live), default=0)
+    best = max(
+        (EMAIL_POINTS.get((p.get("email_status") or "").lower(), 0) for p in live), default=0
+    )
     if best:
         score += best
         label = {25: "verified email", 12: "risky email", 5: "guessed email"}[best]
@@ -116,4 +132,3 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
         reasons.append("careers page, no matching role")
 
     return min(score, 100), reasons
-

@@ -9,36 +9,41 @@ The clock is pinned, so the dates are stable in every time zone the tests
 run in.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
-from sellbird import brain as brain_mod
 from sellbird.booking import booking_instruction
 from sellbird.config import SendWindowConfig
 from sellbird.models.conversation import Conversation, Message
 from sellbird.models.prospect import Prospect
 from sellbird.state import StateManager
-from tests.test_outbox_native import Cfg, Env
-from tests.test_prompt_injection import RecordingBrain
+from tests.helpers.outbox import Env
+from tests.helpers.replies import OfferCfg, PromptBrain
 
 # A Monday afternoon, so "tomorrow" is unambiguous.
-NOW = datetime(2026, 11, 2, 14, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 2, 14, 0, tzinfo=UTC)
 
 
 def _cfg(**offer) -> SimpleNamespace:
     fields = dict(
-        goal="book_call", booking_method="calendar_link", booking_url="",
-        entry="", meeting_duration="15 minutes", meeting_owner="",
+        goal="book_call",
+        booking_method="calendar_link",
+        booking_url="",
+        entry="",
+        meeting_duration="15 minutes",
+        meeting_owner="",
     )
     fields.update(offer)
     return SimpleNamespace(
         product=SimpleNamespace(offer=SimpleNamespace(**fields)),
-        channels=SimpleNamespace(email=SimpleNamespace(
-            send_window=SendWindowConfig(start="09:00", end="17:00"),
-        )),
+        channels=SimpleNamespace(
+            email=SimpleNamespace(
+                send_window=SendWindowConfig(start="09:00", end="17:00"),
+            )
+        ),
         usage=SimpleNamespace(quiet_hours=SimpleNamespace(timezone="America/New_York")),
     )
 
@@ -85,7 +90,7 @@ def test_suggested_times_start_after_today_and_skip_the_weekend():
 
 
 def test_a_friday_only_offers_the_next_week():
-    friday = datetime(2026, 11, 6, 14, 0, tzinfo=timezone.utc)
+    friday = datetime(2026, 11, 6, 14, 0, tzinfo=UTC)
     text = booking_instruction(_cfg(booking_method="suggest_times"), friday)
     assert "Monday, November 9" in text
     assert "Saturday" not in text and "Sunday" not in text
@@ -101,7 +106,7 @@ def test_the_window_hours_bound_the_suggested_times():
 
 def test_the_recipients_zone_moves_the_date():
     """23:30 UTC is already Tuesday in Tokyo, so tomorrow is Wednesday."""
-    late = datetime(2026, 11, 2, 23, 30, tzinfo=timezone.utc)
+    late = datetime(2026, 11, 2, 23, 30, tzinfo=UTC)
     text = booking_instruction(_cfg(booking_method="suggest_times"), late, "Asia/Tokyo")
     assert "Wednesday, November 4" in text
     assert "Asia/Tokyo" in text
@@ -111,7 +116,7 @@ def test_the_recipients_zone_moves_the_date():
 def test_without_a_zone_the_operator_clock_decides_but_no_zone_is_named():
     # 02:00 UTC Tuesday is still Monday evening in New York, so tomorrow is
     # Tuesday there.
-    late = datetime(2026, 11, 3, 2, 0, tzinfo=timezone.utc)
+    late = datetime(2026, 11, 3, 2, 0, tzinfo=UTC)
     text = booking_instruction(_cfg(booking_method="suggest_times"), late, "")
     assert "Tuesday, November 3" in text
     assert "America/New_York" not in text
@@ -147,35 +152,14 @@ def test_start_trial_without_an_entry_still_offers_a_next_step():
 
 def test_get_reply_does_not_push_a_meeting():
     text = booking_instruction(
-        _cfg(goal="get_reply", booking_url="https://cal.com/sellbird/15"), NOW,
+        _cfg(goal="get_reply", booking_url="https://cal.com/sellbird/15"),
+        NOW,
     )
     assert "Do not propose a call" in text
     assert "https://cal.com/sellbird/15" not in text
 
 
 # ── the reply prompt ──
-
-
-class PromptBrain(RecordingBrain):
-    """Records the prompt, but loads the real prompt file so the handler's
-    ``{{booking}}`` and ``{{stage}}`` are checked, not a stub."""
-
-    def load_prompt(self, name, **kwargs):
-        template = (brain_mod.PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
-        for key, value in kwargs.items():
-            template = template.replace(f"{{{{{key}}}}}", str(value))
-        return template
-
-
-class OfferCfg(Cfg):
-    class product(Cfg.product):
-        class offer:
-            goal = "book_call"
-            booking_method = "calendar_link"
-            booking_url = "https://cal.example/sellbird/15"
-            entry = ""
-            meeting_duration = "20 minutes"
-            meeting_owner = "Sam"
 
 
 @pytest_asyncio.fixture
@@ -194,16 +178,24 @@ async def _handler(state, config=None):
 
 
 async def _prospect(state):
-    pid = await state.add_prospect(Prospect(
-        first_name="Jo", last_name="Q", title="CTO", company="Q Co",
-        email="jo@q.example", email_status="verified",
-    ))
+    pid = await state.add_prospect(
+        Prospect(
+            first_name="Jo",
+            last_name="Q",
+            title="CTO",
+            company="Q Co",
+            email="jo@q.example",
+            email_status="verified",
+        )
+    )
     return await state.get_prospect(pid)
 
 
 def _convo(prospect, stage="engaged"):
     return Conversation(
-        id="c", prospect_id=prospect.id, stage=stage,
+        id="c",
+        prospect_id=prospect.id,
+        stage=stage,
         thread=[Message(sender="prospect", content="Let's talk.")],
     )
 
@@ -213,7 +205,10 @@ async def test_an_interested_reply_gets_the_configured_booking_link(state):
     handler, brain = await _handler(state)
     prospect = await _prospect(state)
     await handler._generate_response(
-        "interested", "Let's talk.", prospect, _convo(prospect),
+        "interested",
+        "Let's talk.",
+        prospect,
+        _convo(prospect),
     )
     prompt = brain.prompts[0]
     assert "https://cal.example/sellbird/15" in prompt
@@ -226,7 +221,10 @@ async def test_a_question_does_not_get_a_pitch(state):
     handler, brain = await _handler(state)
     prospect = await _prospect(state)
     await handler._generate_response(
-        "question", "What does it cost?", prospect, _convo(prospect, stage="engaged"),
+        "question",
+        "What does it cost?",
+        prospect,
+        _convo(prospect, stage="engaged"),
     )
     prompt = brain.prompts[0]
     assert "Do not offer a meeting, a call, a trial, or a booking link" in prompt
@@ -238,6 +236,9 @@ async def test_a_closing_thread_gets_the_next_step_whatever_the_intent(state):
     handler, brain = await _handler(state)
     prospect = await _prospect(state)
     await handler._generate_response(
-        "question", "Send the details.", prospect, _convo(prospect, stage="closing"),
+        "question",
+        "Send the details.",
+        prospect,
+        _convo(prospect, stage="closing"),
     )
     assert "https://cal.example/sellbird/15" in brain.prompts[0]

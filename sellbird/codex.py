@@ -57,9 +57,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger("sellbird.codex")
 
@@ -87,6 +89,7 @@ def require_supported_platform() -> None:
         "(brain.provider: claude in sellbird.yaml).",
         kind="setup",
     )
+
 
 # Codex CLI versions whose tool surface, config keys and protocol Sellbird has
 # verified (tests/test_codex_cli_surface.py). Any other version is refused
@@ -183,18 +186,31 @@ _ENDPOINT_SCAN_EXEMPT = ("mcp_servers",)
 _URL_RE = re.compile(r"^\s*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 
 # The only thread items a text-only turn produces.
-ALLOWED_ITEM_TYPES = frozenset({
-    "userMessage", "agentMessage", "reasoning", "plan", "contextCompaction",
-})
+ALLOWED_ITEM_TYPES = frozenset(
+    {
+        "userMessage",
+        "agentMessage",
+        "reasoning",
+        "plan",
+        "contextCompaction",
+    }
+)
 
 # Raw model output items a text-only turn produces. Anything else — a
 # function/shell/custom/web-search call, even one Codex would refuse to run
 # because no such tool exists — means the model tried to act: abort at once
 # rather than let Codex keep re-sampling the refused call.
-ALLOWED_RAW_ITEM_TYPES = frozenset({
-    "message", "agent_message", "reasoning", "compaction", "compaction_trigger",
-    "context_compaction", "configuration_update",
-})
+ALLOWED_RAW_ITEM_TYPES = frozenset(
+    {
+        "message",
+        "agent_message",
+        "reasoning",
+        "compaction",
+        "compaction_trigger",
+        "context_compaction",
+        "configuration_update",
+    }
+)
 
 # A text answer takes one model response; a few allows for compaction.
 MAX_MODEL_RESPONSES_PER_TURN = 4
@@ -216,13 +232,35 @@ OPTED_OUT_NOTIFICATIONS = [
 
 # Environment passed to the child. Everything else — notably OPENAI_API_KEY,
 # CODEX_API_KEY, OPENAI_BASE_URL and the operator's CODEX_HOME — is dropped.
-ENV_ALLOWLIST = frozenset({
-    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "APPDATA",
-    "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "TEMP", "TMP", "TMPDIR",
-    "LANG", "LANGUAGE", "TZ", "USER", "USERNAME", "LOGNAME",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
-})
+ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "USER",
+        "USERNAME",
+        "LOGNAME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+    }
+)
 
 # codexErrorInfo values that retrying cannot fix.
 _NON_RETRYABLE_TURN_ERRORS = {
@@ -254,8 +292,7 @@ def _setup_error(message: str) -> CodexError:
 
 def _isolation_error(message: str) -> CodexError:
     return CodexError(
-        f"Codex isolation could not be verified: {message}. "
-        "Nothing was sent to the model.",
+        f"Codex isolation could not be verified: {message}. Nothing was sent to the model.",
         kind="isolation",
     )
 
@@ -302,28 +339,35 @@ def _load_native_auth(home: Path | None = None) -> tuple[Path, dict]:
         raise _setup_error(
             f"No Codex login found at {auth_file}. Run 'codex login' and sign "
             "in with ChatGPT. Sellbird supports Codex's file credential storage "
-            "only (cli_auth_credentials_store = \"file\", the default when no "
+            'only (cli_auth_credentials_store = "file", the default when no '
             "OS keyring is configured)."
-        )
+        ) from None
     except OSError as e:
-        raise _setup_error(f"Cannot access {auth_file}: {e.strerror or e}")
+        raise _setup_error(f"Cannot access {auth_file}: {e.strerror or e}") from e
     if not stat.S_ISREG(st.st_mode):
         raise _setup_error(f"{auth_file} is not a regular file.")
     if st.st_uid != os.getuid():
         raise _setup_error(f"{auth_file} is not owned by the user running Sellbird.")
     if st.st_mode & 0o077:
-        raise _setup_error(
-            f"{auth_file} is readable by other users. Run: chmod 600 {auth_file}"
-        )
+        raise _setup_error(f"{auth_file} is readable by other users. Run: chmod 600 {auth_file}")
     try:
         data = json.loads(auth_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise _setup_error(f"{auth_file} is not readable Codex login data. Run 'codex login'.")
+        # Not chained: the parse error comes from the login file, which stays
+        # out of tracebacks.
+        raise _setup_error(
+            f"{auth_file} is not readable Codex login data. Run 'codex login'."
+        ) from None
     mode = data.get("auth_mode") if isinstance(data, dict) else None
     tokens = data.get("tokens") if isinstance(data, dict) else None
-    if (mode not in (None, "chatgpt") or not isinstance(tokens, dict)
-            or not isinstance(tokens.get("access_token"), str) or not tokens["access_token"]
-            or not isinstance(tokens.get("id_token"), str) or not tokens["id_token"]):
+    if (
+        mode not in (None, "chatgpt")
+        or not isinstance(tokens, dict)
+        or not isinstance(tokens.get("access_token"), str)
+        or not tokens["access_token"]
+        or not isinstance(tokens.get("id_token"), str)
+        or not tokens["id_token"]
+    ):
         raise _setup_error(
             "Codex is not logged in with a ChatGPT account. Sellbird only uses "
             "your ChatGPT subscription, never an API key. Run 'codex login' "
@@ -370,9 +414,12 @@ def build_access_snapshot(native: dict, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     expiry = _jwt_expiry(tokens["access_token"])
     refreshed = _parse_timestamp(native.get("last_refresh"))
-    if (expiry is None or expiry - now < ACCESS_TOKEN_MIN_SECONDS
-            or refreshed is None
-            or now - refreshed > CODEX_RENEWAL_AGE_SECONDS - RENEWAL_MARGIN_SECONDS):
+    if (
+        expiry is None
+        or expiry - now < ACCESS_TOKEN_MIN_SECONDS
+        or refreshed is None
+        or now - refreshed > CODEX_RENEWAL_AGE_SECONDS - RENEWAL_MARGIN_SECONDS
+    ):
         raise CodexError(
             "Your Codex login has expired or is due for renewal. Sellbird never "
             "renews Codex logins itself (it gives Codex a copy without the "
@@ -388,8 +435,12 @@ def build_access_snapshot(native: dict, now: float | None = None) -> dict:
     }
     if isinstance(tokens.get("account_id"), str):
         snapshot_tokens["account_id"] = tokens["account_id"]
-    return {"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": snapshot_tokens,
-            "last_refresh": native["last_refresh"]}
+    return {
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": None,
+        "tokens": snapshot_tokens,
+        "last_refresh": native["last_refresh"],
+    }
 
 
 def parse_cli_version(raw: bytes) -> str:
@@ -421,12 +472,16 @@ def check_cli_version(codex_path: str | None = None, timeout: float = 30.0) -> s
         home = os.path.join(root, "codex-home")
         os.mkdir(home, 0o700)
         out = subprocess.run(
-            [path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, cwd=root, env=build_child_env(root, home),
+            [path, "--version"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=root,
+            env=build_child_env(root, home),
             timeout=timeout,
         ).stdout
     except (OSError, subprocess.SubprocessError) as e:
-        raise _setup_error(f"Could not run the Codex CLI ({type(e).__name__}).")
+        raise _setup_error(f"Could not run the Codex CLI ({type(e).__name__}).") from e
     finally:
         shutil.rmtree(root, ignore_errors=True)
     version = parse_cli_version(out)
@@ -473,13 +528,15 @@ def build_private_config_toml() -> str:
 def build_thread_config(mcp_server_names) -> dict:
     """Per-thread overrides: the same lockdown again, plus inherited MCP off."""
     config: dict = dict(REQUIRED_SETTINGS)
-    config.update({
-        "skills.include_instructions": False,
-        "skills.bundled.enabled": False,
-        "tools.experimental_request_user_input.enabled": False,
-        "agents.enabled": False,
-        "notify": [],
-    })
+    config.update(
+        {
+            "skills.include_instructions": False,
+            "skills.bundled.enabled": False,
+            "tools.experimental_request_user_input.enabled": False,
+            "agents.enabled": False,
+            "notify": [],
+        }
+    )
     for name in DISABLED_FEATURES:
         config[f"features.{name}"] = False
     names = sorted(set(mcp_server_names))
@@ -562,8 +619,12 @@ def attest_effective_config(response, model_catalog_path: str = "") -> list[str]
 
     skills = config.get("skills")
     bundled = skills.get("bundled") if isinstance(skills, dict) else None
-    if (not isinstance(skills, dict) or skills.get("include_instructions") is not False
-            or not isinstance(bundled, dict) or bundled.get("enabled") is not False):
+    if (
+        not isinstance(skills, dict)
+        or skills.get("include_instructions") is not False
+        or not isinstance(bundled, dict)
+        or bundled.get("enabled") is not False
+    ):
         raise _isolation_error("skill instructions are not disabled")
 
     agents = config.get("agents")
@@ -585,8 +646,7 @@ def _find_custom_endpoint(config: dict) -> str:
     setting (provider definitions, telemetry, thread stores, realtime, …),
     including ones this Codex version doesn't document, fails closed.
     """
-    stack = [(key, value) for key, value in config.items()
-             if key not in _ENDPOINT_SCAN_EXEMPT]
+    stack = [(key, value) for key, value in config.items() if key not in _ENDPOINT_SCAN_EXEMPT]
     while stack:
         path, value = stack.pop()
         if isinstance(value, dict):
@@ -614,8 +674,11 @@ def attest_thread(response, requested_model: str) -> tuple[str, str]:
     if response.get("approvalPolicy") != "never":
         raise _isolation_error("the thread approval policy is not 'never'")
     sandbox = response.get("sandbox")
-    if (not isinstance(sandbox, dict) or sandbox.get("type") != "readOnly"
-            or sandbox.get("networkAccess")):
+    if (
+        not isinstance(sandbox, dict)
+        or sandbox.get("type") != "readOnly"
+        or sandbox.get("networkAccess")
+    ):
         raise _isolation_error("the thread sandbox is not read-only without network")
     if requested_model and response.get("model") != requested_model:
         raise CodexError(
@@ -640,8 +703,12 @@ def attest_mcp_status(pages, expected_names) -> None:
             if not isinstance(server, dict) or not isinstance(server.get("name"), str):
                 raise _isolation_error("MCP status is malformed")
             tools = server.get("tools")
-            if (server["name"] not in expected or not isinstance(tools, dict) or tools
-                    or server.get("serverInfo") is not None):
+            if (
+                server["name"] not in expected
+                or not isinstance(tools, dict)
+                or tools
+                or server.get("serverInfo") is not None
+            ):
                 raise _isolation_error(f"MCP server '{server['name']}' is not fully disabled")
 
 
@@ -662,10 +729,7 @@ def parse_model_catalog(raw: bytes) -> dict:
     models = data.get("models") if isinstance(data, dict) else None
     if not isinstance(models, list):
         raise _isolation_error("the Codex model catalog is unreadable")
-    return {
-        m["slug"]: m for m in models
-        if isinstance(m, dict) and isinstance(m.get("slug"), str)
-    }
+    return {m["slug"]: m for m in models if isinstance(m, dict) and isinstance(m.get("slug"), str)}
 
 
 def model_tools_removable(entry) -> bool:
@@ -718,16 +782,20 @@ def describe_model(entry) -> str:
 
 def describe_catalog(catalog: dict, limit: int = 20) -> str:
     """One-line, credential-free summary for logs and errors."""
-    parts = [f"{_safe_name(slug)}: {describe_model(m)}"
-             for slug, m in list(catalog.items())[:limit]]
+    parts = [
+        f"{_safe_name(slug)}: {describe_model(m)}" for slug, m in list(catalog.items())[:limit]
+    ]
     if len(catalog) > limit:
         parts.append(f"… {len(catalog) - limit} more")
     return "; ".join(parts) or "empty"
 
 
 def _unlisted_toolless(catalog: dict) -> list[str]:
-    return [slug for slug, m in catalog.items()
-            if model_tools_removable(m) and m.get("visibility") != "list"]
+    return [
+        slug
+        for slug, m in catalog.items()
+        if model_tools_removable(m) and m.get("visibility") != "list"
+    ]
 
 
 def require_toolless_model(catalog: dict, model: str) -> None:
@@ -735,7 +803,8 @@ def require_toolless_model(catalog: dict, model: str) -> None:
     if entry is None:
         raise _isolation_error(
             f"model '{model}' is not in the Codex model catalog, so its tools "
-            f"can't be checked (catalog: {describe_catalog(catalog)})")
+            f"can't be checked (catalog: {describe_catalog(catalog)})"
+        )
     if not model_tools_removable(entry):
         usable = [slug for slug, m in catalog.items() if model_tools_removable(m)]
         hint = f" Models that work: {', '.join(usable)}." if usable else ""
@@ -756,10 +825,11 @@ def pick_default_model(catalog: dict) -> str:
     operator can choose it explicitly with brain.model.
     """
     candidates = sorted(
-        (m for m in catalog.values()
-         if model_tools_removable(m) and m.get("visibility") == "list"),
-        key=lambda m: (m.get("priority") if isinstance(m.get("priority"), int) else 1 << 30,
-                       m["slug"]),
+        (m for m in catalog.values() if model_tools_removable(m) and m.get("visibility") == "list"),
+        key=lambda m: (
+            m.get("priority") if isinstance(m.get("priority"), int) else 1 << 30,
+            m["slug"],
+        ),
     )
     if not candidates:
         unlisted = _unlisted_toolless(catalog)
@@ -773,14 +843,15 @@ def pick_default_model(catalog: dict) -> str:
             )
         raise _isolation_error(
             "no Codex model is available whose tools can all be disabled "
-            f"(catalog: {describe_catalog(catalog)})")
+            f"(catalog: {describe_catalog(catalog)})"
+        )
     return candidates[0]["slug"]
 
 
 def _iso_from_unix(value) -> str:
     if not isinstance(value, (int, float)) or value <= 0:
         return ""
-    return datetime.fromtimestamp(value, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(value, tz=UTC).isoformat().replace("+00:00", "Z")
 
 
 def parse_rate_limits(snapshot) -> dict | None:
@@ -834,8 +905,8 @@ def bucket_applies(snapshot, model: str) -> bool:
 
 def _usage_blocked(snapshot) -> bool:
     return isinstance(snapshot, dict) and (
-        snapshot.get("spendControlReached") is True
-        or bool(snapshot.get("rateLimitReachedType")))
+        snapshot.get("spendControlReached") is True or bool(snapshot.get("rateLimitReachedType"))
+    )
 
 
 def select_rate_limits(response, model: str) -> dict | None:
@@ -851,12 +922,20 @@ def select_rate_limits(response, model: str) -> dict | None:
         return None
     buckets = response.get("rateLimitsByLimitId")
     buckets = buckets if isinstance(buckets, dict) else {}
-    own = [b for b in buckets.values()
-           if isinstance(b, dict) and model and b.get("normalModelSlug") == model]
-    general = [b for key, b in buckets.items()
-               if isinstance(b, dict) and not b.get("normalModelSlug")
-               and GENERAL_LIMIT_ID in (key, b.get("limitId"))]
-    chosen = (own or general or [None])[0]
+    own = [
+        b
+        for b in buckets.values()
+        if isinstance(b, dict) and model and b.get("normalModelSlug") == model
+    ]
+    general = [
+        b
+        for key, b in buckets.items()
+        if isinstance(b, dict)
+        and not b.get("normalModelSlug")
+        and GENERAL_LIMIT_ID in (key, b.get("limitId"))
+    ]
+    candidates = own or general
+    chosen: dict | None = candidates[0] if candidates else None
     if chosen is None and bucket_applies(response.get("rateLimits"), model):
         chosen = response["rateLimits"]
     windows = parse_rate_limits(chosen) or {}
@@ -867,8 +946,9 @@ def select_rate_limits(response, model: str) -> dict | None:
 
 def mark_exhausted(windows: dict) -> dict:
     if not windows:
-        return {LIMIT_REACHED_WINDOW: {"utilization": 100.0, "resets_at": "",
-                                       "window_minutes": None}}
+        return {
+            LIMIT_REACHED_WINDOW: {"utilization": 100.0, "resets_at": "", "window_minutes": None}
+        }
     for window in windows.values():
         window["utilization"] = max(window["utilization"], 100.0)
     return windows
@@ -885,7 +965,11 @@ def normalize_usage(token_usage) -> dict:
     """
     if not isinstance(token_usage, dict):
         return {}
-    counts = token_usage.get("total") if isinstance(token_usage.get("total"), dict) else token_usage.get("last")
+    counts = (
+        token_usage.get("total")
+        if isinstance(token_usage.get("total"), dict)
+        else token_usage.get("last")
+    )
     if not isinstance(counts, dict):
         return {}
 
@@ -904,7 +988,11 @@ def normalize_usage(token_usage) -> dict:
 
 def _classify_turn_error(error) -> CodexError:
     info = error.get("codexErrorInfo") if isinstance(error, dict) else None
-    code = info if isinstance(info, str) else (next(iter(info)) if isinstance(info, dict) and info else "")
+    code = (
+        info
+        if isinstance(info, str)
+        else (next(iter(info)) if isinstance(info, dict) and info else "")
+    )
     kind = _NON_RETRYABLE_TURN_ERRORS.get(code)
     if kind == "auth":
         return CodexError("Codex rejected the ChatGPT login. Run 'codex login'.", kind="auth")
@@ -912,7 +1000,9 @@ def _classify_turn_error(error) -> CodexError:
         return CodexError("Codex usage limit reached for this ChatGPT plan.", kind="usage_limit")
     if kind:
         return CodexError(f"Codex refused the request ({code}).", kind="request")
-    return CodexError(f"Codex turn failed ({code or 'unknown error'}).", kind="turn_failed", retryable=True)
+    return CodexError(
+        f"Codex turn failed ({code or 'unknown error'}).", kind="turn_failed", retryable=True
+    )
 
 
 def _timeout_error() -> CodexError:
@@ -929,7 +1019,7 @@ def _remaining(deadline: float) -> float:
 async def _wait_exit(proc):
     try:
         await asyncio.wait_for(proc.wait(), KILL_WAIT_SECONDS)
-    except (asyncio.TimeoutError, ProcessLookupError):
+    except (TimeoutError, ProcessLookupError):
         pass
 
 
@@ -957,7 +1047,8 @@ class _AppServer:
         self._next_id = 1
         self._stderr_tail = b""
         self._stderr_task: asyncio.Task | None = None
-        self.on_message = None  # notification / server-request hook
+        # notification / server-request hook: (method, params)
+        self.on_message: Callable[[Any, Any], None] | None = None
 
     # ── lifecycle ──
 
@@ -1005,13 +1096,17 @@ class _AppServer:
 
     def _child_kwargs(self) -> dict:
         # Own process group, so the whole tree can be killed.
-        return {"cwd": self.workspace, "env": build_child_env(self.root, self.codex_home),
-                "start_new_session": True}
+        return {
+            "cwd": self.workspace,
+            "env": build_child_env(self.root, self.codex_home),
+            "start_new_session": True,
+        }
 
     async def _spawn(self, *args, **kwargs):
         try:
             return await asyncio.create_subprocess_exec(
-                self.codex_path, *args, **kwargs, **self._child_kwargs())
+                self.codex_path, *args, **kwargs, **self._child_kwargs()
+            )
         except OSError as e:
             raise _setup_error(
                 f"Could not start the Codex CLI ({type(e).__name__}). "
@@ -1028,7 +1123,7 @@ class _AppServer:
         )
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), _remaining(deadline))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise _timeout_error() from None
         finally:
             if proc.returncode is None:
@@ -1054,7 +1149,9 @@ class _AppServer:
     async def launch(self, deadline: float):
         self._next_id = 1
         self.proc = await self._spawn(
-            "app-server", "--listen", "stdio://",
+            "app-server",
+            "--listen",
+            "stdio://",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -1062,26 +1159,32 @@ class _AppServer:
         )
         self._stderr_task = asyncio.ensure_future(self._drain_stderr(self.proc))
 
-        init = await self.request("initialize", {
-            "clientInfo": {"name": CLIENT_NAME, "title": "Sellbird", "version": "1"},
-            "capabilities": {
-                "experimentalApi": True,
-                "requestAttestation": False,
-                "optOutNotificationMethods": OPTED_OUT_NOTIFICATIONS,
+        init = await self.request(
+            "initialize",
+            {
+                "clientInfo": {"name": CLIENT_NAME, "title": "Sellbird", "version": "1"},
+                "capabilities": {
+                    "experimentalApi": True,
+                    "requestAttestation": False,
+                    "optOutNotificationMethods": OPTED_OUT_NOTIFICATIONS,
+                },
             },
-        }, deadline)
+            deadline,
+        )
         # The process actually serving must be the version that was checked.
         version = server_version(init)
         if version != self.version:
             require_supported_version(version)
             raise _setup_error(
                 f"Codex app-server reported version {version}, not {self.version}. "
-                "Reinstall Codex so only one version is on PATH.")
+                "Reinstall Codex so only one version is on PATH."
+            )
         await self.notify("initialized", {})
 
     async def read_config(self, deadline: float):
         return await self.request(
-            "config/read", {"cwd": self.workspace, "includeLayers": False}, deadline)
+            "config/read", {"cwd": self.workspace, "includeLayers": False}, deadline
+        )
 
     async def stop(self):
         """Kill the running process (if any) and its tree; keep the files."""
@@ -1129,9 +1232,11 @@ class _AppServer:
         await self._send({"method": method, "params": params})
 
     async def read_message(self, deadline: float) -> dict:
+        if self.proc is None or self.proc.stdout is None:
+            raise CodexError("Codex app-server is not running.", retryable=True)
         try:
             line = await asyncio.wait_for(self.proc.stdout.readline(), _remaining(deadline))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise _timeout_error() from None
         except (ValueError, asyncio.LimitOverrunError):
             raise CodexError("Codex app-server sent an oversized message.") from None
@@ -1170,10 +1275,12 @@ class _AppServer:
         refused, and any of them means the model tried to act: abort."""
         method = message.get("method")
         if "id" in message:
-            await self._send({
-                "id": message["id"],
-                "error": {"code": -32601, "message": "Sellbird does not permit tools."},
-            })
+            await self._send(
+                {
+                    "id": message["id"],
+                    "error": {"code": -32601, "message": "Sellbird does not permit tools."},
+                }
+            )
             raise CodexError(
                 f"Codex attempted a forbidden action ({method}); the call was "
                 "aborted and nothing ran.",
@@ -1220,8 +1327,13 @@ class _Turn:
 class CodexClient:
     """Runs isolated, tool-less Codex turns on the operator's ChatGPT plan."""
 
-    def __init__(self, model: str = "", reasoning_effort: str = "",
-                 codex_path: str | None = None, native_home: Path | None = None):
+    def __init__(
+        self,
+        model: str = "",
+        reasoning_effort: str = "",
+        codex_path: str | None = None,
+        native_home: Path | None = None,
+    ):
         self.model = model
         self.reasoning_effort = reasoning_effort
         self._codex_path = codex_path
@@ -1249,8 +1361,7 @@ class CodexClient:
         """One isolated turn. ``skip_if`` (returns a reason or "") is checked
         once this call holds the runtime lock, so calls queued behind one
         that discovered a persistent problem don't start runtimes too."""
-        return await self._bounded(
-            timeout, lambda deadline: self._run(prompt, deadline), skip_if)
+        return await self._bounded(timeout, lambda deadline: self._run(prompt, deadline), skip_if)
 
     async def read_rate_limits(self, timeout: float = 30.0) -> dict | None:
         """Live ChatGPT-plan windows for budgeting. No prompt is sent."""
@@ -1276,7 +1387,9 @@ class CodexClient:
             raise _timeout_error() from None
         except (OSError, ValueError, RuntimeError, EOFError) as e:
             raise CodexError(
-                f"Codex runtime failed ({type(e).__name__}).", kind="runtime", retryable=True,
+                f"Codex runtime failed ({type(e).__name__}).",
+                kind="runtime",
+                retryable=True,
             ) from None
 
     async def preflight(self, timeout: float = 120.0) -> None:
@@ -1301,6 +1414,7 @@ class CodexClient:
         """File metadata (never contents) of the native login and the Codex
         executable. It changes when the operator renews the login or
         reinstalls Codex, which is when a paused provider is worth re-checking."""
+
         def meta(path):
             try:
                 st = os.stat(path)
@@ -1308,11 +1422,14 @@ class CodexClient:
                 return None
             return (st.st_ino, st.st_size, st.st_mtime_ns)
 
-        return (meta((self.native_home or native_codex_home()) / "auth.json"),
-                meta(self._codex_path or find_codex()))
+        return (
+            meta((self.native_home or native_codex_home()) / "auth.json"),
+            meta(self._codex_path or find_codex()),
+        )
 
-    async def _open_session(self, server: _AppServer, deadline: float,
-                            toolless_model: bool) -> tuple[str, list[str]]:
+    async def _open_session(
+        self, server: _AppServer, deadline: float, toolless_model: bool
+    ) -> tuple[str, list[str]]:
         """Bring up an attested, logged-in runtime; return (model, MCP names).
 
         The CLI version and the request route are proven while the runtime
@@ -1341,7 +1458,8 @@ class CodexClient:
                 server.install_model_catalog(catalog)
         await server.launch(deadline)
         mcp_names = attest_effective_config(
-            await server.read_config(deadline), server.model_catalog_path)
+            await server.read_config(deadline), server.model_catalog_path
+        )
         await self._require_chatgpt(server, deadline)
         return model, mcp_names
 
@@ -1352,12 +1470,11 @@ class CodexClient:
         model, mcp_names = await self._open_session(server, deadline, toolless_model=True)
         params = build_thread_params(server.workspace, model, mcp_names)
         params["config"]["model_catalog_json"] = server.model_catalog_path
-        thread_id, model = attest_thread(await server.request(
-            "thread/start", params, deadline), model)
-        attest_mcp_status(
-            await self._mcp_status_pages(server, thread_id, deadline), mcp_names)
-        attest_hooks(await server.request(
-            "hooks/list", {"cwds": [server.workspace]}, deadline))
+        thread_id, model = attest_thread(
+            await server.request("thread/start", params, deadline), model
+        )
+        attest_mcp_status(await self._mcp_status_pages(server, thread_id, deadline), mcp_names)
+        attest_hooks(await server.request("hooks/list", {"cwds": [server.workspace]}, deadline))
         return thread_id, model
 
     async def _run(self, prompt: str, deadline: float) -> CodexResult:
@@ -1383,8 +1500,9 @@ class CodexClient:
 
             if turn.violation:
                 raise CodexError(
-                    f"Codex attempted a forbidden {turn.violation} item; the call "
-                    "was aborted.", kind="isolation")
+                    f"Codex attempted a forbidden {turn.violation} item; the call was aborted.",
+                    kind="isolation",
+                )
             if turn.rate_limits:
                 self.last_rate_limits = turn.rate_limits
             if turn.status != "completed":
@@ -1409,7 +1527,8 @@ class CodexClient:
         try:
             model, _ = await self._open_session(server, deadline, toolless_model=False)
             result = await server.request(
-                "account/rateLimits/read", {"excludeResetCreditDetails": True}, deadline)
+                "account/rateLimits/read", {"excludeResetCreditDetails": True}, deadline
+            )
         finally:
             await server.close()
         parsed = select_rate_limits(result, model)
@@ -1435,11 +1554,12 @@ class CodexClient:
             return
         if acct_type is None:
             raise CodexError(
-                "Codex is not logged in. Run 'codex login' and sign in with ChatGPT.",
-                kind="auth")
+                "Codex is not logged in. Run 'codex login' and sign in with ChatGPT.", kind="auth"
+            )
         raise _setup_error(
             "Codex is logged in with an API key or another provider. Sellbird "
-            "only uses a ChatGPT subscription; run 'codex login' with ChatGPT.")
+            "only uses a ChatGPT subscription; run 'codex login' with ChatGPT."
+        )
 
     async def _mcp_status_pages(self, server: _AppServer, thread_id: str, deadline: float):
         pages, cursor = [], None
@@ -1465,7 +1585,11 @@ class CodexClient:
             if item_type not in ALLOWED_ITEM_TYPES:
                 turn.violation = str(item_type)
                 return
-            if method == "item/completed" and item_type == "agentMessage":
+            if (
+                method == "item/completed"
+                and isinstance(item, dict)
+                and item_type == "agentMessage"
+            ):
                 self._take_message(turn, item)
         elif method == "rawResponseItem/completed":
             item = params.get("item")

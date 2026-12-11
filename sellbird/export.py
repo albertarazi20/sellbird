@@ -6,6 +6,7 @@ columns), plus Sellbird's own quality columns (score, email_status, signals)
 so a human can eyeball what they're getting.
 """
 
+import asyncio
 import csv
 import io
 import logging
@@ -18,9 +19,21 @@ logger = logging.getLogger("sellbird.export")
 # Column order chosen so the file imports cleanly into cold-email tools
 # without remapping; extra columns are simply available as custom variables.
 CSV_COLUMNS = [
-    "email", "first_name", "last_name", "company_name", "title",
-    "website", "linkedin_url", "industry", "personalization",
-    "email_status", "score", "seniority", "source", "status", "created_at",
+    "email",
+    "first_name",
+    "last_name",
+    "company_name",
+    "title",
+    "website",
+    "linkedin_url",
+    "industry",
+    "personalization",
+    "email_status",
+    "score",
+    "seniority",
+    "source",
+    "status",
+    "created_at",
 ]
 
 DEFAULT_EMAIL_STATUSES = ["verified", "risky"]
@@ -77,35 +90,44 @@ async def collect_prospects(
     if not include_all:
         # A list for another sequencer is still contact: leave out anyone on
         # compliance.do_not_contact, as the send gate would.
-        rows = [r for r in rows
-                if not do_not_contact_match(r.get("email") or "", _do_not_contact(config))]
+        rows = [
+            r
+            for r in rows
+            if not do_not_contact_match(r.get("email") or "", _do_not_contact(config))
+        ]
 
     out = []
     for r in rows:
-        out.append({
-            "email": r.get("email", ""),
-            "first_name": r.get("first_name", ""),
-            "last_name": r.get("last_name", ""),
-            "company_name": r.get("company", ""),
-            "title": r.get("title", ""),
-            "website": r.get("source_url", ""),
-            "linkedin_url": r.get("linkedin_url", ""),
-            "industry": r.get("industry", ""),
-            "personalization": r.get("personalization_notes", ""),
-            "email_status": r.get("email_status", ""),
-            "score": r.get("score", 0),
-            "seniority": r.get("seniority", ""),
-            "source": r.get("source", ""),
-            "status": r.get("status", ""),
-            "created_at": r.get("created_at", ""),
-        })
+        out.append(
+            {
+                "email": r.get("email", ""),
+                "first_name": r.get("first_name", ""),
+                "last_name": r.get("last_name", ""),
+                "company_name": r.get("company", ""),
+                "title": r.get("title", ""),
+                "website": r.get("source_url", ""),
+                "linkedin_url": r.get("linkedin_url", ""),
+                "industry": r.get("industry", ""),
+                "personalization": r.get("personalization_notes", ""),
+                "email_status": r.get("email_status", ""),
+                "score": r.get("score", 0),
+                "seniority": r.get("seniority", ""),
+                "source": r.get("source", ""),
+                "status": r.get("status", ""),
+                "created_at": r.get("created_at", ""),
+            }
+        )
     return out
 
 
 def _do_not_contact(config) -> list[str]:
     from sellbird.config import (
-        ConfigError, ConfigFileNotFoundError, do_not_contact_from_file, live_do_not_contact,
+        ConfigError,
+        ConfigFileNotFoundError,
+        do_not_contact_from_file,
+        live_do_not_contact,
     )
+
     if config is not None:
         return live_do_not_contact(config)
     try:
@@ -114,8 +136,9 @@ def _do_not_contact(config) -> list[str]:
         return []
     except Exception as e:
         # Never export the people the list was meant to keep out.
-        raise ConfigError(f"compliance.do_not_contact couldn't be read ({e}). "
-                          "Fix it before exporting.") from e
+        raise ConfigError(
+            f"compliance.do_not_contact couldn't be read ({e}). Fix it before exporting."
+        ) from e
 
 
 def to_csv(rows: list[dict]) -> str:
@@ -125,6 +148,11 @@ def to_csv(rows: list[dict]) -> str:
     for row in rows:
         writer.writerow(row)
     return buf.getvalue()
+
+
+def _write_csv(out_path: str, text: str) -> None:
+    with open(out_path, "w", newline="", encoding="utf-8") as f:
+        f.write(text)
 
 
 async def export_prospects_csv(
@@ -150,7 +178,6 @@ async def export_prospects_csv(
     )
     text = to_csv(rows)
     if out_path:
-        with open(out_path, "w", newline="", encoding="utf-8") as f:
-            f.write(text)
+        await asyncio.to_thread(_write_csv, out_path, text)
         logger.info(f"Exported {len(rows)} prospects to {out_path}")
     return len(rows), text

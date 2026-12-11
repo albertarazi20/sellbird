@@ -19,8 +19,8 @@ site-packages and the app would silently read/write the wrong files.
 
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
 
 HOME_ENV = "SELLBIRD_HOME"
 APP_DIR = "sellbird"
@@ -33,9 +33,11 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 def is_checkout(package_root: Path) -> bool:
     """True for a source checkout, never for anything inside site-packages."""
     package_root = Path(package_root)
-    return ((package_root / "pyproject.toml").is_file()
-            and (package_root / "sellbird" / "__init__.py").is_file()
-            and "site-packages" not in package_root.parts)
+    return (
+        (package_root / "pyproject.toml").is_file()
+        and (package_root / "sellbird" / "__init__.py").is_file()
+        and "site-packages" not in package_root.parts
+    )
 
 
 def user_home_default(platform: str, env: Mapping[str, str], home: Path) -> Path:
@@ -49,8 +51,12 @@ def user_home_default(platform: str, env: Mapping[str, str], home: Path) -> Path
     return Path(env.get("XDG_DATA_HOME") or home / ".local" / "share") / APP_DIR
 
 
-def resolve_home(env: Mapping[str, str] = os.environ, package_root: Path = PACKAGE_ROOT,
-                 platform: str = sys.platform, home: Path | None = None) -> Path:
+def resolve_home(
+    env: Mapping[str, str] = os.environ,
+    package_root: Path = PACKAGE_ROOT,
+    platform: str = sys.platform,
+    home: Path | None = None,
+) -> Path:
     """First match wins: SELLBIRD_HOME, then a checkout, then the per-user default."""
     override = (env.get(HOME_ENV) or "").strip()
     if override:

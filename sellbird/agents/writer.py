@@ -12,21 +12,25 @@ design). Every draft still passes the deterministic pre-send gate.
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sellbird.brain import Brain
 from sellbird.config import EmailRulesError, SellbirdConfig, compliance_of, load_email_rules
 from sellbird.email_style import (
-    BREAKUP_MAX_WORDS, FIRST_EMAIL_MAX_WORDS, FOLLOW_UP_MAX_WORDS,
-    style_problems, tidy, with_sign_off,
+    BREAKUP_MAX_WORDS,
+    FIRST_EMAIL_MAX_WORDS,
+    FOLLOW_UP_MAX_WORDS,
+    style_problems,
+    tidy,
+    with_sign_off,
 )
 from sellbird.humanize import humanize, humanizer_enabled
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.models.campaign import Campaign, EmailStep
-from sellbird.state import WRITABLE_EMAIL_STATUSES, StateManager
 from sellbird.sending_mode import sync_sending_mode
 from sellbird.site_facts import site_facts
 from sellbird.startups import startup_facts
+from sellbird.state import WRITABLE_EMAIL_STATUSES, StateManager
 from sellbird.untrusted import UNTRUSTED_RULE, fence
 
 # A prospect with nothing to build a tip on (writer.require_tip) is parked here.
@@ -48,16 +52,27 @@ PERSON_VAR = re.compile(r"\{\{\s*(first_?name|last_?name|title)\s*\}\}", re.IGNO
 _SIGNAL_SECTIONS = (
     ("### Hiring signal", ("hiring", "job post", "is hiring", "open role", "careers")),
     ("#### Using a job posting", ("hiring", "job post", "open role")),
-    ("### Tech-stack signal", ("tools detected", "uses ", "built on", "shopify", "hubspot", "wordpress")),
-    ("### Funding signal", ("raised", "funding", "seed", "series a", "series b", "y combinator", "accelerator")),
+    (
+        "### Tech-stack signal",
+        ("tools detected", "uses ", "built on", "shopify", "hubspot", "wordpress"),
+    ),
+    (
+        "### Funding signal",
+        ("raised", "funding", "seed", "series a", "series b", "y combinator", "accelerator"),
+    ),
     ("### New-domain", ("new domain", "registered", "just launched", "new business")),
-    ("### Search-rank signal", ("searched", "search", "came up", "ranks", "google", "maps", "local pack")),
+    (
+        "### Search-rank signal",
+        ("searched", "search", "came up", "ranks", "google", "maps", "local pack"),
+    ),
 )
 
 
 def _sections(markdown: str) -> dict[str, str]:
     """Each heading line of ``markdown`` mapped to the text under it."""
-    out, head, lines = {}, "", []
+    out: dict[str, str] = {}
+    head = ""
+    lines: list[str] = []
     for line in markdown.split("\n"):
         if line.startswith("#"):
             if head:
@@ -77,8 +92,16 @@ MERGE_VAR = re.compile(r"\{\{\s*\w+\s*\}\}")
 def _names(prospect) -> list[str]:
     """Text that belongs to the prospect (their name, their company), so the
     style rules never read "Elevate Fitness" as an AI tell."""
-    return [n for n in (getattr(prospect, "company", ""), getattr(prospect, "first_name", ""),
-                        getattr(prospect, "last_name", ""), getattr(prospect, "title", "")) if n]
+    return [
+        n
+        for n in (
+            getattr(prospect, "company", ""),
+            getattr(prospect, "first_name", ""),
+            getattr(prospect, "last_name", ""),
+            getattr(prospect, "title", ""),
+        )
+        if n
+    ]
 
 
 # Native mode: one Claude call per prospect for email 1, so batches stay
@@ -88,7 +111,7 @@ LEGACY_BATCH_CAP = 50
 
 # The built-in "how" lines each prompt ends with: email 1 is an observation
 # and a question, with no pitch. Operator email rules replace exactly these.
-PERSONAL_SHAPE = f"""- 60 words at most, and aim for 30-50. Every word you cut raises the reply rate.
+PERSONAL_SHAPE = """- 60 words at most, and aim for 30-50. Every word you cut raises the reply rate.
 - One specific finding from the FACTS, what it likely costs them in one plain
   sentence, then YOUR OFFER below as the one question. Don't name the product.
 - Write the actual text (no merge variables: you know their name/company).
@@ -110,24 +133,34 @@ def sequence_shape(length: int = DEFAULT_SEQUENCE_LENGTH) -> str:
     last one closes the loop in a sentence or two."""
     lines = [
         "- Email 1: One specific finding about them, what it costs them, then YOUR OFFER below as\n"
-        f"  the one question. {FIRST_EMAIL_MAX_WORDS} words at most, aim for 30-50. Don't name the product."]
+        f"  the one question. {FIRST_EMAIL_MAX_WORDS} words at most, aim for 30-50. "
+        "Don't name the product."
+    ]
     for step in range(2, length + 1):
         when = "3 days later" if step == 2 else f"{follow_up_delay(step)} days after that"
         if step == length and length >= 3:
             lines.append(
                 f"- Email {step}: {when}. Close the loop in one or two plain sentences, and leave\n"
-                f"  the offer open. {BREAKUP_MAX_WORDS} words at most, aim for 10-20. No guilt.")
+                f"  the offer open. {BREAKUP_MAX_WORDS} words at most, aim for 10-20. No guilt."
+            )
         elif step == 2:
             lines.append(
-                f"- Email {step}: {when}. A different angle: one concrete proof point or result from the\n"
+                f"- Email {step}: {when}. A different angle: one concrete proof point or "
+                "result from the\n"
                 "  product info, then the offer again or a short call as the ask. "
-                f"{FOLLOW_UP_MAX_WORDS} words at most, aim for 20-40.")
+                f"{FOLLOW_UP_MAX_WORDS} words at most, aim for 20-40."
+            )
         else:
             lines.append(
-                f"- Email {step}: {when}. Something new again, never a nudge and never a repeat of an\n"
-                "  earlier email: another benefit, a short answer to a likely doubt, or one useful\n"
-                f"  fact. One ask. {FOLLOW_UP_MAX_WORDS} words at most, aim for 20-40.")
-    lines.append("- No sign-off and no name at the end of any email: Sellbird adds the sender's first name.")
+                f"- Email {step}: {when}. Something new again, never a nudge and never a "
+                "repeat of an\n"
+                "  earlier email: another benefit, a short answer to a likely doubt, "
+                "or one useful\n"
+                f"  fact. One ask. {FOLLOW_UP_MAX_WORDS} words at most, aim for 20-40."
+            )
+    lines.append(
+        "- No sign-off and no name at the end of any email: Sellbird adds the sender's first name."
+    )
     return "\n".join(lines)
 
 
@@ -136,7 +169,9 @@ SEQUENCE_STYLE = """- Never be pushy or salesy. Be consultative and value-driven
 - Subject lines: lowercase, 2-5 words."""
 # Why the Writer stopped: Today and `sellbird status` show it.
 EMAIL_RULES_PROBLEM_KEY = "email_rules_problem"
-BUILT_IN_FOOTER = "- No postal address, unsubscribe or opt-out line: Sellbird adds them when it sends."
+BUILT_IN_FOOTER = (
+    "- No postal address, unsubscribe or opt-out line: Sellbird adds them when it sends."
+)
 
 
 def operator_rules_block(rules: str) -> str:
@@ -152,9 +187,8 @@ def operator_rules_block(rules: str) -> str:
         "and sign-off, these replace the STRICT EMAIL RULES and skills above\n"
         "wherever the two disagree. They never override the FACTS rule: what you\n"
         "say about the prospect comes only from the facts given, never invented.\n"
-        "Nor do they allow a fake \"Re:\" or \"Fwd:\" subject line, or a claim of a\n"
-        "conversation that never happened.\n"
-        + rules
+        'Nor do they allow a fake "Re:" or "Fwd:" subject line, or a claim of a\n'
+        "conversation that never happened.\n" + rules
     )
 
 
@@ -167,13 +201,17 @@ def offer_block(config) -> str:
     offer = getattr(getattr(config, "product", None), "offer", None)
     entry = str(getattr(offer, "entry", "") or "").strip()
     if not entry:
-        return ("\n\nYOUR OFFER: none set (product.offer.entry). End email 1 with one easy\n"
-                "question about the problem you found instead.")
-    return (f"\n\nYOUR OFFER for a first email: {entry}\n"
-            "Something free and useful you can really deliver. Email 1 offers it as the one\n"
-            "question, tied to what you found about them, in a few plain words. Offer only\n"
-            "this, as it's written here: don't say you already made or did something unless\n"
-            "it says so, and never promise anything else.")
+        return (
+            "\n\nYOUR OFFER: none set (product.offer.entry). End email 1 with one easy\n"
+            "question about the problem you found instead."
+        )
+    return (
+        f"\n\nYOUR OFFER for a first email: {entry}\n"
+        "Something free and useful you can really deliver. Email 1 offers it as the one\n"
+        "question, tied to what you found about them, in a few plain words. Offer only\n"
+        "this, as it's written here: don't say you already made or did something unless\n"
+        "it says so, and never promise anything else."
+    )
 
 
 def footer_rule(config, rules: str) -> str:
@@ -192,11 +230,13 @@ def footer_rule(config, rules: str) -> str:
     if opt_out:
         lines.append(
             f'- Sellbird adds this opt-out line under the email when it sends: "{opt_out}".\n'
-            "  Don't write another way to opt out, even if the operator's rules give one.")
+            "  Don't write another way to opt out, even if the operator's rules give one."
+        )
     else:
         lines.append(
             "- Sellbird adds no opt-out line. If the operator's rules give a sentence that\n"
-            "  lets the reader say no, write it into the body as they say.")
+            "  lets the reader say no, write it into the body as they say."
+        )
     return "\n".join(lines)
 
 
@@ -227,9 +267,11 @@ class Writer:
         # one saved now, not the one read at startup. A hosted workspace's
         # config comes from its own store, never a file, so it's left alone.
         from sellbird.workspace_home import current_home
+
         if not current_home().hosted:
             try:
                 from sellbird.config import load_config
+
                 self.config.product.offer = load_config().product.offer
             except Exception:
                 pass
@@ -240,7 +282,8 @@ class Writer:
             # it anyway would put emails they didn't want in the outbox.
             logger.warning(
                 f"Writer: your email rules (writer.email_rules) can't be used: {e}. "
-                "Writing nothing until that's fixed.")
+                "Writing nothing until that's fixed."
+            )
             await self.state.set_setting(EMAIL_RULES_PROBLEM_KEY, str(e))
             return
         if await self.state.get_setting(EMAIL_RULES_PROBLEM_KEY):
@@ -256,18 +299,16 @@ class Writer:
         # invalid addresses are skipped so we don't spend Claude calls (or
         # sending reputation) on mail that will bounce.
         prospects_with_email = [
-            p for p in new_prospects
+            p
+            for p in new_prospects
             if p.email and (p.email_status or "guess") in WRITABLE_EMAIL_STATUSES
         ]
         # Someone at their company already replied: no cold email to write.
         prospects_with_email = [
-            p for p in prospects_with_email
-            if not await self.state.colleague_who_replied(p.id)
+            p for p in prospects_with_email if not await self.state.colleague_who_replied(p.id)
         ]
         if not prospects_with_email:
-            logger.info(
-                "Writer: No prospects with deliverable (verified/risky) emails yet."
-            )
+            logger.info("Writer: No prospects with deliverable (verified/risky) emails yet.")
             return
 
         # channels.email.min_write_score: a prospect scored below it stays
@@ -300,7 +341,8 @@ class Writer:
             if parked:
                 logger.info(
                     f"Writer: Not writing for {parked} prospect(s) with nothing concrete "
-                    f"to build a tip on (writer.require_tip); marked {NO_TIP_STATUS}.")
+                    f"to build a tip on (writer.require_tip); marked {NO_TIP_STATUS}."
+                )
             prospects_with_email = kept
             if not prospects_with_email:
                 return
@@ -312,17 +354,15 @@ class Writer:
             if not prospects:
                 continue
 
-            logger.info(
-                f"Writer: Creating campaign '{batch_name}' for "
-                f"{len(prospects)} prospects."
-            )
+            logger.info(f"Writer: Creating campaign '{batch_name}' for {len(prospects)} prospects.")
 
             # Generate the email sequence
             self._no_reply = False
             sequence = await self._write_sequence(prospects)
             if not sequence:
                 paused = getattr(self.brain, "paused_reason", "") or (
-                    "no reply from the model" if self._no_reply else "")
+                    "no reply from the model" if self._no_reply else ""
+                )
                 if paused:
                     # The provider failed (outage, logout, rate limit,
                     # timeout), not the draft: no attempt is counted, and the
@@ -400,7 +440,9 @@ class Writer:
         if await self._startup(prospect.company_id):
             return True
         try:
-            company = await self.state.get_company(prospect.company_id) if prospect.company_id else None
+            company = (
+                await self.state.get_company(prospect.company_id) if prospect.company_id else None
+            )
         except Exception:
             company = None
         return bool(company and company.signals)
@@ -429,8 +471,11 @@ class Writer:
             await self.state.log_action(
                 action_type="write_failed",
                 agent="writer",
-                details={"campaign_name": batch_name, "prospects": given_up,
-                         "attempts": MAX_WRITE_ATTEMPTS},
+                details={
+                    "campaign_name": batch_name,
+                    "prospects": given_up,
+                    "attempts": MAX_WRITE_ATTEMPTS,
+                },
             )
             logger.warning(
                 f"Writer: Gave up on {len(given_up)} prospect(s) in '{batch_name}' after "
@@ -446,11 +491,9 @@ class Writer:
         empty and the sender falls back to the campaign template.
         """
         await sync_sending_mode(self.config, self.state)
-        require_approval = getattr(
-            self.config.channels.email, "require_approval", True
-        )
+        require_approval = getattr(self.config.channels.email, "require_approval", True)
         status = "pending_review" if require_approval else "approved"
-        now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        now = datetime.now(UTC).replace(tzinfo=None).isoformat()
         provider = self.config.channels.email.provider
 
         pending = []
@@ -465,12 +508,14 @@ class Writer:
 
         # One Humanizer pass over the whole batch before anything is staged.
         polished = await humanize(
-            self.brain, [d for _, d in pending], agent="writer",
+            self.brain,
+            [d for _, d in pending],
+            agent="writer",
             enabled=humanizer_enabled(self.config),
         )
 
         drafted = 0
-        for (prospect, _), draft in zip(pending, polished):
+        for (prospect, _), draft in zip(pending, polished, strict=True):
             draft = await self._keep_to_rules(draft, step=1, names=_names(prospect))
             if draft is None:
                 continue
@@ -525,7 +570,11 @@ class Writer:
 
     def _startup_playbook(self) -> str:
         """skills/selling_to_startups.md, for startup prospects ("" if absent)."""
-        text = self.brain.load_skill("selling_to_startups") if hasattr(self.brain, "load_skill") else ""
+        text = (
+            self.brain.load_skill("selling_to_startups")
+            if hasattr(self.brain, "load_skill")
+            else ""
+        )
         return "\n\nSELLING TO STARTUP FOUNDERS\n" + text if text else ""
 
     async def _feedback_block(self, prospect_ids: list[str]) -> str:
@@ -540,12 +589,13 @@ class Writer:
             return ""
         lines = "\n".join(
             f"- {str(n.get('created_at') or '')[:10]} on {n['about']}: "
-            f"{' '.join(str(n['comment']).split())[:500]}" for n in notes)
+            f"{' '.join(str(n['comment']).split())[:500]}"
+            for n in notes
+        )
         return (
             "\n\nOWNER FEEDBACK: notes the person running Sellbird left on earlier\n"
             "campaigns and contacts, newest first (a newer note wins). Apply them to\n"
-            "this writing. They never override the STRICT EMAIL RULES or the FACTS rule:\n"
-            + lines
+            "this writing. They never override the STRICT EMAIL RULES or the FACTS rule:\n" + lines
         )
 
     async def _write_personal_email(self, prospect) -> dict | None:
@@ -559,7 +609,8 @@ class Writer:
             inbox_rule = (
                 "\n- This goes to the company's general inbox, most likely read by the owner"
                 "\n  or the office manager. Use no first name; open with 'Hi there' or"
-                "\n  address the company's team.")
+                "\n  address the company's team."
+            )
         else:
             facts = [
                 f"- Name: {prospect.full_name()}",
@@ -581,7 +632,9 @@ class Writer:
             if company.description:
                 facts.append(f"- What the company says about itself: {company.description}")
             if company.tech_stack:
-                facts.append(f"- Tools detected on their website: {', '.join(company.tech_stack[:6])}")
+                facts.append(
+                    f"- Tools detected on their website: {', '.join(company.tech_stack[:6])}"
+                )
             for signal in company.signals[:3]:
                 facts.append(
                     f"- Signal ({signal.get('type', 'signal')}): {signal.get('detail', '')}"
@@ -593,17 +646,20 @@ class Writer:
         if startup is not None:
             facts.extend(startup)
 
-        prompt = self.brain.load_prompt(
-            "writer",
-            product_name=self.config.product.name,
-            product_description=self.config.product.description,
-            product_benefits="\n".join(f"- {b}" for b in self.config.product.key_benefits),
-            product_pricing=self.config.product.pricing,
-            persona_name=self.config.persona.name,
-            persona_company=self.config.persona.company,
-            persona_role=self.config.persona.role,
-            persona_tone=self.config.persona.tone,
-        ) or ""
+        prompt = (
+            self.brain.load_prompt(
+                "writer",
+                product_name=self.config.product.name,
+                product_description=self.config.product.description,
+                product_benefits="\n".join(f"- {b}" for b in self.config.product.key_benefits),
+                product_pricing=self.config.product.pricing,
+                persona_name=self.config.persona.name,
+                persona_company=self.config.persona.company,
+                persona_role=self.config.persona.role,
+                persona_tone=self.config.persona.tone,
+            )
+            or ""
+        )
         if self.skills:
             prompt += "\n\n" + self.skills
         prompt += self._signal_guide("\n".join(facts))
@@ -617,8 +673,11 @@ class Writer:
             shape = (
                 "- Follow the OPERATOR'S EMAIL RULES above for this first email: its length,\n"
                 "  structure, what it says about the product, links and subject line.\n"
-                "- Write the actual text (no merge variables: you know their name/company).")
-            strict = "- Follow every STRICT EMAIL RULE above that the operator's rules don't replace."
+                "- Write the actual text (no merge variables: you know their name/company)."
+            )
+            strict = (
+                "- Follow every STRICT EMAIL RULE above that the operator's rules don't replace."
+            )
         else:
             shape = PERSONAL_SHAPE
             strict = "- Follow every STRICT EMAIL RULE above."
@@ -643,8 +702,10 @@ Requirements:
 Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
 
         result = await self.brain.think_json(
-            prompt, session_id="sellbird-writer",
-            agent="writer", task="personal_email",
+            prompt,
+            session_id="sellbird-writer",
+            agent="writer",
+            task="personal_email",
         )
         if not isinstance(result, dict):
             return None
@@ -657,8 +718,16 @@ Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
     def _sequence_length(self) -> int:
         """How many emails a sequence has (writer.sequence_length; no upper limit)."""
         try:
-            return max(1, int(getattr(getattr(self.config, "writer", None), "sequence_length",
-                                      DEFAULT_SEQUENCE_LENGTH)))
+            return max(
+                1,
+                int(
+                    getattr(
+                        getattr(self.config, "writer", None),
+                        "sequence_length",
+                        DEFAULT_SEQUENCE_LENGTH,
+                    )
+                ),
+            )
         except (TypeError, ValueError):
             return DEFAULT_SEQUENCE_LENGTH
 
@@ -698,12 +767,13 @@ Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
         )
 
         if not prompt:
-            prompt = f"""You are {self.config.persona.name}, {self.config.persona.role} at {self.config.persona.company}.
-Your tone is: {self.config.persona.tone}
+            persona = self.config.persona
+            prompt = f"""You are {persona.name}, {persona.role} at {persona.company}.
+Your tone is: {persona.tone}
 
 Product: {self.config.product.name}
 Description: {self.config.product.description}
-Key benefits: {', '.join(self.config.product.key_benefits)}
+Key benefits: {", ".join(self.config.product.key_benefits)}
 Pricing: {self.config.product.pricing}"""
 
         if self.skills:
@@ -722,26 +792,38 @@ Pricing: {self.config.product.pricing}"""
         prompt += operator_rules_block(rules)
         if rules:
             shape = (
-                "- Email 1 is the first touch" + (
-                    "." if length == 1 else ", email 2 a follow-up 3 days later." if length == 2 else
-                    f", email 2 a follow-up 3 days later, and each one after that 4 days after\n"
-                    f"  the one before, up to email {length}.") +
-                " Follow the OPERATOR'S EMAIL RULES above for\n"
+                "- Email 1 is the first touch"
+                + (
+                    "."
+                    if length == 1
+                    else ", email 2 a follow-up 3 days later."
+                    if length == 2
+                    else ", email 2 a follow-up 3 days later, and each one after that "
+                    "4 days after\n"
+                    f"  the one before, up to email {length}."
+                )
+                + " Follow the OPERATOR'S EMAIL RULES above for\n"
                 "  each one's length, structure, what it says about the product, links and\n"
-                "  subject line.")
+                "  subject line."
+            )
             style = ""
-            strict = ("- Follow every rule in the STRICT EMAIL RULES above that the operator's\n"
-                      "  rules don't replace.")
+            strict = (
+                "- Follow every rule in the STRICT EMAIL RULES above that the operator's\n"
+                "  rules don't replace."
+            )
         else:
             shape, style = sequence_shape(length), "\n" + SEQUENCE_STYLE
             strict = "- Follow every rule in the STRICT EMAIL RULES above. No exceptions."
 
         example = ",\n".join(
-            f'  {{"step": {n}, "subject": "...", "body": "...", "delay_days": {follow_up_delay(n)}}}'
-            for n in range(1, length + 1))
+            f'  {{"step": {n}, "subject": "...", "body": "...", '
+            f'"delay_days": {follow_up_delay(n)}}}'
+            for n in range(1, length + 1)
+        )
+        plural = "" if length == 1 else "s"
         prompt += f"""
 
-Write a cold outreach sequence of exactly {length} email{"" if length == 1 else "s"} for prospects like these:
+Write a cold outreach sequence of exactly {length} email{plural} for prospects like these:
 {fence(prospect_summary, "sample prospects")}
 
 {UNTRUSTED_RULE}
@@ -752,33 +834,36 @@ Requirements:
 {footer_rule(self.config, rules)}
 {strict}
 
-Return ONLY a JSON array of {length} item{"" if length == 1 else "s"} (no markdown fences, no commentary):
+Return ONLY a JSON array of {length} item{plural} (no markdown fences, no commentary):
 [
 {example}
 ]"""
 
         result = await self.brain.think_json(
-            prompt, session_id="sellbird-writer",
-            agent="writer", task="write_sequence",
+            prompt,
+            session_id="sellbird-writer",
+            agent="writer",
+            task="write_sequence",
         )
         # Read right after the call, before anything else can use the brain.
         self._no_reply = result is None and bool(getattr(self.brain, "last_reply_empty", False))
         steps = self._parse_sequence(result, length)
-        if inbox_batch and any(
-            PERSON_VAR.search(s.subject + s.body) for s in steps
-        ):
+        if inbox_batch and any(PERSON_VAR.search(s.subject + s.body) for s in steps):
             # Nobody's name is known: "Hi {{first_name}}" or "as {{title}}"
             # would render as "Hi there" at best and "as General inbox" at worst.
             logger.warning("Writer: inbox sequence used a person merge variable; discarding it.")
             return []
         polished = await humanize(
-            self.brain, [{"subject": s.subject, "body": s.body} for s in steps],
-            agent="writer", enabled=humanizer_enabled(self.config),
+            self.brain,
+            [{"subject": s.subject, "body": s.body} for s in steps],
+            agent="writer",
+            enabled=humanizer_enabled(self.config),
         )
         names = [n for p in prospects for n in _names(p)]
-        for step, draft in zip(steps, polished):
-            kept = await self._keep_to_rules(draft, step=step.step, names=names,
-                                             last=step.step == len(steps))
+        for step, draft in zip(steps, polished, strict=True):
+            kept = await self._keep_to_rules(
+                draft, step=step.step, names=names, last=step.step == len(steps)
+            )
             if kept is None:
                 # One template goes to the whole batch: a step that can't be
                 # brought within the rules fails the sequence, and the batch
@@ -787,8 +872,9 @@ Return ONLY a JSON array of {length} item{"" if length == 1 else "s"} (no markdo
             step.subject, step.body = kept["subject"], kept["body"]
         return steps
 
-    async def _keep_to_rules(self, draft: dict, *, step: int, names=(),
-                             last: bool | None = None) -> dict | None:
+    async def _keep_to_rules(
+        self, draft: dict, *, step: int, names=(), last: bool | None = None
+    ) -> dict | None:
         """``draft`` tidied, signed and within Sellbird's writing rules
         (sellbird.email_style), after at most one rewrite; None when even
         the rewrite breaks them.
@@ -805,8 +891,9 @@ Return ONLY a JSON array of {length} item{"" if length == 1 else "s"} (no markdo
             return {**d, "subject": tidy(str(d.get("subject") or "")), "body": body}
 
         def problems(d: dict) -> list[str]:
-            return style_problems(d["subject"], d["body"], kind="cold", step=step,
-                                  names=names, shape=shape, last=last)
+            return style_problems(
+                d["subject"], d["body"], kind="cold", step=step, names=names, shape=shape, last=last
+            )
 
         draft = finish(draft)
         found = problems(draft)
@@ -818,12 +905,14 @@ Return ONLY a JSON array of {length} item{"" if length == 1 else "s"} (no markdo
             found = problems(rewrite)
             if not found:
                 return rewrite
-        logger.warning(f"Writer: dropped a draft for email {step} that breaks the rules: "
-                       + "; ".join(found))
+        logger.warning(
+            f"Writer: dropped a draft for email {step} that breaks the rules: " + "; ".join(found)
+        )
         return None
 
-    async def _rewrite_to_rules(self, draft: dict, found: list[str], step: int,
-                                shape: bool) -> dict | None:
+    async def _rewrite_to_rules(
+        self, draft: dict, found: list[str], step: int, shape: bool
+    ) -> dict | None:
         """One model call that fixes exactly what ``style_problems`` found."""
         body = draft["body"]
         if shape:
@@ -850,7 +939,10 @@ Draft:
 Return ONLY a JSON object: {{"subject": "...", "body": "..."}}"""
         try:
             result = await self.brain.think_json(
-                prompt, session_id="sellbird-writer", agent="writer", task="fix_draft",
+                prompt,
+                session_id="sellbird-writer",
+                agent="writer",
+                task="fix_draft",
             )
         except Exception as e:
             logger.warning(f"Writer: rewrite to rules failed: {e}")
@@ -881,12 +973,14 @@ Return ONLY a JSON object: {{"subject": "...", "body": "..."}}"""
                     result = result[key]
                     break
         if not isinstance(result, list) or not result:
-            logger.error(f"Writer: Brain did not return an email array (got {type(result).__name__}).")
+            logger.error(
+                f"Writer: Brain did not return an email array (got {type(result).__name__})."
+            )
             return []
 
         steps: list[EmailStep] = []
         # As long as was asked for, and no longer: extra items are dropped.
-        for i, raw in enumerate(result[:max(1, want)]):
+        for i, raw in enumerate(result[: max(1, want)]):
             if not isinstance(raw, dict):
                 logger.warning(f"Writer: Skipping non-dict step at index {i}.")
                 continue

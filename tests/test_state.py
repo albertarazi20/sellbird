@@ -1,15 +1,14 @@
 """Tests for state management (SQLite operations)."""
 
-import asyncio
-import tempfile
 import os
+import tempfile
 
 import pytest
 import pytest_asyncio
 
-from sellbird.state import StateManager
-from sellbird.models.prospect import Prospect
 from sellbird.models.company import Company
+from sellbird.models.prospect import Prospect
+from sellbird.state import StateManager
 
 
 @pytest_asyncio.fixture
@@ -44,8 +43,11 @@ async def test_company_exists(state):
 @pytest.mark.asyncio
 async def test_add_and_get_prospect(state):
     p = Prospect(
-        first_name="Jane", last_name="Doe", email="jane@acme.com",
-        title="VP Sales", status="new",
+        first_name="Jane",
+        last_name="Doe",
+        email="jane@acme.com",
+        title="VP Sales",
+        status="new",
     )
     prospect_id = await state.add_prospect(p)
     assert prospect_id
@@ -57,7 +59,9 @@ async def test_add_and_get_prospect(state):
 @pytest.mark.asyncio
 async def test_get_prospect_by_email(state):
     p = Prospect(
-        first_name="Jane", last_name="Doe", email="jane@acme.com",
+        first_name="Jane",
+        last_name="Doe",
+        email="jane@acme.com",
         title="VP Sales",
     )
     await state.add_prospect(p)
@@ -106,8 +110,12 @@ async def test_contacts_for_company(state):
     company = Company(name="Acme", domain="acme.com")
     cid = await state.add_company(company)
 
-    p1 = Prospect(first_name="Jane", last_name="Doe", email="jane@acme.com", title="VP", company_id=cid)
-    p2 = Prospect(first_name="John", last_name="Doe", email="john@acme.com", title="Dir", company_id=cid)
+    p1 = Prospect(
+        first_name="Jane", last_name="Doe", email="jane@acme.com", title="VP", company_id=cid
+    )
+    p2 = Prospect(
+        first_name="John", last_name="Doe", email="john@acme.com", title="Dir", company_id=cid
+    )
     await state.add_prospect(p1)
     await state.add_prospect(p2)
 

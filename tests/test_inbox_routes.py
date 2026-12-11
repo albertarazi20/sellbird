@@ -10,15 +10,14 @@ from sellbird import inbox_routes
 from sellbird.dashboard_auth import load_or_create_token
 from sellbird.mailboxes import MailboxStore
 from sellbird.models.campaign import Campaign, EmailStep
-
-from tests.test_mailboxes import add_inbox, boxes  # noqa: F401  (boxes is a fixture)
-from tests.test_outbox_native import Cfg, Env
+from tests.helpers.mailboxes import add_inbox
+from tests.helpers.outbox import Cfg, Env
 
 ORIGIN = "http://127.0.0.1:5555"
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch, boxes):  # noqa: F811
+def env(tmp_path, monkeypatch, boxes):
     (tmp_path / "data").mkdir()
     db = tmp_path / "data" / "sellbird.db"
     monkeypatch.setattr(dash, "ENV_FILE", tmp_path / ".env")
@@ -31,11 +30,22 @@ def env(tmp_path, monkeypatch, boxes):  # noqa: F811
 
     async def setup():
         await store.init_db()
-        mid = await add_inbox(store, "two@side.co", credential_ref="mailbox:x:smtp",
-                              settings={"host": "smtp.side.co", "username": "two@side.co"})
-        cid = await store.add_campaign(Campaign(
-            id="", name="c", channel="email", prospect_ids=[], status="draft",
-            sequence=[EmailStep(step=1, subject="s", body="b", delay_days=0)]))
+        mid = await add_inbox(
+            store,
+            "two@side.co",
+            credential_ref="mailbox:x:smtp",
+            settings={"host": "smtp.side.co", "username": "two@side.co"},
+        )
+        cid = await store.add_campaign(
+            Campaign(
+                id="",
+                name="c",
+                channel="email",
+                prospect_ids=[],
+                status="draft",
+                sequence=[EmailStep(step=1, subject="s", body="b", delay_days=0)],
+            )
+        )
         return mid, cid
 
     mid, cid = asyncio.run(setup())
@@ -90,7 +100,9 @@ def test_removing_needs_the_address_typed(env):
     mid = env["mid"]
     with _client(env["user"]) as c:
         assert c.post(f"/api/inboxes/{mid}/remove", json={"confirm": "yes"}).status_code == 400
-        assert c.post(f"/api/inboxes/{mid}/remove", json={"confirm": "two@side.co"}).json()["success"]
+        assert c.post(f"/api/inboxes/{mid}/remove", json={"confirm": "two@side.co"}).json()[
+            "success"
+        ]
         assert c.post(f"/api/inboxes/{mid}/pause").status_code == 404
     assert asyncio.run(env["store"].get_mailbox(mid))["state"] == "retired"
 
@@ -108,7 +120,9 @@ def test_a_campaign_picks_its_inboxes(env):
 
 def test_the_mcp_tools_list_and_pause_with_the_agents_token(env, tmp_path):
     import json
+
     import httpx
+
     from sellbird import dashboard_instance, mcp_server
 
     data = tmp_path / "data"
@@ -121,28 +135,37 @@ def test_the_mcp_tools_list_and_pause_with_the_agents_token(env, tmp_path):
 
     listed = asyncio.run(call("inboxes_list", {}))
     assert "two@side.co" in {i["address"] for i in listed["inboxes"]}
-    paused = asyncio.run(call("inbox_pause", {"inbox_id": env["mid"], "reason": "agent saw bounces"}))
+    paused = asyncio.run(
+        call("inbox_pause", {"inbox_id": env["mid"], "reason": "agent saw bounces"})
+    )
     assert paused["paused"] is True
     assert asyncio.run(env["store"].get_mailbox(env["mid"]))["paused_reason"] == "agent saw bounces"
 
 
 # ── Connecting from the dashboard ──
 
+
 @pytest.fixture
 def keychain(monkeypatch):
     from sellbird.secrets import MemorySecretBackend, SecretStore
+
     backend = MemorySecretBackend()
     store = SecretStore(backend=backend)
     monkeypatch.setattr(inbox_routes, "_secrets", lambda: store)
 
     async def fake_test(row, config, env, secrets):
         return True, "Signed in."
+
     monkeypatch.setattr(inbox_routes, "_test", fake_test)
     return backend
 
 
-SMTP = {"address": "Three@Side.co", "name": "Ethan", "smtp_host": "smtp.side.co",
-        "password": "hunter2-secret"}
+SMTP = {
+    "address": "Three@Side.co",
+    "name": "Ethan",
+    "smtp_host": "smtp.side.co",
+    "password": "hunter2-secret",
+}
 
 
 def test_the_user_connects_an_smtp_inbox_and_no_password_comes_back(env, keychain):
@@ -161,11 +184,17 @@ def test_the_user_connects_an_smtp_inbox_and_no_password_comes_back(env, keychai
 def test_smtp_connect_refuses_bad_input(env, keychain):
     with _client(env["user"]) as c:
         assert c.post("/api/inboxes/connect/smtp", json={**SMTP, "password": ""}).status_code == 400
-        assert c.post("/api/inboxes/connect/smtp", json={**SMTP, "smtp_host": ""}).status_code == 400
-        assert c.post("/api/inboxes/connect/smtp", json={**SMTP, "address": "nope"}).status_code == 400
+        assert (
+            c.post("/api/inboxes/connect/smtp", json={**SMTP, "smtp_host": ""}).status_code == 400
+        )
+        assert (
+            c.post("/api/inboxes/connect/smtp", json={**SMTP, "address": "nope"}).status_code == 400
+        )
         assert c.post("/api/inboxes/connect/smtp", json={**SMTP, "smtp_port": 0}).status_code == 400
-        assert c.post("/api/inboxes/connect/smtp",
-                      json={**SMTP, "address": "two@side.co"}).status_code == 400  # already there
+        assert (
+            c.post("/api/inboxes/connect/smtp", json={**SMTP, "address": "two@side.co"}).status_code
+            == 400
+        )  # already there
         assert c.post("/api/inboxes/connect/fax", json=SMTP).status_code == 404
 
 
@@ -175,8 +204,10 @@ def test_the_agent_can_never_connect_or_test_an_inbox(env, keychain):
         assert c.post("/api/inboxes/connect/gmail", json={"address": "a@b.co"}).status_code == 403
         assert c.get("/api/inboxes/connect/status").status_code == 403
         assert c.post(f"/api/inboxes/{env['mid']}/test").status_code == 403
-        assert c.post(f"/api/inboxes/{env['mid']}/remove",
-                      json={"confirm": "two@side.co"}).status_code == 403
+        assert (
+            c.post(f"/api/inboxes/{env['mid']}/remove", json={"confirm": "two@side.co"}).status_code
+            == 403
+        )
     assert asyncio.run(env["store"].get_mailbox_by_address("three@side.co")) is None
 
 
@@ -190,12 +221,14 @@ def test_a_gmail_sign_in_runs_in_the_background_and_connects(env, keychain, monk
     class GEnv(Env):
         gmail_client_id = "123456789-abc123.apps.googleusercontent.com"
         gmail_client_secret = "secret"
+
     monkeypatch.setattr(inbox_routes, "_config_env", lambda: (Cfg(), GEnv()))
     seen = {}
 
     def fake_sign_in(kind, address, env_, main=False):
         seen["args"] = (kind, address)
         return {"refresh_token": "rt-secret", "scope": "x", "obtained_at": 1}
+
     monkeypatch.setattr(inbox_routes, "_sign_in", fake_sign_in)
     with _client(env["user"]) as c:
         r = c.post("/api/inboxes/connect/gmail", json={"address": "G@Side.co", "name": "E"})
@@ -205,6 +238,7 @@ def test_a_gmail_sign_in_runs_in_the_background_and_connects(env, keychain, monk
             if status["state"] != "waiting":
                 break
             import time
+
             time.sleep(0.02)
         listed = c.get("/api/inboxes").text
     assert status["state"] == "connected", status
@@ -220,14 +254,18 @@ def test_main_mailbox_not_connected_says_how(env):
         assert main["connect_hint"]
 
 
-@pytest.mark.parametrize("client_id", [
-    "demo-not-a-real-client.apps.googleusercontent.test",
-    "xxxx.apps.googleusercontent.com",
-    "paste-your-id-here",
-])
+@pytest.mark.parametrize(
+    "client_id",
+    [
+        "demo-not-a-real-client.apps.googleusercontent.test",
+        "xxxx.apps.googleusercontent.com",
+        "paste-your-id-here",
+    ],
+)
 def test_a_client_id_that_isnt_real_never_opens_google(env, keychain, monkeypatch, client_id):
     class GEnv(Env):
         gmail_client_secret = "secret"
+
     GEnv.gmail_client_id = client_id
     monkeypatch.setattr(inbox_routes, "_config_env", lambda: (Cfg(), GEnv()))
     monkeypatch.setattr(inbox_routes, "_sign_in", lambda *a, **k: pytest.fail("opened a sign-in"))
@@ -244,6 +282,7 @@ def test_a_client_id_that_isnt_real_never_opens_google(env, keychain, monkeypatc
 def test_a_microsoft_client_id_must_be_a_guid(env, monkeypatch):
     class MEnv(Env):
         m365_client_id = "not-a-guid"
+
     monkeypatch.setattr(inbox_routes, "_config_env", lambda: (Cfg(), MEnv()))
     with _client(env["user"]) as c:
         data = c.get("/api/inboxes").json()
@@ -257,6 +296,7 @@ def test_the_main_mailbox_signs_in_from_the_dashboard(env, monkeypatch):
     class GEnv(Env):
         gmail_client_id = "123456789-abc123.apps.googleusercontent.com"
         gmail_client_secret = "secret"
+
     cfg = Cfg()
     monkeypatch.setattr(Cfg.channels.email, "provider", "gmail")
     monkeypatch.setattr(inbox_routes, "_config_env", lambda: (cfg, GEnv()))
@@ -265,12 +305,14 @@ def test_the_main_mailbox_signs_in_from_the_dashboard(env, monkeypatch):
     def fake_sign_in(kind, address, env_, main=False):
         seen["args"] = (kind, main)
         return {"main": True}
+
     monkeypatch.setattr(inbox_routes, "_sign_in", fake_sign_in)
     with _client(env["agent"]) as c:
         assert c.post("/api/inboxes/main/connect").status_code == 403
     with _client(env["user"]) as c:
         assert c.post("/api/inboxes/main/connect").json()["started"]
         import time
+
         for _ in range(100):
             status = c.get("/api/inboxes/connect/status").json()
             if status["state"] != "waiting":

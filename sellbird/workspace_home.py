@@ -9,11 +9,12 @@ patch those globals keep working.
 """
 
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
 
 Mode = Literal["self_hosted", "hosted"]
 
@@ -37,9 +38,7 @@ class Home:
     secret_backend: object | None = None
 
     @classmethod
-    def for_root(
-        cls, root: Path, *, mode: Mode = "self_hosted", secret_backend=None
-    ) -> "Home":
+    def for_root(cls, root: Path, *, mode: Mode = "self_hosted", secret_backend=None) -> "Home":
         data = root / "data"
         return cls(
             root=root,
@@ -90,9 +89,14 @@ def default_home() -> Home:
         skills_dir=Path(brain.SKILLS_DIR) if brain is not None else root / "skills",
         m365_token_file=Path(ms.TOKEN_FILE) if ms is not None else data_dir / "m365_token.json",
         gmail_token_file=Path(gm.TOKEN_FILE) if gm is not None else data_dir / "gmail_token.json",
-        dashboard_token_file=Path(dash.TOKEN_FILE) if dash is not None else data_dir / "dashboard-token",
-        agent_token_file=Path(getattr(dash, "AGENT_TOKEN_FILE", data_dir / "agent-token")
-                              if dash is not None else data_dir / "agent-token"),
+        dashboard_token_file=Path(dash.TOKEN_FILE)
+        if dash is not None
+        else data_dir / "dashboard-token",
+        agent_token_file=Path(
+            getattr(dash, "AGENT_TOKEN_FILE", data_dir / "agent-token")
+            if dash is not None
+            else data_dir / "agent-token"
+        ),
         config_file=None,
     )
 
@@ -135,9 +139,12 @@ class NotOnHosted(Exception):
         what = LOCAL_ONLY.get(feature)
         self.payload = {
             "error": "not_on_hosted",
-            "message": (f"This runs only on your own computer ({what}). Hosted Sellbird does "
-                        "this on the server instead." if what else
-                        "This runs only on your own computer, not on hosted Sellbird."),
+            "message": (
+                f"This runs only on your own computer ({what}). Hosted Sellbird does "
+                "this on the server instead."
+                if what
+                else "This runs only on your own computer, not on hosted Sellbird."
+            ),
         }
 
 

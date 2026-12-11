@@ -24,6 +24,7 @@ async def _ok(ctx):
 
 # ── registering ──
 
+
 @pytest.mark.parametrize("name", ["", "Has Caps", "with space", "-leading", "x" * 65, 3])
 def test_names_are_short_lowercase_words(registry, name):
     with pytest.raises(extensions.ExtensionError):
@@ -48,6 +49,7 @@ def test_a_command_is_registered_once(registry):
 
 # ── loading ──
 
+
 class _EP:
     def __init__(self, name, install):
         self.name, self._install = name, install
@@ -59,14 +61,18 @@ class _EP:
 def _with_entry_points(monkeypatch, eps):
     monkeypatch.setattr(extensions, "_REGISTRY", extensions.Registry())
     monkeypatch.setattr(extensions, "_LOADED", False)
-    monkeypatch.setattr(extensions, "entry_points",
-                        lambda group: eps if group == extensions.ENTRY_POINT_GROUP else [])
+    monkeypatch.setattr(
+        extensions,
+        "entry_points",
+        lambda group: eps if group == extensions.ENTRY_POINT_GROUP else [],
+    )
 
 
 def test_extensions_load_once_in_name_order(monkeypatch):
     order = []
-    _with_entry_points(monkeypatch, [_EP("b", lambda r: order.append("b")),
-                                     _EP("a", lambda r: order.append("a"))])
+    _with_entry_points(
+        monkeypatch, [_EP("b", lambda r: order.append("b")), _EP("a", lambda r: order.append("a"))]
+    )
     extensions.registry()
     extensions.registry()
     assert order == ["a", "b"]
@@ -75,6 +81,7 @@ def test_extensions_load_once_in_name_order(monkeypatch):
 def test_a_failing_extension_stops_with_its_name(monkeypatch):
     def broken(registry):
         raise RuntimeError("no database")
+
     _with_entry_points(monkeypatch, [_EP("acme", broken)])
     with pytest.raises(extensions.ExtensionError, match="'acme' failed to install: no database"):
         extensions.registry()
@@ -87,6 +94,7 @@ def test_no_extensions_means_an_empty_registry(monkeypatch):
 
 
 # ── tick steps ──
+
 
 @pytest.mark.asyncio
 async def test_tick_steps_run_in_order_and_never_stop_each_other(registry):
@@ -104,7 +112,12 @@ async def test_tick_steps_run_in_order_and_never_stop_each_other(registry):
     async def last(ctx):
         ran.append(("last", ctx.config, ctx.state))
 
-    for name, step in [("a.first", first), ("a.broken", broken), ("a.slow", slow), ("a.last", last)]:
+    for name, step in [
+        ("a.first", first),
+        ("a.broken", broken),
+        ("a.slow", slow),
+        ("a.last", last),
+    ]:
         registry.add_tick_step(name, step)
     results = await extensions.run_tick_steps("CFG", "STATE", timeout=0.05)
     assert results == {"a.first": "ok", "a.broken": "failed", "a.slow": "timed out", "a.last": "ok"}
@@ -114,12 +127,14 @@ async def test_tick_steps_run_in_order_and_never_stop_each_other(registry):
 @pytest.mark.asyncio
 async def test_the_heartbeat_runs_tick_steps_each_cycle(registry, monkeypatch, tmp_path):
     from sellbird.state import StateManager
-    from tests.test_prospecting_stall import (
-        _draft_and_open_conversation, _instantly_with_a_draft_and_an_open_conversation)
+    from tests.helpers.heartbeat import (
+        draft_and_open_conversation,
+        instantly_with_a_draft_and_an_open_conversation,
+    )
 
     state = StateManager(str(tmp_path / "s.db"))
     await state.init_db()
-    await _draft_and_open_conversation(state)
+    await draft_and_open_conversation(state)
     seen = []
 
     async def step(ctx):
@@ -127,12 +142,15 @@ async def test_the_heartbeat_runs_tick_steps_each_cycle(registry, monkeypatch, t
 
     registry.add_tick_step("ext.after-cycle", step)
     calls, stop = [], asyncio.Event()
-    main_mod = _instantly_with_a_draft_and_an_open_conversation(monkeypatch, state, calls, stop, True)
+    main_mod = instantly_with_a_draft_and_an_open_conversation(
+        monkeypatch, state, calls, stop, True
+    )
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == ["replies", "send"] and seen == [True]
 
 
 # ── commands ──
+
 
 def test_an_extension_command_runs_from_the_cli(registry, monkeypatch, capsys):
     import sellbird.cli as cli
@@ -150,13 +168,14 @@ def test_an_extension_command_runs_from_the_cli(registry, monkeypatch, capsys):
 def test_an_extension_cannot_take_a_built_in_command(registry, monkeypatch):
     import sellbird.cli as cli
 
-    registry.add_cli_command("status", lambda p: (lambda args: None))
+    registry.add_cli_command("status", lambda p: lambda args: None)
     monkeypatch.setattr(sys, "argv", ["sellbird", "status"])
     with pytest.raises(extensions.ExtensionError, match="clashes"):
         cli.main()
 
 
 # ── the dashboard ──
+
 
 def test_build_app_puts_its_routers_first_and_keeps_the_built_in_routes():
     import sellbird.dashboard as dash
@@ -179,11 +198,12 @@ def test_build_app_puts_its_routers_first_and_keeps_the_built_in_routes():
             await self.app(scope, receive, send)
 
     from starlette.middleware import Middleware
+
     built = dash.build_app(guard=Middleware(Open), routers=[router])
     client = TestClient(built)
     assert client.get("/api/ext/ping").json() == {"pong": True}
     assert client.get("/api/rename-notice").json() == {"mine": True}
-    assert client.get("/api/setup-status").status_code == 200   # a built-in route, no token
+    assert client.get("/api/setup-status").status_code == 200  # a built-in route, no token
 
 
 def test_a_built_app_runs_its_requests_in_its_home(tmp_path):
@@ -204,6 +224,7 @@ def test_a_built_app_runs_its_requests_in_its_home(tmp_path):
             await self.app(scope, receive, send)
 
     from starlette.middleware import Middleware
+
     built = dash.build_app(guard=Middleware(Open), routers=[router])
     built.state.home = Home.for_root(tmp_path)
     assert TestClient(built).get("/api/ext/home").json() == {"root": str(tmp_path)}
@@ -227,6 +248,7 @@ def test_a_local_only_feature_is_a_409_on_a_hosted_home(tmp_path):
             await self.app(scope, receive, send)
 
     from starlette.middleware import Middleware
+
     built = dash.build_app(guard=Middleware(Open), routers=[router])
     built.state.home = Home.for_root(tmp_path, mode="hosted")
     response = TestClient(built).post("/api/ext/train")

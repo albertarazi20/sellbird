@@ -47,7 +47,7 @@ def adopt_legacy_env(environ=os.environ) -> list[str]:
     for name, value in list(environ.items()):
         if not name.startswith(ENV_PREFIX_OLD):
             continue
-        new = ENV_PREFIX_NEW + name[len(ENV_PREFIX_OLD):]
+        new = ENV_PREFIX_NEW + name[len(ENV_PREFIX_OLD) :]
         if new not in environ:
             environ[new] = value
             adopted.append(new)
@@ -56,6 +56,7 @@ def adopt_legacy_env(environ=os.environ) -> list[str]:
 
 def _old_process_running(root: Path) -> int | None:
     from sellbird.pidfile import pid_alive, read_pid
+
     pid = read_pid(root / OLD_PID)
     return pid if pid and pid_alive(pid) else None
 
@@ -68,15 +69,19 @@ def migrate_files(root: Path = PROJECT_ROOT) -> list[str]:
         return []
     pid = _old_process_running(root)
     if pid:
-        return [f"Harvey is still running here (process {pid}). Stop it, then run "
-                f"Sellbird again to move its files over."]
+        return [
+            f"Harvey is still running here (process {pid}). Stop it, then run "
+            f"Sellbird again to move its files over."
+        ]
     notes = []
     for old, new in pending:
         # Forward slashes on every OS, so the notes read the same as the docs.
         old_name, new_name = old.relative_to(root).as_posix(), new.relative_to(root).as_posix()
         if new.exists():
-            notes.append(f"Left {old_name} alone: {new_name} already exists. "
-                         f"Compare them and keep the one you want.")
+            notes.append(
+                f"Left {old_name} alone: {new_name} already exists. "
+                f"Compare them and keep the one you want."
+            )
             continue
         try:
             old.rename(new)
@@ -99,9 +104,11 @@ def migrate_files(root: Path = PROJECT_ROOT) -> list[str]:
 def _leave_welcome(root: Path) -> None:
     try:
         (root / WELCOME).parent.mkdir(parents=True, exist_ok=True)
-        (root / WELCOME).write_text("Harvey's files moved to Sellbird's names. "
-                                    "The dashboard says so once, then deletes this.\n",
-                                    encoding="utf-8")
+        (root / WELCOME).write_text(
+            "Harvey's files moved to Sellbird's names. "
+            "The dashboard says so once, then deletes this.\n",
+            encoding="utf-8",
+        )
     except OSError:
         pass  # only a notice; never let it stop a run
 

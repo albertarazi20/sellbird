@@ -27,7 +27,9 @@ async def test_think_goes_through_the_transport():
     t = Transport('{"subject": "a b", "body": "hi"}')
     brain = Brain(state=None, transport=t)
     assert await brain.think_json("write", agent="writer", task="personal_email") == {
-        "subject": "a b", "body": "hi"}
+        "subject": "a b",
+        "body": "hi",
+    }
     prompt, agent, task, _ = t.calls[0]
     assert prompt.startswith("write") and (agent, task) == ("writer", "personal_email")
 
@@ -44,6 +46,7 @@ async def test_a_slow_transport_times_out():
         async def __call__(self, prompt, **kw):
             await asyncio.sleep(5)
             return "late"
+
     assert await Brain(state=None, transport=Slow()).think("x", timeout=0.05) == ""
 
 

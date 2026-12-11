@@ -29,8 +29,15 @@ from sellbird.state import StateManager
 from sellbird.untrusted import UNTRUSTED_RULE
 
 RULES = "Open with who you are. Say what the product costs. Link to example.com/join."
-SEQ = [{"step": n, "subject": f"s{n}", "body": f"b{n} {{{{company}}}}", "delay_days": 0 if n == 1 else 3}
-       for n in (1, 2, 3)]
+SEQ = [
+    {
+        "step": n,
+        "subject": f"s{n}",
+        "body": f"b{n} {{{{company}}}}",
+        "delay_days": 0 if n == 1 else 3,
+    }
+    for n in (1, 2, 3)
+]
 
 
 class RecordingBrain:
@@ -60,7 +67,7 @@ def config(provider="gmail", email_rules="", compliance=None):
 
 def writer(brain, state, rules="", **kw):
     w = Writer(brain, state, config(**kw))
-    w.skills = ""          # run() loads these; the tests call the prompt builders directly
+    w.skills = ""  # run() loads these; the tests call the prompt builders directly
     w.email_rules = rules
     return w
 
@@ -73,9 +80,17 @@ async def state(tmp_path):
 
 
 async def prospect(state, first="Ana"):
-    pid = await state.add_prospect(Prospect(
-        first_name=first, last_name="Doe", title="Owner", company=f"{first} Co",
-        industry="Roofing", email=f"{first.lower()}@x.test", email_status="verified"))
+    pid = await state.add_prospect(
+        Prospect(
+            first_name=first,
+            last_name="Doe",
+            title="Owner",
+            company=f"{first} Co",
+            industry="Roofing",
+            email=f"{first.lower()}@x.test",
+            email_status="verified",
+        )
+    )
     return await state.get_prospect(pid)
 
 
@@ -88,16 +103,20 @@ async def personal_prompt(state, rules="", **kw):
 async def sequence_prompt(state, rules="", **kw):
     brain = RecordingBrain(SEQ)
     await writer(brain, state, rules, provider="instantly", **kw)._write_sequence(
-        [await prospect(state)])
+        [await prospect(state)]
+    )
     return brain.prompts[0]
 
 
 # ── The setting and its file ──
 
+
 def test_off_by_default_and_blank_means_off():
     assert WriterConfig().email_rules == ""
     assert WriterConfig(email_rules=None).email_rules == ""
-    assert WriterConfig(email_rules="  skills/email_rules.md ").email_rules == "skills/email_rules.md"
+    assert (
+        WriterConfig(email_rules="  skills/email_rules.md ").email_rules == "skills/email_rules.md"
+    )
     assert load_email_rules(config()) == ""
     assert load_email_rules(SimpleNamespace()) == ""
 
@@ -115,11 +134,14 @@ def test_an_absolute_path_is_read_as_is(tmp_path):
     assert load_email_rules(config(email_rules=str(path))) == RULES
 
 
-@pytest.mark.parametrize("content, problem", [
-    (None, "doesn't exist"),
-    ("  \n", "is empty"),
-    ("x" * (MAX_EMAIL_RULES_CHARS + 1), "the limit is"),
-])
+@pytest.mark.parametrize(
+    "content, problem",
+    [
+        (None, "doesn't exist"),
+        ("  \n", "is empty"),
+        ("x" * (MAX_EMAIL_RULES_CHARS + 1), "the limit is"),
+    ],
+)
 def test_a_file_that_cant_be_used_is_an_error(tmp_path, content, problem):
     path = tmp_path / "rules.md"
     if content is not None:
@@ -139,6 +161,7 @@ def test_the_setting_must_be_text():
 
 
 # ── The prompts ──
+
 
 @pytest.mark.asyncio
 async def test_rules_replace_the_built_in_shape_of_the_first_email(state):
@@ -164,8 +187,14 @@ async def test_rules_never_lift_the_facts_rule_or_the_untrusted_rule(state):
 async def test_rules_replace_the_built_in_shape_of_the_sequence(state):
     prompt = await sequence_prompt(state, RULES)
     assert RULES in prompt
-    for built_in in ("Under 75 words", "Under 40 words", "Break-up email", "No pitch",
-                     "Subject lines: lowercase", "Never be pushy"):
+    for built_in in (
+        "Under 75 words",
+        "Under 40 words",
+        "Break-up email",
+        "No pitch",
+        "Subject lines: lowercase",
+        "Never be pushy",
+    ):
         assert built_in not in prompt
     # Three emails, their timing and the output format don't change.
     assert "email 2 a follow-up 3 days later" in prompt
@@ -188,10 +217,17 @@ async def test_without_rules_the_prompts_keep_the_built_in_shape(state):
 @pytest.mark.asyncio
 async def test_with_an_opt_out_line_set_the_draft_gets_no_second_one(state):
     compliance = ComplianceConfig(opt_out_line='Reply "no thanks" and I won\'t write again.')
-    for prompt in (await personal_prompt(state, RULES, compliance=compliance),
-                   await sequence_prompt(state, RULES, compliance=compliance)):
-        assert 'Sellbird adds this opt-out line under the email when it sends: "Reply "no thanks"' in prompt
-        assert "Don't write another way to opt out, even if the operator's rules give one." in prompt
+    for prompt in (
+        await personal_prompt(state, RULES, compliance=compliance),
+        await sequence_prompt(state, RULES, compliance=compliance),
+    ):
+        assert (
+            'Sellbird adds this opt-out line under the email when it sends: "Reply "no thanks"'
+            in prompt
+        )
+        assert (
+            "Don't write another way to opt out, even if the operator's rules give one." in prompt
+        )
         assert BUILT_IN_FOOTER not in prompt
 
 
@@ -208,12 +244,14 @@ async def test_with_no_opt_out_line_the_operators_own_sentence_is_written(state)
 async def test_the_postal_address_is_only_mentioned_when_sellbird_adds_one(state):
     without = await personal_prompt(state, RULES, compliance=ComplianceConfig())
     with_address = await personal_prompt(
-        state, RULES, compliance=ComplianceConfig(postal_address="1 Example St, Springfield"))
+        state, RULES, compliance=ComplianceConfig(postal_address="1 Example St, Springfield")
+    )
     assert "postal address" not in without.lower()
     assert "No postal address: Sellbird adds it under the email when it sends." in with_address
 
 
 # ── A run ──
+
 
 @pytest.mark.asyncio
 async def test_a_run_with_unusable_rules_writes_nothing(state, tmp_path, caplog):
@@ -239,6 +277,7 @@ async def test_a_run_puts_the_rules_in_every_prompt(state, tmp_path):
 
 # ── Review follow-ups ──
 
+
 @pytest.mark.asyncio
 async def test_rules_never_lift_truthful_subject_lines(state):
     assert 'fake "Re:"' in await personal_prompt(state, RULES)
@@ -248,6 +287,7 @@ async def test_rules_never_lift_truthful_subject_lines(state):
 @pytest.mark.asyncio
 async def test_unusable_rules_are_noted_for_today_and_cleared_when_fixed(state, tmp_path):
     from sellbird.agents.writer import EMAIL_RULES_PROBLEM_KEY
+
     path = tmp_path / "rules.md"
     await prospect(state)
     w = Writer(RecordingBrain(SEQ), state, config(email_rules=str(path)))
@@ -263,9 +303,12 @@ def test_today_says_the_writer_is_stopped(monkeypatch):
     import asyncio
     import tempfile
     from pathlib import Path
+
     from fastapi.testclient import TestClient
+
     import sellbird.dashboard as dash
     from sellbird.agents.writer import EMAIL_RULES_PROBLEM_KEY
+
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / "sellbird.db"
         monkeypatch.setattr(dash, "DB_PATH", db)
@@ -273,8 +316,11 @@ def test_today_says_the_writer_is_stopped(monkeypatch):
         s = StateManager(str(db))
         asyncio.run(s.init_db())
         asyncio.run(s.set_setting(EMAIL_RULES_PROBLEM_KEY, "skills/email_rules.md doesn't exist"))
-        with TestClient(dash.app, base_url="http://127.0.0.1:5555",
-                        headers={"Authorization": f"Bearer {dash.token_store.get()}"}) as c:
+        with TestClient(
+            dash.app,
+            base_url="http://127.0.0.1:5555",
+            headers={"Authorization": f"Bearer {dash.token_store.get()}"},
+        ) as c:
             items = c.get("/api/today").json()["items"]
     card = next(i for i in items if i["key"] == "email-rules")
     assert "email_rules.md doesn't exist" in card["detail"]

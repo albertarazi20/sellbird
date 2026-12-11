@@ -56,12 +56,18 @@ def _mac_env(tmp_path, **extra):
 def _mac_install(tmp_path, runner=None, **kw):
     runner = runner or FakeRunner()
     kw.setdefault("sleep", lambda seconds: None)
-    result = li.install(platform="darwin", runner=runner, env=kw.pop("env", _mac_env(tmp_path)),
-                        home=tmp_path / "home", **kw)
+    result = li.install(
+        platform="darwin",
+        runner=runner,
+        env=kw.pop("env", _mac_env(tmp_path)),
+        home=tmp_path / "home",
+        **kw,
+    )
     return result, runner
 
 
 # ── macOS ──────────────────────────────────────────────────────────────────
+
 
 def test_plist_carries_install_time_path(tmp_path):
     env = _mac_env(tmp_path, PATH="/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin")
@@ -127,15 +133,20 @@ def test_failed_bootstrap_still_saves(tmp_path):
     assert [c["argv"][1] for c in runner.calls] == ["bootout", "bootstrap", "bootstrap"]
     assert waits == [li.BOOTSTRAP_RETRY_WAIT]
     assert result.changed is True and result.path.is_file()
-    assert result.message == ("Saved, but macOS didn't load it (Bootstrap failed: 5: "
-                              "Input/output error). It will start at your next login.")
+    assert result.message == (
+        "Saved, but macOS didn't load it (Bootstrap failed: 5: "
+        "Input/output error). It will start at your next login."
+    )
 
 
 def test_bootstrap_retry_after_bootout_race(tmp_path):
     # bootout returns before launchd finishes; the first bootstrap can lose the race.
-    answers = iter([0, 5, 0])   # bootout, bootstrap (fails), bootstrap (ok)
-    runner = FakeRunner(on_call=lambda argv, kw: subprocess.CompletedProcess(
-        argv, next(answers), "", "Bootstrap failed: 5: Input/output error"))
+    answers = iter([0, 5, 0])  # bootout, bootstrap (fails), bootstrap (ok)
+    runner = FakeRunner(
+        on_call=lambda argv, kw: subprocess.CompletedProcess(
+            argv, next(answers), "", "Bootstrap failed: 5: Input/output error"
+        )
+    )
     waits = []
     result, _ = _mac_install(tmp_path, runner=runner, sleep=waits.append)
     assert waits == [li.BOOTSTRAP_RETRY_WAIT]
@@ -171,7 +182,7 @@ def _foreign_plist(path: Path, label=LABEL, comment=False) -> bytes:
 
 def test_foreign_plist_is_refused_and_untouched(tmp_path):
     path = li.login_item_path("darwin", home=tmp_path / "home")
-    original = _foreign_plist(path)                  # our label, no comment
+    original = _foreign_plist(path)  # our label, no comment
     runner = FakeRunner()
     with pytest.raises(ForeignLoginItem) as err:
         _mac_install(tmp_path, runner=runner)
@@ -194,13 +205,17 @@ def test_uninstall_removes_only_ours(tmp_path):
     result = li.uninstall(platform="darwin", runner=runner, env=_mac_env(tmp_path), home=home)
     assert result.changed is True and not result.path.exists()
     assert [c["argv"] for c in runner.calls] == [
-        ["/bin/launchctl", "bootout", f"gui/{li._uid()}/{LABEL}"]]
+        ["/bin/launchctl", "bootout", f"gui/{li._uid()}/{LABEL}"]
+    ]
 
     nothing_loaded = FakeRunner(returncode=113, stderr="Could not find service")
-    again = li.uninstall(platform="darwin", runner=nothing_loaded, env=_mac_env(tmp_path), home=home)
+    again = li.uninstall(
+        platform="darwin", runner=nothing_loaded, env=_mac_env(tmp_path), home=home
+    )
     assert again.changed is False and again.message == "Start at login was already off."
     assert [c["argv"] for c in nothing_loaded.calls] == [
-        ["/bin/launchctl", "bootout", f"gui/{li._uid()}/{LABEL}"]]
+        ["/bin/launchctl", "bootout", f"gui/{li._uid()}/{LABEL}"]
+    ]
 
     original = _foreign_plist(result.path)
     runner = FakeRunner()
@@ -211,9 +226,10 @@ def test_uninstall_removes_only_ours(tmp_path):
 
 
 def test_uninstall_unloads_a_stale_job_when_the_file_is_gone(tmp_path):
-    runner = FakeRunner()          # bootout succeeds: a stale job was loaded
-    result = li.uninstall(platform="darwin", runner=runner, env=_mac_env(tmp_path),
-                          home=tmp_path / "home")
+    runner = FakeRunner()  # bootout succeeds: a stale job was loaded
+    result = li.uninstall(
+        platform="darwin", runner=runner, env=_mac_env(tmp_path), home=tmp_path / "home"
+    )
     assert result.changed is True and result.message == "Start at login is off."
     assert [c["argv"][1:] for c in runner.calls] == [["bootout", f"gui/{li._uid()}/{LABEL}"]]
 
@@ -226,8 +242,12 @@ def test_a_folder_at_the_plist_path_is_a_clean_failure(tmp_path):
         with pytest.raises(li.LoginItemFailed):
             action(platform="darwin", runner=runner, env=_mac_env(tmp_path), home=tmp_path / "home")
     assert path.is_dir() and runner.calls == []
-    assert li.status(platform="darwin", runner=runner, env=_mac_env(tmp_path),
-                     home=tmp_path / "home")["ours"] is False
+    assert (
+        li.status(platform="darwin", runner=runner, env=_mac_env(tmp_path), home=tmp_path / "home")[
+            "ours"
+        ]
+        is False
+    )
 
 
 def test_status_reports_installed_and_ours(tmp_path):
@@ -243,9 +263,14 @@ def test_status_reports_installed_and_ours(tmp_path):
 
 # ── Windows (no Windows machine: platform="win32", fake env and runner) ──────
 
+
 def _win_env(tmp_path, **extra):
-    return {"APPDATA": str(tmp_path / "AppData" / "Roaming"), "PATH": str(tmp_path / "nobin"),
-            "SystemRoot": r"C:\Windows", **extra}
+    return {
+        "APPDATA": str(tmp_path / "AppData" / "Roaming"),
+        "PATH": str(tmp_path / "nobin"),
+        "SystemRoot": r"C:\Windows",
+        **extra,
+    }
 
 
 class FakeShell:
@@ -262,8 +287,16 @@ class FakeShell:
         lnk = Path(env["OL_LNK"])
         if ".Save()" in script:
             lnk.parent.mkdir(parents=True, exist_ok=True)
-            lnk.write_text(json.dumps({"Description": env["OL_DESC"], "TargetPath": env["OL_TARGET"],
-                                       "Arguments": env["OL_ARGS"]}), encoding="utf-8")
+            lnk.write_text(
+                json.dumps(
+                    {
+                        "Description": env["OL_DESC"],
+                        "TargetPath": env["OL_TARGET"],
+                        "Arguments": env["OL_ARGS"],
+                    }
+                ),
+                encoding="utf-8",
+            )
             return subprocess.CompletedProcess(argv, 0, "", "")
         return subprocess.CompletedProcess(argv, 0, lnk.read_text(encoding="utf-8"), "")
 
@@ -271,8 +304,15 @@ class FakeShell:
 def test_windows_path_from_appdata(tmp_path):
     env = _win_env(tmp_path)
     path = li.login_item_path("win32", env=env, home=tmp_path / "home")
-    assert path == (Path(env["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-                    / "Startup" / WINDOWS_SHORTCUT)
+    assert path == (
+        Path(env["APPDATA"])
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / "Startup"
+        / WINDOWS_SHORTCUT
+    )
 
 
 def test_windows_script_never_interpolates_paths(tmp_path):
@@ -303,7 +343,10 @@ def test_windows_install_then_uninstall(tmp_path):
     again = li.install(platform="win32", runner=shell, env=env, home=tmp_path / "home", port=5596)
     assert again.changed is False and again.message == "Already starts at login."
     assert li.status(platform="win32", runner=shell, env=env, home=tmp_path / "home") == {
-        "installed": True, "ours": True, "path": str(first.path)}
+        "installed": True,
+        "ours": True,
+        "path": str(first.path),
+    }
     gone = li.uninstall(platform="win32", runner=shell, env=env, home=tmp_path / "home")
     assert gone.changed is True and not first.path.exists()
 
@@ -328,23 +371,39 @@ def test_windows_refuses_a_custom_home_the_shortcut_cannot_carry(tmp_path):
     env = _win_env(tmp_path, SELLBIRD_HOME=str(tmp_path / "custom"))
     shell = FakeShell()
     with pytest.raises(UnsupportedPlatform) as err:
-        li.install(platform="win32", runner=shell, env=env, home=tmp_path / "home",
-                   user_env=lambda name: None)
+        li.install(
+            platform="win32",
+            runner=shell,
+            env=env,
+            home=tmp_path / "home",
+            user_env=lambda name: None,
+        )
     assert str(err.value) == (
         "Start at login on Windows uses the default home folder. Set SELLBIRD_HOME as a user "
-        "environment variable (System Properties → Environment Variables), then run this again.")
+        "environment variable (System Properties → Environment Variables), then run this again."
+    )
     assert shell.calls == []
 
     # Set in the user registry too: every login process inherits it, so it is fine.
-    ok = li.install(platform="win32", runner=shell, env=env, home=tmp_path / "home",
-                    user_env=lambda name: env["SELLBIRD_HOME"] if name == "SELLBIRD_HOME" else None)
+    ok = li.install(
+        platform="win32",
+        runner=shell,
+        env=env,
+        home=tmp_path / "home",
+        user_env=lambda name: env["SELLBIRD_HOME"] if name == "SELLBIRD_HOME" else None,
+    )
     assert ok.changed is True
 
     # The default home spelled out explicitly is also fine.
     default = str(Path(env["APPDATA"]) / "sellbird")
     li.uninstall(platform="win32", runner=shell, env=env, home=tmp_path / "home")
-    ok = li.install(platform="win32", runner=shell, env={**env, "SELLBIRD_HOME": default},
-                    home=tmp_path / "home", user_env=lambda name: None)
+    ok = li.install(
+        platform="win32",
+        runner=shell,
+        env={**env, "SELLBIRD_HOME": default},
+        home=tmp_path / "home",
+        user_env=lambda name: None,
+    )
     assert ok.changed is True
 
 
@@ -354,9 +413,15 @@ def test_windows_without_appdata_is_a_clean_failure(tmp_path, capsys):
         li.install(platform="win32", runner=FakeShell(), env=env, home=tmp_path)
     assert "APPDATA" in str(err.value)
     from sellbird.desktop_cli import cmd_autostart
+
     with pytest.raises(SystemExit) as exited:
-        cmd_autostart(argparse.Namespace(autostart_action="status", port=None), platform="win32",
-                      runner=FakeShell(), env=env, home=tmp_path)
+        cmd_autostart(
+            argparse.Namespace(autostart_action="status", port=None),
+            platform="win32",
+            runner=FakeShell(),
+            env=env,
+            home=tmp_path,
+        )
     assert exited.value.code == 1 and "APPDATA" in capsys.readouterr().err
 
 
@@ -366,8 +431,15 @@ def test_tray_argv_prefers_pythonw_on_windows(tmp_path, monkeypatch):
     assert li.tray_argv("win32") == [str(tmp_path / "python.exe"), "-P", "-m", "sellbird", "tray"]
     (tmp_path / "pythonw.exe").write_text("", encoding="utf-8")
     assert li.tray_argv("win32")[0] == str(tmp_path / "pythonw.exe")
-    assert li.tray_argv("darwin", port=5596) == [str(tmp_path / "python.exe"), "-P", "-m",
-                                                  "sellbird", "tray", "--port", "5596"]
+    assert li.tray_argv("darwin", port=5596) == [
+        str(tmp_path / "python.exe"),
+        "-P",
+        "-m",
+        "sellbird",
+        "tray",
+        "--port",
+        "5596",
+    ]
 
 
 def test_unsupported_platform_message(tmp_path):
@@ -389,11 +461,14 @@ def test_real_shortcut_round_trip(tmp_path, monkeypatch):
 
 # ── CLI ────────────────────────────────────────────────────────────────────
 
+
 def _cli(tmp_path, action, runner, port=None):
     from sellbird.desktop_cli import cmd_autostart
+
     args = argparse.Namespace(autostart_action=action, port=port)
-    return cmd_autostart(args, platform="darwin", runner=runner, env=_mac_env(tmp_path),
-                         home=tmp_path / "home")
+    return cmd_autostart(
+        args, platform="darwin", runner=runner, env=_mac_env(tmp_path), home=tmp_path / "home"
+    )
 
 
 def test_cli_install_status_uninstall(tmp_path, capsys):
@@ -418,6 +493,7 @@ def test_cli_foreign_file_exits_1(tmp_path, capsys):
 
 def test_cli_registers_autostart_parser():
     from sellbird.desktop_cli import register_desktop_commands
+
     parser = argparse.ArgumentParser()
     register_desktop_commands(parser.add_subparsers(dest="command"))
     args = parser.parse_args(["autostart", "install", "--port", "5596"])

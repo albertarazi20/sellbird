@@ -1,13 +1,22 @@
 """Analyst — tracks performance and identifies what's working."""
 
+import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sellbird.state import StateManager
 
 logger = logging.getLogger("sellbird.analyst")
+
+
+def _write_report(report_path: Path, report: dict[str, object]) -> None:
+    """Write the report via a temp file and a rename (blocking; run off the loop)."""
+    tmp_path = report_path.with_suffix(".json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    tmp_path.replace(report_path)
 
 
 class Analyst:
@@ -23,9 +32,11 @@ class Analyst:
         """Generate analytics report from current pipeline data."""
         logger.info("Analyst: Running performance analysis...")
 
-        report = {
-            "generated_at": datetime.utcnow().isoformat(),
-            "pipeline": await self._pipeline_summary(),
+        pipeline = await self._pipeline_summary()
+        report: dict[str, object] = {
+            # Naive UTC, the same ISO format the rest of Sellbird writes.
+            "generated_at": datetime.now(UTC).replace(tzinfo=None).isoformat(),
+            "pipeline": pipeline,
             "campaigns": await self._campaign_performance(),
             "intents": await self._intent_breakdown(),
             "stages": await self._stage_breakdown(),
@@ -33,23 +44,20 @@ class Analyst:
         }
 
         # Generate insights
-        report["insights"] = self._generate_insights(report)
+        insights = self._generate_insights(report)
+        report["insights"] = insights
 
         # Write report atomically (temp file + rename) so a crash mid-write
         # never leaves a corrupt analytics.json for the dashboard to choke on.
         data_dir = Path(self.state.db_path).parent
         report_path = data_dir / "analytics.json"
         try:
-            tmp_path = report_path.with_suffix(".json.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=2)
-            tmp_path.replace(report_path)
+            await asyncio.to_thread(_write_report, report_path, report)
             logger.info(f"Analyst: Report written to {report_path}")
         except OSError as e:
             logger.error(f"Analyst: Failed to write report: {e}")
 
         # Log key metrics
-        pipeline = report["pipeline"]
         total = sum(pipeline.values())
         if total > 0:
             reply_rate = pipeline.get("replied", 0) / max(pipeline.get("contacted", 0), 1) * 100
@@ -59,7 +67,7 @@ class Analyst:
                 f"Reply rate: {reply_rate:.1f}%"
             )
 
-        for insight in report["insights"]:
+        for insight in insights:
             logger.info(f"Analyst: Insight — {insight}")
 
     async def _pipeline_summary(self) -> dict:
@@ -161,7 +169,8 @@ class Analyst:
                 insights.append(
                     f"ACTION: '{best.get('name')}' ({best.get('reply_rate')}% replies) beats "
                     f"'{worst.get('name')}' ({worst.get('reply_rate', 0)}%). Reuse the winner's "
-                    "angle and subject-line style for the next campaign; pause or rewrite the loser."
+                    "angle and subject-line style for the next campaign; "
+                    "pause or rewrite the loser."
                 )
 
         # Pipeline bottlenecks

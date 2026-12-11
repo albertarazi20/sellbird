@@ -37,7 +37,7 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 logger = logging.getLogger("sellbird.events")
@@ -65,8 +65,14 @@ def sign(secret: str, body: bytes, timestamp: int | None = None) -> str:
     return f"t={ts},v1={mac.hexdigest()}"
 
 
-def verify_signature(secret: str, body: bytes, header: str, *,
-                     tolerance: int = SIGNATURE_TOLERANCE_SECONDS, now: float | None = None) -> bool:
+def verify_signature(
+    secret: str,
+    body: bytes,
+    header: str,
+    *,
+    tolerance: int = SIGNATURE_TOLERANCE_SECONDS,
+    now: float | None = None,
+) -> bool:
     """True when ``header`` is a signature of ``body`` made with ``secret``
     no more than ``tolerance`` seconds ago. For whoever receives the events."""
     parts = dict(p.split("=", 1) for p in str(header or "").split(",") if "=" in p)
@@ -130,11 +136,16 @@ def describe_endpoints(config) -> list[dict]:
     for ep in endpoints_of(config):
         url = str(ep.url).strip()
         parsed = urlparse(url)
-        out.append({
-            "key": endpoint_key(url), "host": parsed.hostname or url, "url": url,
-            "events": list(ep.events or EVENT_TYPES), "secret_env": ep.secret_env,
-            "problem": endpoint_problem(ep),
-        })
+        out.append(
+            {
+                "key": endpoint_key(url),
+                "host": parsed.hostname or url,
+                "url": url,
+                "events": list(ep.events or EVENT_TYPES),
+                "secret_env": ep.secret_env,
+                "problem": endpoint_problem(ep),
+            }
+        )
     return out
 
 
@@ -146,15 +157,20 @@ def envelope(event: dict) -> dict:
             data = json.loads(event.get("payload_json") or "{}")
         except (TypeError, ValueError):
             data = {}
-    return {"id": event["id"], "type": event["type"], "created_at": event.get("created_at") or "",
-            "api_version": API_VERSION, "data": data}
+    return {
+        "id": event["id"],
+        "type": event["type"],
+        "created_at": event.get("created_at") or "",
+        "api_version": API_VERSION,
+        "data": data,
+    }
 
 
 def next_attempt_after(attempts: int, now: datetime | None = None) -> str | None:
     """When to try again after ``attempts`` failures, or None when that was the last."""
     if attempts >= MAX_ATTEMPTS:
         return None
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or datetime.now(UTC).replace(tzinfo=None)
     return (now + timedelta(minutes=RETRY_MINUTES[attempts - 1])).isoformat()
 
 
@@ -170,7 +186,7 @@ async def _post(client, url: str, secret: str, payload: dict) -> tuple[int, str]
     }
     try:
         response = await client.post(url, content=body, headers=headers)
-    except Exception as e:   # a refused connection, a timeout, a bad certificate
+    except Exception as e:  # a refused connection, a timeout, a bad certificate
         return 0, type(e).__name__
     if 200 <= response.status_code < 300:
         return response.status_code, ""
@@ -190,13 +206,15 @@ async def deliver_pending(config, state, *, client=None, limit: int = BATCH) -> 
     own_client = client is None
     if own_client:
         import httpx
+
         client = httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False)
     try:
         for ep in endpoints:
             problem = endpoint_problem(ep)
             if problem:
                 report["skipped"] += 1
-                logger.warning(f"Events: not sending to {urlparse(str(ep.url)).hostname or 'an endpoint'}: {problem}.")
+                host = urlparse(str(ep.url)).hostname or "an endpoint"
+                logger.warning(f"Events: not sending to {host}: {problem}.")
                 continue
             url = str(ep.url).strip()
             key = endpoint_key(url)
@@ -205,17 +223,30 @@ async def deliver_pending(config, state, *, client=None, limit: int = BATCH) -> 
                 if not wants(ep, event["type"]):
                     await state.record_delivery(event["id"], key, status="skipped", attempts=0)
                     continue
-                status, error = await _post(client, url, os.environ[ep.secret_env].strip(), envelope(event))
+                status, error = await _post(
+                    client, url, os.environ[ep.secret_env].strip(), envelope(event)
+                )
                 attempts = int(event.get("attempts") or 0) + 1
                 if not error:
-                    await state.record_delivery(event["id"], key, status="delivered",
-                                                attempts=attempts, response_status=status)
+                    await state.record_delivery(
+                        event["id"],
+                        key,
+                        status="delivered",
+                        attempts=attempts,
+                        response_status=status,
+                    )
                     report["delivered"] += 1
                     continue
                 again = next_attempt_after(attempts)
-                await state.record_delivery(event["id"], key, status="retrying" if again else "failed",
-                                            attempts=attempts, response_status=status, error=error,
-                                            next_attempt_at=again)
+                await state.record_delivery(
+                    event["id"],
+                    key,
+                    status="retrying" if again else "failed",
+                    attempts=attempts,
+                    response_status=status,
+                    error=error,
+                    next_attempt_at=again,
+                )
                 report["failed"] += 1
     finally:
         if own_client:

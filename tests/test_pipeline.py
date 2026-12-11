@@ -49,8 +49,9 @@ async def test_a_new_company_needs_profiling(state):
 @pytest.mark.asyncio
 async def test_a_profiled_company_drops_out(state):
     cid = await state.add_company(Company(name="Baker", domain="baker.com"))
-    await state.add_observation("TECH_STACK", company_id=cid,
-                                collector="profile", value_text="wordpress")
+    await state.add_observation(
+        "TECH_STACK", company_id=cid, collector="profile", value_text="wordpress"
+    )
     assert await state.count_companies_needing_profile() == 0
 
 
@@ -59,9 +60,13 @@ async def test_a_stale_profile_comes_back_round(state):
     """Re-reading on a schedule is what makes 'they dropped their agency'
     visible. A company profiled last year is not done forever."""
     cid = await state.add_company(Company(name="Baker", domain="baker.com"))
-    await state.add_observation("TECH_STACK", company_id=cid, collector="profile",
-                                value_text="wordpress",
-                                observed_at="2020-01-01 00:00:00")
+    await state.add_observation(
+        "TECH_STACK",
+        company_id=cid,
+        collector="profile",
+        value_text="wordpress",
+        observed_at="2020-01-01 00:00:00",
+    )
     assert await state.count_companies_needing_profile(stale_days=90) == 1
     assert await state.count_companies_needing_profile(stale_days=99999) == 0
 
@@ -70,8 +75,7 @@ async def test_a_stale_profile_comes_back_round(state):
 async def test_discovery_observations_do_not_count_as_a_profile(state):
     """DISCOVER writes observations too. Only PROFILE's own count."""
     cid = await state.add_company(Company(name="Baker", domain="baker.com"))
-    await state.add_observation("SERP_RANK", company_id=cid,
-                                collector="discover", value_num=14)
+    await state.add_observation("SERP_RANK", company_id=cid, collector="discover", value_num=14)
     assert await state.count_companies_needing_profile() == 1
 
 
@@ -114,28 +118,32 @@ def chain(monkeypatch):
             seen["profiled"] = [c["domain"] for c in companies]
             for company in companies:
                 await state.add_observation(
-                    "TECH_STACK", company_id=company["id"],
-                    collector="profile", value_text="wordpress")
+                    "TECH_STACK",
+                    company_id=company["id"],
+                    collector="profile",
+                    value_text="wordpress",
+                )
             return len(companies), "run-x"
 
-        monkeypatch.setattr("sellbird.collectors.profile.profile_companies",
-                            fake_profile)
+        monkeypatch.setattr("sellbird.collectors.profile.profile_companies", fake_profile)
         return seen
 
     async def offline(state, city, radius_km=40, client=None):
         return ""
+
     monkeypatch.setattr(D, "geocode_city", offline)
     return install
 
 
 @pytest.mark.asyncio
 async def test_discovery_flows_straight_into_profiling(state, config, chain):
-    seen = chain([
-        D.Business(name="Baker", domain="baker.com", provider="fake"),
-        D.Business(name="Metro", domain="metro.com", provider="fake"),
-    ])
-    report = await P.run_prospecting(
-        state, config, "fake", [D.DiscoveryQuery(term="roofer")])
+    seen = chain(
+        [
+            D.Business(name="Baker", domain="baker.com", provider="fake"),
+            D.Business(name="Metro", domain="metro.com", provider="fake"),
+        ]
+    )
+    report = await P.run_prospecting(state, config, "fake", [D.DiscoveryQuery(term="roofer")])
 
     assert report.discover["new_companies"] == 2
     assert sorted(seen["profiled"]) == ["baker.com", "metro.com"]
@@ -159,8 +167,7 @@ async def test_profiling_runs_even_when_discovery_finds_nothing(state, config, c
     await state.add_company(Company(name="Left Over", domain="leftover.com"))
     seen = chain([])
 
-    report = await P.run_prospecting(state, config, "fake",
-                                     [D.DiscoveryQuery(term="roofer")])
+    report = await P.run_prospecting(state, config, "fake", [D.DiscoveryQuery(term="roofer")])
     assert report.discover["new_companies"] == 0
     assert seen["profiled"] == ["leftover.com"]
 
@@ -168,9 +175,9 @@ async def test_profiling_runs_even_when_discovery_finds_nothing(state, config, c
 @pytest.mark.asyncio
 async def test_no_profile_stops_at_discovery(state, config, chain):
     seen = chain([D.Business(name="Baker", domain="baker.com", provider="fake")])
-    report = await P.run_prospecting(state, config, "fake",
-                                     [D.DiscoveryQuery(term="roofer")],
-                                     profile=False)
+    report = await P.run_prospecting(
+        state, config, "fake", [D.DiscoveryQuery(term="roofer")], profile=False
+    )
     assert report.discover["new_companies"] == 1
     assert seen["profiled"] == []
     assert report.skipped == "profiling skipped"
@@ -179,9 +186,9 @@ async def test_no_profile_stops_at_discovery(state, config, chain):
 @pytest.mark.asyncio
 async def test_a_dry_run_neither_discovers_nor_profiles(state, config, chain):
     seen = chain([D.Business(name="Baker", domain="baker.com", provider="fake")])
-    report = await P.run_prospecting(state, config, "fake",
-                                     [D.DiscoveryQuery(term="roofer")],
-                                     dry_run=True)
+    report = await P.run_prospecting(
+        state, config, "fake", [D.DiscoveryQuery(term="roofer")], dry_run=True
+    )
     assert report.skipped == "dry run"
     assert seen["profiled"] == []
     assert await state.count_companies_needing_profile() == 0
@@ -189,15 +196,16 @@ async def test_a_dry_run_neither_discovers_nor_profiles(state, config, chain):
 
 @pytest.mark.asyncio
 async def test_a_failing_profile_stage_does_not_lose_the_discovery(
-        state, config, monkeypatch, chain):
+    state, config, monkeypatch, chain
+):
     chain([D.Business(name="Baker", domain="baker.com", provider="fake")])
 
     async def boom(state, companies, **_):
         raise RuntimeError("network gone")
+
     monkeypatch.setattr("sellbird.collectors.profile.profile_companies", boom)
 
-    report = await P.run_prospecting(state, config, "fake",
-                                     [D.DiscoveryQuery(term="roofer")])
+    report = await P.run_prospecting(state, config, "fake", [D.DiscoveryQuery(term="roofer")])
     assert report.discover["new_companies"] == 1, "the companies are still saved"
     assert any("network gone" in e for e in report.errors)
 
@@ -228,10 +236,12 @@ async def test_a_false_boolean_is_recorded_but_not_in_the_cohort(state):
     """
     running = await state.add_company(Company(name="Spender", domain="a.com"))
     checked = await state.add_company(Company(name="Not spending", domain="b.com"))
-    await state.add_observation("RUNNING_GOOGLE_ADS", company_id=running,
-                                collector="profile", value_num=1)
-    await state.add_observation("RUNNING_GOOGLE_ADS", company_id=checked,
-                                collector="profile", value_num=0)
+    await state.add_observation(
+        "RUNNING_GOOGLE_ADS", company_id=running, collector="profile", value_num=1
+    )
+    await state.add_observation(
+        "RUNNING_GOOGLE_ADS", company_id=checked, collector="profile", value_num=0
+    )
 
     assert await state.cohort(["RUNNING_GOOGLE_ADS"]) == [running]
 
@@ -247,8 +257,9 @@ async def test_a_false_boolean_is_recorded_but_not_in_the_cohort(state):
 async def test_text_signals_count_by_their_existence(state):
     """INCUMBENT_AGENCY has no numeric value — the row IS the finding."""
     cid = await state.add_company(Company(name="Baker", domain="a.com"))
-    await state.add_observation("INCUMBENT_AGENCY", company_id=cid,
-                                collector="profile", value_text="Studio3")
+    await state.add_observation(
+        "INCUMBENT_AGENCY", company_id=cid, collector="profile", value_text="Studio3"
+    )
     assert await state.cohort(["INCUMBENT_AGENCY"]) == [cid]
 
 
@@ -256,14 +267,22 @@ async def test_text_signals_count_by_their_existence(state):
 async def test_a_cohort_reflects_the_newest_observation(state):
     """They dropped their agency last quarter. The cohort should say so."""
     cid = await state.add_company(Company(name="Baker", domain="a.com"))
-    await state.add_observation("RUNNING_GOOGLE_ADS", company_id=cid,
-                                collector="profile", value_num=1,
-                                observed_at="2026-01-01 00:00:00")
+    await state.add_observation(
+        "RUNNING_GOOGLE_ADS",
+        company_id=cid,
+        collector="profile",
+        value_num=1,
+        observed_at="2026-01-01 00:00:00",
+    )
     assert await state.cohort(["RUNNING_GOOGLE_ADS"]) == [cid]
 
-    await state.add_observation("RUNNING_GOOGLE_ADS", company_id=cid,
-                                collector="profile", value_num=0,
-                                observed_at="2026-06-01 00:00:00")
+    await state.add_observation(
+        "RUNNING_GOOGLE_ADS",
+        company_id=cid,
+        collector="profile",
+        value_num=0,
+        observed_at="2026-06-01 00:00:00",
+    )
     assert await state.cohort(["RUNNING_GOOGLE_ADS"]) == []
 
     # Both observations survive — that time series is the durable asset.
@@ -277,10 +296,12 @@ async def test_exclusions_also_read_the_value(state):
     a = await state.add_company(Company(name="A", domain="a.com"))
     b = await state.add_company(Company(name="B", domain="b.com"))
     for cid, booking in ((a, 1), (b, 0)):
-        await state.add_observation("NO_SCHEMA_MARKUP", company_id=cid,
-                                    collector="profile", value_num=1)
-        await state.add_observation("NO_ONLINE_BOOKING", company_id=cid,
-                                    collector="profile", value_num=booking)
+        await state.add_observation(
+            "NO_SCHEMA_MARKUP", company_id=cid, collector="profile", value_num=1
+        )
+        await state.add_observation(
+            "NO_ONLINE_BOOKING", company_id=cid, collector="profile", value_num=booking
+        )
 
     both = await state.cohort(["NO_SCHEMA_MARKUP"])
     assert sorted(both) == sorted([a, b])

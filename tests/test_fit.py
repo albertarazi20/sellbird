@@ -25,12 +25,18 @@ def person(title="Managing Director", status="verified", first="Nora", state="ne
 
 def test_full_fit_scores_100_with_every_reason():
     score, reasons = company_fit(
-        ACME, [person()],
+        ACME,
+        [person()],
         [{"signal_code": "HIRING_ROLE", "value_text": "Forklift Operator - Night shift"}],
-        config())
+        config(),
+    )
     assert score == 100
-    assert reasons == ["sector: forging company", "decision maker: Managing Director",
-                       "verified email", "hiring: forklift operator"]
+    assert reasons == [
+        "sector: forging company",
+        "decision maker: Managing Director",
+        "verified email",
+        "hiring: forklift operator",
+    ]
 
 
 def test_do_not_contact_scores_zero():
@@ -48,8 +54,11 @@ def test_off_icp_sector_and_title_score_less():
 def test_general_inbox_and_contact_form():
     inbox = person(title="General inbox", first="", status="")
     score, reasons = company_fit(
-        ACME, [inbox], [{"signal_code": "CONTACT_FORM_URL", "value_text": "https://acme.example/contact"}],
-        config())
+        ACME,
+        [inbox],
+        [{"signal_code": "CONTACT_FORM_URL", "value_text": "https://acme.example/contact"}],
+        config(),
+    )
     assert score == 20 + 5 + 5
     assert reasons[1:] == ["general inbox only", "contact form only"]
 
@@ -60,8 +69,10 @@ def test_a_lost_contact_counts_for_nothing():
 
 
 def test_careers_page_without_a_matching_role_is_a_weak_signal():
-    obs = [{"signal_code": "HIRING_ROLE", "value_text": "Apply Now"},
-           {"signal_code": "HIRING_ROLE", "value_text": "Forklifting enthusiast"}]
+    obs = [
+        {"signal_code": "HIRING_ROLE", "value_text": "Apply Now"},
+        {"signal_code": "HIRING_ROLE", "value_text": "Forklifting enthusiast"},
+    ]
     score, reasons = company_fit(ACME, [], obs, config())
     assert "careers page, no matching role" in reasons
     assert score == 20 + 5
@@ -74,12 +85,21 @@ def test_decision_maker_named_on_site_but_not_a_contact():
     assert score == 20 + 30
 
 
-
 def test_a_closed_role_stops_counting():
-    obs = [{"signal_code": "HIRING_ROLE", "value_text": "Store Keeper", "value_num": None,
-            "observed_at": "2026-01-01 10:00"},
-           {"signal_code": "HIRING_ROLE", "value_text": "", "value_num": 0,
-            "observed_at": "2026-02-01 10:00"}]
+    obs = [
+        {
+            "signal_code": "HIRING_ROLE",
+            "value_text": "Store Keeper",
+            "value_num": None,
+            "observed_at": "2026-01-01 10:00",
+        },
+        {
+            "signal_code": "HIRING_ROLE",
+            "value_text": "",
+            "value_num": 0,
+            "observed_at": "2026-02-01 10:00",
+        },
+    ]
     score, reasons = company_fit(ACME, [person()], obs, config())
     assert "careers page, no matching role" in reasons and score == 20 + 30 + 25 + 5
 

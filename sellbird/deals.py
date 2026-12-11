@@ -16,8 +16,12 @@ from __future__ import annotations
 
 STAGES = ("new", "talking", "meeting_booked", "proposal", "won", "lost")
 STAGE_LABELS = {
-    "new": "New", "talking": "Talking", "meeting_booked": "Meeting booked",
-    "proposal": "Proposal", "won": "Won", "lost": "Lost",
+    "new": "New",
+    "talking": "Talking",
+    "meeting_booked": "Meeting booked",
+    "proposal": "Proposal",
+    "won": "Won",
+    "lost": "Lost",
 }
 # How far along a stage is, for moves Sellbird makes itself.
 _RANK = {"new": 0, "talking": 1, "meeting_booked": 2, "proposal": 3, "won": 4}
@@ -26,16 +30,27 @@ _RANK = {"new": 0, "talking": 1, "meeting_booked": 2, "proposal": 3, "won": 4}
 # import; the other sources are written by whatever sits on top of it.
 SOURCES = ("cold_email", "import", "form", "call", "text", "mention", "referral", "other")
 SOURCE_LABELS = {
-    "cold_email": "Cold email", "import": "Import", "form": "Form", "call": "Call",
-    "text": "Text", "mention": "Mention", "referral": "Referral", "other": "Other",
+    "cold_email": "Cold email",
+    "import": "Import",
+    "form": "Form",
+    "call": "Call",
+    "text": "Text",
+    "mention": "Mention",
+    "referral": "Referral",
+    "other": "Other",
 }
 DEFAULT_SOURCE = "cold_email"
 
 # The stage a prospect status implies. Statuses not listed leave the stage alone.
 STAGE_FOR_STATUS = {
-    "replied": "talking", "interested": "talking", "accepted_offer": "talking",
+    "replied": "talking",
+    "interested": "talking",
+    "accepted_offer": "talking",
     "meeting": "meeting_booked",
-    "not_interested": "lost", "opted_out": "lost", "lost": "lost", "bounced": "lost",
+    "not_interested": "lost",
+    "opted_out": "lost",
+    "lost": "lost",
+    "bounced": "lost",
 }
 
 

@@ -59,6 +59,21 @@ Every test or verification email goes to an address you own, set up for that
 purpose. Never to an address from a database, an export, a reply or a fixture.
 Tests never send real email: use the fake providers in `tests/`.
 
+## Checks before a pull request
+
+Install the dev tools once (`pip install -e ".[dev]"`, and `npm install` for the
+dashboard's), then run:
+
+```bash
+ruff check . && ruff format --check . && mypy   # Python: lint, format, types
+npm run lint && npm run format:check            # sellbird/web: ESLint, Prettier
+python -m pytest -q
+```
+
+`ruff format .` and `npm run format` fix formatting. Fix what the linters and mypy
+report rather than silencing it: no `# noqa`, `# type: ignore` or
+`eslint-disable`. A package without types gets a stub in `typings/`.
+
 ## Releases (maintainers)
 
 Every GitHub release note opens with this line, so people watching releases know where announcements go:

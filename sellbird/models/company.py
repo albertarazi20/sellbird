@@ -1,13 +1,13 @@
 """Company data model."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, field_validator
 
 
 def _utcnow() -> datetime:
     """Naive UTC now (consistent with DB storage; avoids deprecated utcnow)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Company(BaseModel):
@@ -20,8 +20,8 @@ class Company(BaseModel):
     company_size: str = ""
     location: str = ""
     phone: str = ""
-    source: str = ""          # how we found them: google_dork, linkedin, company_scrape
-    source_url: str = ""      # specific URL where we found the info
+    source: str = ""  # how we found them: google_dork, linkedin, company_scrape
+    source_url: str = ""  # specific URL where we found the info
     # Provider-stable identity ("dataforseo:ChIJ...", "osm:node/123"). The
     # dedup key for businesses that have no website — which are precisely the
     # best prospects for anyone selling one.

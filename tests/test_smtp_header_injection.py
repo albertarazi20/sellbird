@@ -44,8 +44,7 @@ async def _fake_smtp_server():
 @pytest.mark.parametrize("command", ["mail", "rcpt"])
 async def test_crlf_in_address_never_reaches_the_server(command):
     server, port, received = await _fake_smtp_server()
-    smtp = aiosmtplib.SMTP(hostname="127.0.0.1", port=port, timeout=5,
-                          local_hostname="localhost")
+    smtp = aiosmtplib.SMTP(hostname="127.0.0.1", port=port, timeout=5, local_hostname="localhost")
     outcome = None
     try:
         await smtp.connect()
@@ -63,7 +62,7 @@ async def test_crlf_in_address_never_reaches_the_server(command):
         server.close()
         try:
             await asyncio.wait_for(server.wait_closed(), 2)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
     assert not any("victim@example.org" in line for line in received), received

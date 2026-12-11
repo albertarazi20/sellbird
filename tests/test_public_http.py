@@ -21,39 +21,70 @@ async def wire(monkeypatch):
         ips = answers.get(host, ["93.184.215.14"])
         if isinstance(ips, Exception):
             raise ips
-        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET,
-                 socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port)) for ip in ips]
+        return [
+            (
+                socket.AF_INET6 if ":" in ip else socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                (ip, port),
+            )
+            for ip in ips
+        ]
 
     import asyncio
+
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
 
     def respond(request):
         seen.append(request)
         return httpx.Response(200, text="public website")
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(respond))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(respond)
+    )
     return seen, answers, resolutions
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("url", [
-    "http://127.0.0.1/", "http://127.1/", "http://2130706433/",
-    "http://0x7f000001/", "http://0.0.0.0/", "http://10.0.0.1/",
-    "http://172.16.0.1/", "http://192.168.1.1/", "http://169.254.169.254/",
-    "http://100.100.100.200/", "http://224.0.0.1/", "http://255.255.255.255/",
-    "http://[::1]/", "http://[::]/", "http://[fe80::1]/", "http://[fd00::1]/",
-    "http://[fec0::1]/", "http://[feff::1]/",
-    "http://[::ffff:127.0.0.1]/", "http://[ff02::1]/",
-    "http://[64:ff9b::a9fe:a9fe]/", "http://[2002:7f00:1::]/",
-    "http://localhost/", "http://localhost./", "http://x.localhost/",
-    "https://user:password@public.test/", "ftp://public.test/file",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1/",
+        "http://127.1/",
+        "http://2130706433/",
+        "http://0x7f000001/",
+        "http://0.0.0.0/",
+        "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://192.168.1.1/",
+        "http://169.254.169.254/",
+        "http://100.100.100.200/",
+        "http://224.0.0.1/",
+        "http://255.255.255.255/",
+        "http://[::1]/",
+        "http://[::]/",
+        "http://[fe80::1]/",
+        "http://[fd00::1]/",
+        "http://[fec0::1]/",
+        "http://[feff::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://[ff02::1]/",
+        "http://[64:ff9b::a9fe:a9fe]/",
+        "http://[2002:7f00:1::]/",
+        "http://localhost/",
+        "http://localhost./",
+        "http://x.localhost/",
+        "https://user:password@public.test/",
+        "ftp://public.test/file",
+    ],
+)
 async def test_unsafe_targets_never_reach_the_network(url, wire):
     seen, answers, _ = wire
     # Non-canonical IPv4 forms are canonicalized by the system resolver.
-    answers.update({"127.1": ["127.0.0.1"], "2130706433": ["127.0.0.1"],
-                    "0x7f000001": ["127.0.0.1"]})
+    answers.update(
+        {"127.1": ["127.0.0.1"], "2130706433": ["127.0.0.1"], "0x7f000001": ["127.0.0.1"]}
+    )
     async with public_http.public_http_client() as client:
         with pytest.raises(httpx.RequestError):
             await client.get(url)
@@ -61,10 +92,17 @@ async def test_unsafe_targets_never_reach_the_network(url, wire):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ips", [
-    ["10.0.0.5"], ["93.184.215.14", "::1"], ["::ffff:192.168.0.1"], [],
-    ["93.184.215.14", "fec0::1"], socket.gaierror("name unavailable"),
-])
+@pytest.mark.parametrize(
+    "ips",
+    [
+        ["10.0.0.5"],
+        ["93.184.215.14", "::1"],
+        ["::ffff:192.168.0.1"],
+        [],
+        ["93.184.215.14", "fec0::1"],
+        socket.gaierror("name unavailable"),
+    ],
+)
 async def test_dns_answers_fail_closed_including_mixed_public_private(ips, wire):
     seen, answers, _ = wire
     answers["public.test"] = ips
@@ -99,8 +137,9 @@ async def test_redirects_are_revalidated_before_connecting(wire, monkeypatch):
         seen.append(request)
         return httpx.Response(302, headers={"location": "http://internal.test/latest"})
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(redirect))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(redirect)
+    )
     async with public_http.public_http_client() as client:
         with pytest.raises(httpx.RequestError):
             await client.get("https://public.test/")
@@ -117,8 +156,9 @@ async def test_same_host_redirect_rechecks_dns_and_blocks_rebinding(wire, monkey
         answers["public.test"] = ["127.0.0.1"]
         return httpx.Response(302, headers={"location": "/private"})
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(rebind))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(rebind)
+    )
     async with public_http.public_http_client() as client:
         with pytest.raises(httpx.RequestError):
             await client.get("https://public.test/")
@@ -135,10 +175,13 @@ async def test_public_redirects_work_and_do_not_forward_authorization(wire, monk
             return httpx.Response(302, headers={"location": "https://other.test/page"})
         return httpx.Response(200, text="arrived")
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(redirect))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(redirect)
+    )
     async with public_http.public_http_client() as client:
-        response = await client.get("https://public.test/", headers={"Authorization": "Bearer test"})
+        response = await client.get(
+            "https://public.test/", headers={"Authorization": "Bearer test"}
+        )
     assert response.text == "arrived"
     assert seen[1].headers["host"] == "other.test"
     assert "authorization" not in seen[1].headers
@@ -197,8 +240,9 @@ async def test_connect_failure_tries_other_validated_addresses(wire, monkeypatch
             raise httpx.ConnectError("unreachable", request=request)
         return httpx.Response(200, text="reachable")
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(respond))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(respond)
+    )
     async with public_http.public_http_client() as client:
         response = await client.get("https://public.test/")
     assert response.text == "reachable"
@@ -219,8 +263,9 @@ async def test_address_fallback_shares_one_connect_budget(wire, monkeypatch, err
             raise error("unreachable", request=request)
         return httpx.Response(200)
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(respond))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(respond)
+    )
     async with public_http.public_http_client(timeout=1.0) as client:
         assert (await client.get("https://public.test/")).status_code == 200
     assert seen[0].extensions["timeout"]["connect"] == pytest.approx(0.8)
@@ -238,8 +283,9 @@ async def test_address_fallback_stops_when_connect_budget_is_spent(wire, monkeyp
         seen.append(request)
         raise httpx.ConnectTimeout("slow connection", request=request)
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(fail))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(fail)
+    )
     async with public_http.public_http_client(timeout=1.0) as client:
         with pytest.raises(httpx.ConnectTimeout):
             await client.get("https://public.test/")
@@ -255,8 +301,9 @@ async def test_write_failures_are_never_replayed_to_another_address(wire, monkey
         seen.append(request)
         raise httpx.WriteError("connection lost after sending", request=request)
 
-    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
-                        lambda **kwargs: httpx.MockTransport(fail))
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(fail)
+    )
     async with public_http.public_http_client() as client:
         with pytest.raises(httpx.WriteError):
             await client.post("https://public.test/", json={"query": "roofers"})
@@ -275,13 +322,16 @@ async def test_public_ip_literal_is_checked_without_dns(wire):
 async def test_real_website_callers_block_private_targets(caller, wire):
     if caller == "scout":
         from sellbird.agents.scout import Scout
+
         scout = Scout.__new__(Scout)
         assert await scout._fetch("http://127.0.0.1/", retries=1) is None
     elif caller == "profile":
         from sellbird.collectors.profile import ProfileCollector
+
         async with ProfileCollector(None) as collector:
             assert await collector._get("http://127.0.0.1/") == ""
     else:
         from sellbird.trainer import FallbackCrawler
+
         assert await FallbackCrawler().crawl("http://127.0.0.1/", max_pages=1) == {}
     assert wire[0] == []

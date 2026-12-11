@@ -23,10 +23,11 @@ The recipient's zone comes from what Sellbird already knows, in this order:
 A country with several zones and nothing more specific gets its main zone
 (MAIN_ZONE: Sydney for Australia, Moscow for Russia), except the US, which
 has none. A main zone is used but not stored, so coordinates or a country
-found later can still correct it. An empty location stays unresolved. Those recipients get the window in
-``usage.quiet_hours.timezone``, which is what Sellbird did before. A resolved
-zone is stored on the prospect, so it is worked out once (unless a country
-found later could still change it; see ``recipient_zone``).
+found later can still correct it. An empty location stays unresolved. Those
+recipients get the window in ``usage.quiet_hours.timezone``, which is what
+Sellbird did before. A resolved zone is stored on the prospect, so it is
+worked out once (unless a country found later could still change it; see
+``recipient_zone``).
 
 A code that is a state or province and a country too ("Berlin, DE",
 "Mumbai, IN", "St. John's, NL", "Adelaide, SA") is settled by Precleared's
@@ -50,11 +51,14 @@ goes as a default Precleared uses only when its own lookups show nothing
 """
 
 import math
+import os
 import random
 import re
 import unicodedata
-from datetime import datetime, timedelta, time
+from datetime import datetime, time, timedelta
 from functools import lru_cache
+from importlib.resources import files
+from typing import IO
 
 import pytz
 
@@ -182,12 +186,27 @@ MAIN_ZONE = {
 }
 
 COUNTRY_ALIASES = {
-    "uk": "GB", "united kingdom": "GB", "great britain": "GB", "britain": "GB",
-    "england": "GB", "scotland": "GB", "wales": "GB", "northern ireland": "GB",
-    "usa": "US", "us": "US", "united states of america": "US", "america": "US",
-    "the netherlands": "NL", "holland": "NL", "deutschland": "DE",
-    "south korea": "KR", "korea": "KR", "uae": "AE", "czechia": "CZ",
-    "republic of ireland": "IE", "eire": "IE",
+    "uk": "GB",
+    "united kingdom": "GB",
+    "great britain": "GB",
+    "britain": "GB",
+    "england": "GB",
+    "scotland": "GB",
+    "wales": "GB",
+    "northern ireland": "GB",
+    "usa": "US",
+    "us": "US",
+    "united states of america": "US",
+    "america": "US",
+    "the netherlands": "NL",
+    "holland": "NL",
+    "deutschland": "DE",
+    "south korea": "KR",
+    "korea": "KR",
+    "uae": "AE",
+    "czechia": "CZ",
+    "republic of ireland": "IE",
+    "eire": "IE",
 }
 # Other spellings of provinces and states, mapped to their codes.
 REGION_ALIASES = {"newfoundland": "NL", "labrador": "NL", "pei": "PE", "yukon territory": "YT"}
@@ -204,17 +223,30 @@ def _clean(text: str) -> str:
 def _country_names() -> dict[str, str]:
     states = {name for name, _ in US_STATES.values()}
     # "Atlanta, Georgia" is the state; cached coordinates catch Tbilisi.
-    names = {_clean(name): code for code, name in pytz.country_names.items()
-             if _clean(name) not in states}
+    names = {
+        _clean(name): code
+        for code, name in pytz.country_names.items()
+        if _clean(name) not in states
+    }
     names.update(COUNTRY_ALIASES)
     return names
+
+
+def _open_zone_tab() -> IO[bytes]:
+    """The zone.tab of the tz database pytz itself reads: PYTZ_TZDATADIR when
+    that is set, else pytz's bundled copy. (What ``pytz.open_resource`` opens;
+    pytz's type stubs leave that function out.)"""
+    tzdata_dir = os.environ.get("PYTZ_TZDATADIR")
+    if tzdata_dir is not None:
+        return open(os.path.join(tzdata_dir, "zone.tab"), "rb")
+    return files("pytz").joinpath("zoneinfo", "zone.tab").open(mode="rb")
 
 
 @lru_cache(maxsize=1)
 def _zone_points() -> dict[str, tuple[float, float]]:
     """Each zone's reference city, from the tz database's zone.tab."""
     points = {}
-    with pytz.open_resource("zone.tab") as f:
+    with _open_zone_tab() as f:
         for line in f.read().decode("utf-8").splitlines():
             if not line or line.startswith("#"):
                 continue
@@ -227,7 +259,7 @@ def _zone_points() -> dict[str, tuple[float, float]]:
 
 
 def _iso6709(text: str) -> tuple[float, float] | None:
-    """"+5955+01045" or "+404251-0740023" -> (lat, lon) in degrees."""
+    """ "+5955+01045" or "+404251-0740023" -> (lat, lon) in degrees."""
     m = re.fullmatch(r"([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?", text)
     if not m:
         return None
@@ -240,8 +272,10 @@ def _iso6709(text: str) -> tuple[float, float] | None:
 def _km(a: tuple[float, float], b: tuple[float, float]) -> float:
     """Great-circle distance in km."""
     lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
-    h = (math.sin((lat2 - lat1) / 2) ** 2
-         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
     return 6371 * 2 * math.asin(min(1.0, math.sqrt(h)))
 
 
@@ -389,14 +423,16 @@ def _region(parts: list[str], text_country: str, hint: str) -> str:
             if name.replace(" ", "") == "dc":  # "D.C.", "d.c."
                 return US_STATES["DC"][1]
             for code in codes:
-                if code in US_STATES and not (
-                        hint and hint != "US" and country_code(code) == hint):
+                if code in US_STATES and not (hint and hint != "US" and country_code(code) == hint):
                     return US_STATES[code][1]
         if context in ("", "CA"):
             code = REGION_ALIASES.get(name, "")
             for key, (full, zone) in CA_PROVINCES.items():
-                if name == full or code == key or (
-                        key in codes and (context == "CA" or key in CA_CODES_ALONE)):
+                if (
+                    name == full
+                    or code == key
+                    or (key in codes and (context == "CA" or key in CA_CODES_ALONE))
+                ):
                     return zone
         if context in ("", "AU"):
             for key, (full, zone) in AU_STATES.items():
@@ -435,8 +471,11 @@ def _country(parts: list[str], coords=None, hint: str = "") -> tuple[str, bool]:
     if coords:
         as_region = _region(parts, home, "")
         as_country = _country_zone(code, coords)
-        return (home if as_region and _ref_km(coords, as_region)
-                <= _ref_km(coords, as_country) else code), False
+        return (
+            home
+            if as_region and _ref_km(coords, as_region) <= _ref_km(coords, as_country)
+            else code
+        ), False
     return (home if home == "US" else code), True
 
 
@@ -502,6 +541,7 @@ def _resolve(location: str = "", country: str = "", point: str = "") -> tuple[st
 
 # ── The window itself ──
 
+
 def _clock(value: str) -> time:
     return time.fromisoformat(value)
 
@@ -519,8 +559,10 @@ def _localize(tz, naive: datetime) -> datetime:
 
 
 def _bounds(tz, day, window) -> tuple[datetime, datetime]:
-    return (_localize(tz, datetime.combine(day, _clock(window.start))),
-            _localize(tz, datetime.combine(day, _clock(window.end))))
+    return (
+        _localize(tz, datetime.combine(day, _clock(window.start))),
+        _localize(tz, datetime.combine(day, _clock(window.end))),
+    )
 
 
 def in_window(at: datetime, zone: str, window) -> bool:
@@ -556,6 +598,7 @@ def next_send_time(after: datetime, zone: str, window, rng=None) -> datetime:
 
 
 # ── Per-recipient lookup ──
+
 
 def _prospect_country(config) -> str:
     compliance = getattr(config, "compliance", None)

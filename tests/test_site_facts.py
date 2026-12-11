@@ -32,7 +32,8 @@ async def company_with(state, **signals):
     cid = await state.add_company(Company(name="Acme", domain="acme.example"))
     for code, value in signals.items():
         await state.add_observation(
-            company_id=cid, signal_code=code, collector="profile", value_num=value)
+            company_id=cid, signal_code=code, collector="profile", value_num=value
+        )
     return cid
 
 
@@ -49,8 +50,7 @@ async def test_a_missing_schema_is_a_fact(state):
 
 @pytest.mark.asyncio
 async def test_a_signal_checked_and_found_fine_is_not_a_fact(state):
-    cid = await company_with(
-        state, NO_SCHEMA_MARKUP=0, BLOCKS_AI_CRAWLERS=0)
+    cid = await company_with(state, NO_SCHEMA_MARKUP=0, BLOCKS_AI_CRAWLERS=0)
     assert await site_facts(state, cid) == []
 
 
@@ -69,16 +69,16 @@ async def test_no_online_booking_is_never_passed_on(state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("age, shown", [
-    (STALE_DAYS - 1, False), (STALE_DAYS, True), (900, True)])
+@pytest.mark.parametrize("age, shown", [(STALE_DAYS - 1, False), (STALE_DAYS, True), (900, True)])
 async def test_a_site_counts_as_stale_only_after_months(state, age, shown):
     cid = await company_with(state, BLOG_STALE=age)
     assert bool(await site_facts(state, cid)) is shown
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pages, shown", [
-    (1, True), (THIN_PAGES, True), (THIN_PAGES + 1, False), (0, False)])
+@pytest.mark.parametrize(
+    "pages, shown", [(1, True), (THIN_PAGES, True), (THIN_PAGES + 1, False), (0, False)]
+)
 async def test_only_a_very_small_site_is_called_small(state, pages, shown):
     cid = await company_with(state, SITE_PAGE_COUNT=pages)
     assert bool(await site_facts(state, cid)) is shown
@@ -88,11 +88,19 @@ async def test_only_a_very_small_site_is_called_small(state, pages, shown):
 async def test_the_newest_observation_wins(state):
     cid = await company_with(state)
     await state.add_observation(
-        company_id=cid, signal_code="NO_SCHEMA_MARKUP", collector="profile",
-        value_num=1, observed_at="2026-01-01 00:00:00")
+        company_id=cid,
+        signal_code="NO_SCHEMA_MARKUP",
+        collector="profile",
+        value_num=1,
+        observed_at="2026-01-01 00:00:00",
+    )
     await state.add_observation(
-        company_id=cid, signal_code="NO_SCHEMA_MARKUP", collector="profile",
-        value_num=0, observed_at="2026-02-01 00:00:00")
+        company_id=cid,
+        signal_code="NO_SCHEMA_MARKUP",
+        collector="profile",
+        value_num=0,
+        observed_at="2026-02-01 00:00:00",
+    )
     assert await site_facts(state, cid) == []
 
 
@@ -155,10 +163,18 @@ def writer(brain, state):
 
 
 async def prompt_for(state, company_id):
-    pid = await state.add_prospect(Prospect(
-        first_name="Ana", last_name="Doe", title="Owner", company="Acme",
-        industry="Bakery", email="ana@acme.example", email_status="verified",
-        company_id=company_id))
+    pid = await state.add_prospect(
+        Prospect(
+            first_name="Ana",
+            last_name="Doe",
+            title="Owner",
+            company="Acme",
+            industry="Bakery",
+            email="ana@acme.example",
+            email_status="verified",
+            company_id=company_id,
+        )
+    )
     brain = RecordingBrain()
     await writer(brain, state)._write_personal_email(await state.get_prospect(pid))
     return brain.prompts[0]
@@ -184,6 +200,7 @@ async def test_a_company_with_no_findings_adds_no_section(state):
 
 def test_the_setting_is_on_by_default():
     from sellbird.config import WriterConfig
+
     assert WriterConfig().site_facts is True
     assert WriterConfig(site_facts=False).site_facts is False
 
@@ -191,10 +208,18 @@ def test_the_setting_is_on_by_default():
 @pytest.mark.asyncio
 async def test_switched_off_the_writer_never_sees_the_findings(state):
     cid = await company_with(state, NO_SCHEMA_MARKUP=1)
-    pid = await state.add_prospect(Prospect(
-        first_name="Ana", last_name="Doe", title="Owner", company="Acme",
-        industry="Bakery", email="ana@acme.example", email_status="verified",
-        company_id=cid))
+    pid = await state.add_prospect(
+        Prospect(
+            first_name="Ana",
+            last_name="Doe",
+            title="Owner",
+            company="Acme",
+            industry="Bakery",
+            email="ana@acme.example",
+            email_status="verified",
+            company_id=cid,
+        )
+    )
     prospect = await state.get_prospect(pid)
     for on, shown in ((True, True), (False, False)):
         brain = RecordingBrain()
@@ -216,5 +241,6 @@ async def test_a_config_without_the_setting_keeps_it_on(state):
 @pytest.mark.asyncio
 async def test_the_company_location_reaches_the_prompt(state):
     cid = await state.add_company(
-        Company(name="Acme", domain="acme.example", location="Exampleville, Testland"))
+        Company(name="Acme", domain="acme.example", location="Exampleville, Testland")
+    )
     assert "- Location: Exampleville, Testland" in await prompt_for(state, cid)

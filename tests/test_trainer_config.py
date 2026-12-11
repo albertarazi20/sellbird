@@ -13,25 +13,33 @@ from sellbird.trainer import write_trained_config
 
 LEARNED = {
     "persona": {
-        "name": "Sellbird", "company": "Acme Roofing", "role": "Business Development",
-        "email": "sellbird@acme.com", "linkedin": "linkedin.com/in/sellbird-acme-com",
+        "name": "Sellbird",
+        "company": "Acme Roofing",
+        "role": "Business Development",
+        "email": "sellbird@acme.com",
+        "linkedin": "linkedin.com/in/sellbird-acme-com",
         "tone": "warm, direct",
     },
     "product": {
-        "name": "RoofBot", "description": "Answers roofing calls",
-        "pricing": "$99/mo", "key_benefits": ["Never miss a call"],
+        "name": "RoofBot",
+        "description": "Answers roofing calls",
+        "pricing": "$99/mo",
+        "key_benefits": ["Never miss a call"],
         "objection_responses": {"too expensive": "One job pays for a year."},
     },
     "icp": {
-        "industries": ["Roofing"], "company_size": "1-20 employees",
-        "titles": ["Owner"], "geography": ["United States"],
+        "industries": ["Roofing"],
+        "company_size": "1-20 employees",
+        "titles": ["Owner"],
+        "geography": ["United States"],
     },
     "channels": {
         "email": {"enabled": True, "provider": "instantly", "max_daily_sends": 50},
         "linkedin": {"enabled": True, "max_daily_connections": 20, "max_daily_messages": 10},
     },
     "usage": {
-        "max_daily_claude_percent": 80, "heartbeat_interval_minutes": 15,
+        "max_daily_claude_percent": 80,
+        "heartbeat_interval_minutes": 15,
         "quiet_hours": {"start": "22:00", "end": "07:00", "timezone": "America/New_York"},
     },
     "brain": {"provider": "claude"},
@@ -40,35 +48,54 @@ LEARNED = {
 # A config someone trained before and then tuned by hand.
 TUNED = {
     "persona": {
-        "name": "Ethan", "company": "Old Co", "role": "Founder",
-        "email": "ethan@oldco.com", "linkedin": "linkedin.com/in/ethan", "tone": "casual",
+        "name": "Ethan",
+        "company": "Old Co",
+        "role": "Founder",
+        "email": "ethan@oldco.com",
+        "linkedin": "linkedin.com/in/ethan",
+        "tone": "casual",
     },
     "product": {
-        "name": "OldBot", "description": "Old", "pricing": "$1",
-        "key_benefits": ["old"], "objection_responses": {},
+        "name": "OldBot",
+        "description": "Old",
+        "pricing": "$1",
+        "key_benefits": ["old"],
+        "objection_responses": {},
         "offer": {"goal": "book_call", "booking_url": "https://cal.com/ethan"},
     },
     "icp": {
-        "industries": ["SaaS"], "company_size": "10-50", "titles": ["CEO"],
-        "geography": ["UK"], "hiring_signals": ["SDR"],
+        "industries": ["SaaS"],
+        "company_size": "10-50",
+        "titles": ["CEO"],
+        "geography": ["UK"],
+        "hiring_signals": ["SDR"],
         "geo_coordinates": {"London": "51.5,-0.12,50"},
     },
     "channels": {
         "email": {
-            "enabled": True, "provider": "gmail", "max_daily_sends": 20,
-            "require_approval": False, "send_to_risky": True, "max_bounce_rate": 0.02,
+            "enabled": True,
+            "provider": "gmail",
+            "max_daily_sends": 20,
+            "require_approval": False,
+            "send_to_risky": True,
+            "max_bounce_rate": 0.02,
         },
         "linkedin": {"enabled": False, "max_daily_connections": 5, "max_daily_messages": 2},
     },
     "usage": {
-        "max_daily_claude_percent": 40, "heartbeat_interval_minutes": 30,
+        "max_daily_claude_percent": 40,
+        "heartbeat_interval_minutes": 30,
         "quiet_hours": {"start": "20:00", "end": "08:00", "timezone": "Europe/London"},
     },
     "brain": {"provider": "claude"},
-    "compliance": {"precleared": {
-        "enabled": True, "sender_country": "GB", "address_source": "published",
-        "prospect_country": "GB",
-    }},
+    "compliance": {
+        "precleared": {
+            "enabled": True,
+            "sender_country": "GB",
+            "address_source": "published",
+            "prospect_country": "GB",
+        }
+    },
     "writer": {"humanizer": True},
 }
 
@@ -155,7 +182,8 @@ def test_an_earlier_backup_is_never_overwritten(tmp_path):
     write_trained_config(LEARNED, path)
     assert (tmp_path / "sellbird.local.yaml.bak").read_text() == "precious"
     assert sorted(b.read_text() for b in tmp_path.glob("sellbird.local.yaml*.bak")) == [
-        "channels: [unclosed\n", "precious",
+        "channels: [unclosed\n",
+        "precious",
     ]
 
 

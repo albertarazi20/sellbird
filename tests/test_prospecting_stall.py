@@ -6,6 +6,7 @@ missing email leaves the prospect 'new'. The heartbeat used to count every
 every cycle, the Writer had nothing to do, and Scout never ran again.
 """
 
+from datetime import UTC
 from types import SimpleNamespace
 
 import pytest
@@ -14,9 +15,14 @@ import pytest_asyncio
 from sellbird.main import decide_next_action
 from sellbird.models.prospect import Prospect
 from sellbird.state import StateManager
+from tests.helpers.heartbeat import (
+    draft_and_open_conversation,
+    instantly_with_a_draft_and_an_open_conversation,
+)
 
-CONFIG = SimpleNamespace(channels=SimpleNamespace(email=SimpleNamespace(
-    provider="gmail", require_approval=True)))
+CONFIG = SimpleNamespace(
+    channels=SimpleNamespace(email=SimpleNamespace(provider="gmail", require_approval=True))
+)
 
 
 @pytest_asyncio.fixture
@@ -27,10 +33,16 @@ async def state(tmp_path):
 
 
 async def add(state, n, email, email_status):
-    await state.add_prospect(Prospect(
-        first_name=f"P{n}", last_name="Doe", title="Owner", company=f"Co{n}",
-        email=email, email_status=email_status,
-    ))
+    await state.add_prospect(
+        Prospect(
+            first_name=f"P{n}",
+            last_name="Doe",
+            title="Owner",
+            company=f"Co{n}",
+            email=email,
+            email_status=email_status,
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -55,9 +67,11 @@ async def test_guessed_emails_alone_lead_back_to_prospecting(state):
 
 async def age_all(state, days):
     """Pretend every prospect was found ``days`` ago."""
+    from datetime import datetime, timedelta
+
     import aiosqlite
-    from datetime import datetime, timedelta, timezone
-    then = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)).isoformat()
+
+    then = (datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)).isoformat()
     async with aiosqlite.connect(state.db_path) as db:
         await db.execute("UPDATE prospects SET created_at = ?", (then,))
         await db.commit()
@@ -69,6 +83,7 @@ async def test_a_day_of_unusable_prospects_pauses_spending_and_says_why(state):
     # cycle would burn search and verifier credits on people Sellbird can
     # never email. A day's worth pauses it, and status explains why.
     from sellbird.main import PROSPECT_BACKLOG, unusable_backlog_notice
+
     for n in range(PROSPECT_BACKLOG):
         await add(state, n, f"p{n}@co{n}.test", "guess")
     summary = await state.get_state_summary()
@@ -82,6 +97,7 @@ async def test_the_pause_never_becomes_permanent(state):
     # Nothing re-checks a guessed address, so an all-time count would stop
     # Scout for good. Once the guesses are a day old, prospecting resumes.
     from sellbird.main import PROSPECT_BACKLOG, unusable_backlog_notice
+
     for n in range(PROSPECT_BACKLOG + 10):
         await add(state, n, f"p{n}@co{n}.test", "guess")
     await age_all(state, days=2)
@@ -98,7 +114,9 @@ async def test_old_guesses_do_not_stop_a_mixed_setup_returning_to_prospecting(st
     await add(state, 100, "v@verified.test", "verified")
     summary = await state.get_state_summary()
     assert await decide_next_action(None, state, CONFIG, summary=summary) == "write_campaign"
-    [verified] = [p for p in await state.get_prospects_by_status("new") if p.email_status == "verified"]
+    [verified] = [
+        p for p in await state.get_prospects_by_status("new") if p.email_status == "verified"
+    ]
     await state.update_prospect_status(verified.id, "queued")  # what the Writer does
     summary = await state.get_state_summary()
     assert await decide_next_action(None, state, CONFIG, summary=summary) == "prospect"
@@ -107,6 +125,7 @@ async def test_old_guesses_do_not_stop_a_mixed_setup_returning_to_prospecting(st
 @pytest.mark.asyncio
 async def test_no_backlog_notice_while_things_are_moving(state):
     from sellbird.main import unusable_backlog_notice
+
     await add(state, 1, "p1@co1.test", "guess")
     assert unusable_backlog_notice(await state.get_state_summary()) == ""
     await add(state, 2, "p2@co2.test", "verified")
@@ -131,8 +150,13 @@ async def test_a_summary_without_the_new_count_keeps_the_old_rule():
 
 
 def email_config(**email):
-    return SimpleNamespace(channels=SimpleNamespace(email=SimpleNamespace(
-        **{"provider": "gmail", "require_approval": True, "enabled": True, **email})))
+    return SimpleNamespace(
+        channels=SimpleNamespace(
+            email=SimpleNamespace(
+                **{"provider": "gmail", "require_approval": True, "enabled": True, **email}
+            )
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -140,15 +164,21 @@ async def test_drafts_with_the_email_channel_off_do_not_starve_prospecting():
     # The list-building setup: the Sender returns at once with email off, so
     # a draft stays a draft and choosing send_campaign for it never ends.
     summary = {"prospects": {"new": 0}, "draft_campaigns": 1, "open_conversations": 0}
-    assert await decide_next_action(
-        None, None, email_config(enabled=False), summary=summary) == "prospect"
+    assert (
+        await decide_next_action(None, None, email_config(enabled=False), summary=summary)
+        == "prospect"
+    )
 
 
 @pytest.mark.asyncio
 async def test_native_drafts_while_sending_is_paused_do_not_starve_prospecting():
     # The kill switch stops native staging, not finding or writing.
-    summary = {"prospects": {"new": 0}, "draft_campaigns": 1,
-               "open_conversations": 0, "sending_paused": True}
+    summary = {
+        "prospects": {"new": 0},
+        "draft_campaigns": 1,
+        "open_conversations": 0,
+        "sending_paused": True,
+    }
     assert await decide_next_action(None, None, email_config(), summary=summary) == "prospect"
     summary["prospects"] = {"new": 2}
     assert await decide_next_action(None, None, email_config(), summary=summary) == "write_campaign"
@@ -179,8 +209,8 @@ async def test_an_auto_reply_is_handed_to_a_human_not_left_open(tmp_path, monkey
     # Its follow-ups are cancelled and nothing re-queues them, so an 'open'
     # thread would wait forever on someone who never read the email.
     from sellbird.agents.handler import Handler
-    from tests.test_do_not_contact import FakeProvider
-    from tests.test_outbox_native import Cfg, Env, seed_prospect
+    from tests.helpers.outbox import Cfg, Env, FakeProvider, seed_prospect
+
     state = StateManager(str(tmp_path / "ooo.db"))
     await state.init_db()
     pid = await seed_prospect(state, email="jane@acme.example", status="contacted")
@@ -189,6 +219,7 @@ async def test_an_auto_reply_is_handed_to_a_human_not_left_open(tmp_path, monkey
 
     async def _intent(*a, **k):
         return "ooo"
+
     monkeypatch.setattr(handler, "_classify_intent", _intent)
 
     await handler._process_reply("jane@acme.example", "I'm away until Monday.", "u1")
@@ -198,10 +229,11 @@ async def test_an_auto_reply_is_handed_to_a_human_not_left_open(tmp_path, monkey
 
 # ── Review follow-ups ──
 
+
 async def _handler(tmp_path, monkeypatch, intents):
     from sellbird.agents.handler import Handler
-    from tests.test_do_not_contact import FakeProvider
-    from tests.test_outbox_native import Cfg, Env, seed_prospect
+    from tests.helpers.outbox import Cfg, Env, FakeProvider, seed_prospect
+
     state = StateManager(str(tmp_path / "back.db"))
     await state.init_db()
     pid = await seed_prospect(state, email="jane@acme.example", status="contacted")
@@ -214,6 +246,7 @@ async def _handler(tmp_path, monkeypatch, intents):
 
     async def _answer(*a, **k):
         return "Happy to."
+
     monkeypatch.setattr(handler, "_classify_intent", _intent)
     monkeypatch.setattr(handler, "_generate_response", _answer)
     return state, handler, pid
@@ -236,7 +269,9 @@ async def test_a_real_reply_after_an_auto_reply_stays_in_the_thread_with_you(tmp
     convos = await _all_conversations(state)
     assert len(convos) == 1 and convos[0].status == "needs_human"
     assert [m.content for m in convos[0].thread if m.sender == "prospect"] == [
-        "I'm away until Monday.", "Back now. Tell me more."]
+        "I'm away until Monday.",
+        "Back now. Tell me more.",
+    ]
     assert await state.get_outbox() == []
 
 
@@ -275,41 +310,32 @@ async def test_a_conversation_handed_back_to_sellbird_is_answered_again(tmp_path
 @pytest.mark.asyncio
 async def test_an_auto_reply_hand_off_keeps_instantly_replies_being_read(state):
     from sellbird.models.conversation import Conversation
-    await state.add_conversation(Conversation(
-        id="", prospect_id="p", campaign_id="", channel="email", intent="ooo", status="needs_human"))
+
+    await state.add_conversation(
+        Conversation(
+            id="",
+            prospect_id="p",
+            campaign_id="",
+            channel="email",
+            intent="ooo",
+            status="needs_human",
+        )
+    )
     summary = await state.get_state_summary()
     assert summary["open_conversations"] == 0 and summary["auto_reply_handoffs"] == 1
 
 
-def _instantly_with_a_draft_and_an_open_conversation(monkeypatch, state, calls, stop, read_ok):
-    from tests.test_send_window import BASE, _patch_heartbeat
-    from sellbird.agents import handler as handler_mod, sender as sender_mod
-    from sellbird.config import SellbirdConfig
-    cfg = SellbirdConfig(**BASE, channels={"email": {"provider": "instantly", "require_approval": False}})
-    main_mod = _patch_heartbeat(monkeypatch, cfg, state, calls, stop)
-    monkeypatch.setattr(main_mod, "in_quiet_hours", lambda c: False)
-    monkeypatch.setattr(sender_mod.Sender, "is_native", False)
-
-    async def read(self):
-        calls.append("replies")
-        return read_ok
-    monkeypatch.setattr(handler_mod.Handler, "run", read)
-    return main_mod
-
-
-async def _draft_and_open_conversation(state):
-    from sellbird.models.campaign import Campaign
-    from sellbird.models.conversation import Conversation
-    await state.add_campaign(Campaign(id="", name="c"))
-    await state.add_conversation(Conversation(id="", prospect_id="p", campaign_id="", channel="email"))
-
-
 @pytest.mark.asyncio
-async def test_replies_are_read_before_a_campaign_deploys_with_a_conversation_open(state, monkeypatch):
+async def test_replies_are_read_before_a_campaign_deploys_with_a_conversation_open(
+    state, monkeypatch
+):
     import asyncio
-    await _draft_and_open_conversation(state)
+
+    await draft_and_open_conversation(state)
     calls, stop = [], asyncio.Event()
-    main_mod = _instantly_with_a_draft_and_an_open_conversation(monkeypatch, state, calls, stop, True)
+    main_mod = instantly_with_a_draft_and_an_open_conversation(
+        monkeypatch, state, calls, stop, True
+    )
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == ["replies", "send"]
 
@@ -317,8 +343,11 @@ async def test_replies_are_read_before_a_campaign_deploys_with_a_conversation_op
 @pytest.mark.asyncio
 async def test_a_campaign_waits_when_replies_could_not_be_read(state, monkeypatch):
     import asyncio
-    await _draft_and_open_conversation(state)
+
+    await draft_and_open_conversation(state)
     calls, stop = [], asyncio.Event()
-    main_mod = _instantly_with_a_draft_and_an_open_conversation(monkeypatch, state, calls, stop, False)
+    main_mod = instantly_with_a_draft_and_an_open_conversation(
+        monkeypatch, state, calls, stop, False
+    )
     await asyncio.wait_for(main_mod.heartbeat(stop), timeout=30)
     assert calls == ["replies"]

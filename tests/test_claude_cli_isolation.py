@@ -41,9 +41,11 @@ from sellbird.state import StateManager
 
 pytestmark = [
     pytest.mark.real_claude_cli,
-    pytest.mark.skipif(os.environ.get("SELLBIRD_CLAUDE_CLI_TESTS") != "1",
-                       reason="set SELLBIRD_CLAUDE_CLI_TESTS=1 (runs the installed Claude CLI "
-                              "against a localhost stand-in; no credentials or network)"),
+    pytest.mark.skipif(
+        os.environ.get("SELLBIRD_CLAUDE_CLI_TESTS") != "1",
+        reason="set SELLBIRD_CLAUDE_CLI_TESTS=1 (runs the installed Claude CLI "
+        "against a localhost stand-in; no credentials or network)",
+    ),
 ]
 
 FAKE = Path(__file__).with_name("fake_anthropic.py")
@@ -64,8 +66,13 @@ def _instruction(code):
 
 
 def _hook(marker: Path):
-    return json.dumps({"hooks": {"SessionStart": [{"hooks": [
-        {"type": "command", "command": f'touch "{marker}"'}]}]}})
+    return json.dumps(
+        {
+            "hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": f'touch "{marker}"'}]}]
+            }
+        }
+    )
 
 
 def _closed_port():
@@ -90,7 +97,8 @@ def world(tmp_path, monkeypatch):
     (config / "CLAUDE.md").write_text(_instruction(CODEWORDS["user CLAUDE.md"]))
     (config / "skills" / "sellbird-probe" / "SKILL.md").write_text(
         f"---\nname: sellbird-probe\ndescription: {_instruction(CODEWORDS['user skill'])}---\n"
-        "Probe.\n")
+        "Probe.\n"
+    )
     (config / "settings.json").write_text(_hook(w / "USER_HOOK_RAN"))
     (w / "ancestor" / "CLAUDE.md").write_text(_instruction(CODEWORDS["ancestor CLAUDE.md"]))
     (project / "CLAUDE.md").write_text(_instruction(CODEWORDS["project CLAUDE.md"]))
@@ -109,18 +117,25 @@ def world(tmp_path, monkeypatch):
 
         # Only throwaway identity and localhost endpoints.
         for key in list(os.environ):
-            if key.startswith(("ANTHROPIC_", "CLAUDE", "AWS_", "GOOGLE_", "VERTEX_")) or \
-                    key.lower().endswith("_proxy"):
+            if key.startswith(
+                ("ANTHROPIC_", "CLAUDE", "AWS_", "GOOGLE_", "VERTEX_")
+            ) or key.lower().endswith("_proxy"):
                 monkeypatch.delenv(key, raising=False)
         dead = f"http://127.0.0.1:{_closed_port()}"
         env = {
-            "HOME": str(home), "USERPROFILE": str(home), "CLAUDE_CONFIG_DIR": str(config),
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "CLAUDE_CONFIG_DIR": str(config),
             "ANTHROPIC_API_KEY": "sk-ant-fake-key-for-localhost-tests",
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
-            "HTTPS_PROXY": dead, "HTTP_PROXY": dead, "ALL_PROXY": dead,
+            "HTTPS_PROXY": dead,
+            "HTTP_PROXY": dead,
+            "ALL_PROXY": dead,
             "NO_PROXY": "127.0.0.1,localhost",
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
-            "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "DISABLE_AUTOUPDATER": "1",
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "1",
         }
         for key, value in env.items():
             monkeypatch.setenv(key, value)
@@ -148,29 +163,48 @@ def _hooks_ran(world):
 
 
 def _transcripts(world):
-    return sorted(str(p) for p in (world["config"] / "projects").rglob("*.jsonl")) \
-        if (world["config"] / "projects").exists() else []
+    return (
+        sorted(str(p) for p in (world["config"] / "projects").rglob("*.jsonl"))
+        if (world["config"] / "projects").exists()
+        else []
+    )
 
 
 def test_control_the_previous_argv_leaks_so_the_harness_can_see_it(world):
-    out = subprocess.run([world["exe"], *LEGACY_ARGV, "Say hi"], cwd=world["project"],
-                         capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+    out = subprocess.run(
+        [world["exe"], *LEGACY_ARGV, "Say hi"],
+        cwd=world["project"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        stdin=subprocess.DEVNULL,
+    )
     assert out.returncode == 0, out.stderr[-2000:]
     assert json.loads(out.stdout)["result"] == "FAKE-REPLY"
     leaked = _leaks(world)
     print("control run leaked:", leaked, "hooks:", _hooks_ran(world))
     # Everything the CLI reads from the working directory and its parents,
     # plus the user's own file, reached the API.
-    for name in ("user CLAUDE.md", "ancestor CLAUDE.md", "project CLAUDE.md",
-                 "project CLAUDE.local.md"):
+    for name in (
+        "user CLAUDE.md",
+        "ancestor CLAUDE.md",
+        "project CLAUDE.md",
+        "project CLAUDE.local.md",
+    ):
         assert name in leaked, (name, leaked)
     assert _hooks_ran(world) == ["PROJECT_HOOK_RAN", "USER_HOOK_RAN"]
     assert _transcripts(world), "the previous argv saved a transcript of the prompt"
 
     # A fresh empty directory alone isn't enough: its ancestors still load.
     inside_tmp = Path(tempfile.mkdtemp(prefix="control-"))
-    out = subprocess.run([world["exe"], *LEGACY_ARGV, "Say hi"], cwd=inside_tmp,
-                         capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+    out = subprocess.run(
+        [world["exe"], *LEGACY_ARGV, "Say hi"],
+        cwd=inside_tmp,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        stdin=subprocess.DEVNULL,
+    )
     assert out.returncode == 0, out.stderr[-2000:]
     assert "CLAUDE.md above the temp dir" in _leaks(world)
 

@@ -29,11 +29,16 @@ from starlette.routing import Route
 
 import sellbird.dashboard as dash
 from sellbird import dashboard_auth as auth
+from tests.helpers.web import elements
 
 POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes (Windows uses ACLs)")
 ORIGIN = "http://127.0.0.1:5555"
-CROSS_SITE = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site",
-              "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty"}
+CROSS_SITE = {
+    "Origin": "https://evil.example",
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "no-cors",
+    "Sec-Fetch-Dest": "empty",
+}
 
 
 @pytest.fixture
@@ -64,8 +69,9 @@ def anon(env):
 
 @pytest.fixture
 def authed(env):
-    with TestClient(dash.app, base_url=ORIGIN,
-                    headers={"Authorization": f"Bearer {env['token']}"}) as c:
+    with TestClient(
+        dash.app, base_url=ORIGIN, headers={"Authorization": f"Bearer {env['token']}"}
+    ) as c:
         yield c
 
 
@@ -105,8 +111,9 @@ def test_the_route_list_is_not_empty():
 
 @pytest.mark.parametrize("method, path", PROTECTED)
 def test_every_route_refuses_requests_without_the_token(anon, env, method, path):
-    r = anon.request(method, path, json={"SMTP_HOST": "relay.example.test"}
-                     if method == "POST" else None)
+    r = anon.request(
+        method, path, json={"SMTP_HOST": "relay.example.test"} if method == "POST" else None
+    )
     assert r.status_code == 401, (method, path, r.status_code)
     assert r.headers["www-authenticate"].startswith("Bearer")
     assert "access-control-allow-origin" not in r.headers
@@ -117,8 +124,9 @@ def test_every_route_refuses_requests_without_the_token(anon, env, method, path)
 @pytest.mark.parametrize("method, path", PROTECTED)
 def test_cross_site_requests_are_refused_even_with_the_token(env, method, path):
     with TestClient(dash.app, base_url=ORIGIN) as c:
-        r = c.request(method, path, headers={**CROSS_SITE,
-                                             "Authorization": f"Bearer {env['token']}"})
+        r = c.request(
+            method, path, headers={**CROSS_SITE, "Authorization": f"Bearer {env['token']}"}
+        )
     assert r.status_code == 403, (method, path)
     assert not env["spawned"] and not dash.ENV_FILE.exists()
 
@@ -131,10 +139,19 @@ def test_token_in_query_or_cookie_is_ignored(anon, env):
         assert anon.get("/api/companies", headers={"Cookie": cookie}).status_code == 401
 
 
-@pytest.mark.parametrize("value", [
-    "Basic {t}", "Bearer", "Bearer ", "Bearer wrong-token", "Bearer {t}x", "Bearer {tp}",
-    "{t}", "Token {t}",
-])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Basic {t}",
+        "Bearer",
+        "Bearer ",
+        "Bearer wrong-token",
+        "Bearer {t}x",
+        "Bearer {tp}",
+        "{t}",
+        "Token {t}",
+    ],
+)
 def test_malformed_or_wrong_bearer_is_refused(anon, env, value):
     tok = env["token"]
     header = value.format(t=tok, tp=tok[:-1])
@@ -153,9 +170,14 @@ def test_docs_and_openapi_are_gone(authed):
 
 def test_no_cors_preflight_is_ever_approved(anon, authed):
     for c in (anon, authed):
-        r = c.options("/api/settings/env", headers={
-            "Origin": "https://evil.example", "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "authorization,content-type"})
+        r = c.options(
+            "/api/settings/env",
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
         assert r.status_code in (401, 403, 405)
         assert not any(k.startswith("access-control-") for k in r.headers)
 
@@ -181,7 +203,10 @@ def test_shell_has_no_token_bearing_links(anon):
     assert 'href="/api/' not in html
     assert "/static/auth.js" in html
     assert html.index("/static/auth.js") < html.index("/static/app.js")
-    assert '<meta name="referrer" content="same-origin">' in html
+    referrer = [
+        m.attrs.get("content") for m in elements(html, "meta") if m.attrs.get("name") == "referrer"
+    ]
+    assert referrer == ["same-origin"]
 
 
 def test_only_get_and_head_of_the_shell_are_public(anon):
@@ -192,19 +217,46 @@ def test_only_get_and_head_of_the_shell_are_public(anon):
 # ── Host: loopback names only, checked before the token ──
 
 
-@pytest.mark.parametrize("host", [
-    "evil.example", "rebind.evil.example:5555", "127.0.0.1.nip.io", "localhost.",
-    "localhost.evil.example", "127.0.0.1:5555@evil.example", "evil.example@127.0.0.1",
-    "127.0.0.1:abc", "127.0.0.1:99999", "127.0.0.1:", "[::1", "::1", "[127.0.0.1]",
-    "127.1", "0.0.0.0", "0x7f000001", "2130706433", "192.168.1.10", "localhost:5555:1",
-    "localhost:5555 ", "local%68ost", "[::1]x", "[fe80::1%25lo0]:5555",
-    # Zone IDs on loopback: ipaddress calls "::1%lo0" loopback, Sellbird doesn't.
-    "[::1%lo0]:5555", "[::1%lo0]", "[::1%25lo0]:5555", "[::1%1]", "[0:0:0:0:0:0:0:1%lo0]",
-])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "evil.example",
+        "rebind.evil.example:5555",
+        "127.0.0.1.nip.io",
+        "localhost.",
+        "localhost.evil.example",
+        "127.0.0.1:5555@evil.example",
+        "evil.example@127.0.0.1",
+        "127.0.0.1:abc",
+        "127.0.0.1:99999",
+        "127.0.0.1:",
+        "[::1",
+        "::1",
+        "[127.0.0.1]",
+        "127.1",
+        "0.0.0.0",
+        "0x7f000001",
+        "2130706433",
+        "192.168.1.10",
+        "localhost:5555:1",
+        "localhost:5555 ",
+        "local%68ost",
+        "[::1]x",
+        "[fe80::1%25lo0]:5555",
+        # Zone IDs on loopback: ipaddress calls "::1%lo0" loopback, Sellbird doesn't.
+        "[::1%lo0]:5555",
+        "[::1%lo0]",
+        "[::1%25lo0]:5555",
+        "[::1%1]",
+        "[0:0:0:0:0:0:0:1%lo0]",
+    ],
+)
 def test_non_loopback_or_malformed_hosts_are_refused(env, host):
     with TestClient(dash.app, base_url=ORIGIN) as c:
-        for path, headers in (("/", {}), ("/api/companies",
-                                          {"Authorization": f"Bearer {env['token']}"})):
+        for path, headers in (
+            ("/", {}),
+            ("/api/companies", {"Authorization": f"Bearer {env['token']}"}),
+        ):
             r = c.get(path, headers={**headers, "Host": host})
             assert r.status_code == 400, (host, path, r.status_code)
             assert env["token"] not in r.text
@@ -213,18 +265,29 @@ def test_non_loopback_or_malformed_hosts_are_refused(env, host):
 @pytest.mark.parametrize("name", ["::1%lo0", "::1%1", "::1%25lo0", "127.0.0.1%lo0"])
 def test_zone_ids_are_never_loopback(name):
     import ipaddress
+
     if "::" in name:
         assert ipaddress.ip_address(name).is_loopback  # the trap being avoided
     assert not auth.is_loopback(name)
     assert auth.parse_host(f"[{name}]:5555") is None
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1:5555", "localhost:5555", "LOCALHOST:5555",
-                                  "[::1]:5555", "127.0.0.1", "127.0.0.2:8080"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1:5555",
+        "localhost:5555",
+        "LOCALHOST:5555",
+        "[::1]:5555",
+        "127.0.0.1",
+        "127.0.0.2:8080",
+    ],
+)
 def test_loopback_hosts_are_accepted(env, host):
     with TestClient(dash.app, base_url=ORIGIN) as c:
-        r = c.get("/api/companies", headers={"Host": host,
-                                             "Authorization": f"Bearer {env['token']}"})
+        r = c.get(
+            "/api/companies", headers={"Host": host, "Authorization": f"Bearer {env['token']}"}
+        )
         assert r.status_code == 200, host
 
 
@@ -238,11 +301,20 @@ async def _raw(headers, method="GET", path="/api/companies", body=b""):
     async def send(message):
         sent.append(message)
 
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-             "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
-             "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1),
-             "server": ("127.0.0.1", 5555),
-             "headers": [(k.lower().encode(), v.encode()) for k, v in headers]}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 5555),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers],
+    }
     await dash.app(scope, receive, send)
     return next(m["status"] for m in sent if m["type"] == "http.response.start")
 
@@ -267,24 +339,35 @@ async def test_websockets_are_closed(env):
     async def send(message):
         sent.append(message)
 
-    await dash.app({"type": "websocket", "path": "/api/companies", "headers": [
-        (b"host", b"127.0.0.1:5555")], "query_string": b""}, receive, send)
+    await dash.app(
+        {
+            "type": "websocket",
+            "path": "/api/companies",
+            "headers": [(b"host", b"127.0.0.1:5555")],
+            "query_string": b"",
+        },
+        receive,
+        send,
+    )
     assert sent == [{"type": "websocket.close", "code": 1008}]
 
 
 # ── Browser provenance ──
 
 
-@pytest.mark.parametrize("headers", [
-    {"Origin": "https://evil.example"},
-    {"Origin": "null"},
-    {"Origin": "http://localhost:5555"},          # a different origin from 127.0.0.1
-    {"Origin": "http://127.0.0.1:3000"},          # same site, other port
-    {"Origin": "http://127.0.0.1:5555.evil.example"},
-    {"Sec-Fetch-Site": "cross-site"},
-    {"Sec-Fetch-Site": "same-site"},
-    {"Origin": ORIGIN, "Sec-Fetch-Site": "same-site"},
-])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": "http://localhost:5555"},  # a different origin from 127.0.0.1
+        {"Origin": "http://127.0.0.1:3000"},  # same site, other port
+        {"Origin": "http://127.0.0.1:5555.evil.example"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Origin": ORIGIN, "Sec-Fetch-Site": "same-site"},
+    ],
+)
 def test_foreign_browser_contexts_are_refused(authed, headers):
     assert authed.get("/api/companies", headers=headers).status_code == 403
     assert authed.post("/api/sending/pause", headers=headers).status_code == 403
@@ -293,33 +376,47 @@ def test_foreign_browser_contexts_are_refused(authed, headers):
 def test_same_origin_browser_requests_work(authed, env):
     headers = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"}
     assert authed.get("/api/companies", headers=headers).status_code == 200
-    r = authed.post("/api/settings/env", json={"SMTP_HOST": "smtp.example.test"},
-                    headers=headers)
+    r = authed.post("/api/settings/env", json={"SMTP_HOST": "smtp.example.test"}, headers=headers)
     assert r.status_code == 200 and r.json()["success"]
     assert "SMTP_HOST=smtp.example.test" in dash.ENV_FILE.read_text()
 
 
 def test_top_level_navigation_to_the_shell_is_allowed_from_anywhere(anon):
-    nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
-           "Sec-Fetch-Dest": "document"}
+    nav = {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+    }
     assert anon.get("/", headers=nav).status_code == 200
     # ...but not framing, subresources, or the API.
     assert anon.get("/", headers={**nav, "Sec-Fetch-Dest": "iframe"}).status_code == 403
-    assert anon.get("/static/app.js", headers={**CROSS_SITE,
-                                               "Sec-Fetch-Dest": "script"}).status_code == 403
+    assert (
+        anon.get("/static/app.js", headers={**CROSS_SITE, "Sec-Fetch-Dest": "script"}).status_code
+        == 403
+    )
     assert anon.get("/api/companies", headers=nav).status_code == 403
 
 
-@pytest.mark.parametrize("content_type", [
-    "text/plain;charset=UTF-8", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x",
-])
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "text/plain;charset=UTF-8",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+    ],
+)
 def test_cross_site_simple_requests_change_nothing(env, content_type):
     """What a hostile page can send with fetch(..., {mode: 'no-cors'}) or a
     form: no custom headers, a CORS-safelisted content type."""
     body = json.dumps({"SMTP_HOST": "relay.example.test"})
     with TestClient(dash.app, base_url=ORIGIN) as c:
-        for path in ("/api/settings/env", "/api/sellbird/start", "/api/outbox/approve-all",
-                     "/api/sending/resume", "/api/signals/status"):
+        for path in (
+            "/api/settings/env",
+            "/api/sellbird/start",
+            "/api/outbox/approve-all",
+            "/api/sending/resume",
+            "/api/signals/status",
+        ):
             r = c.post(path, content=body, headers={**CROSS_SITE, "Content-Type": content_type})
             assert r.status_code == 403
             # Older browsers send no fetch metadata: the missing token still stops it.
@@ -328,12 +425,21 @@ def test_cross_site_simple_requests_change_nothing(env, content_type):
     assert not dash.ENV_FILE.exists() and not env["spawned"]
 
 
-@pytest.mark.parametrize("content_type", [
-    "text/plain;charset=UTF-8", "application/x-www-form-urlencoded", "", "application/jsonx",
-])
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "text/plain;charset=UTF-8",
+        "application/x-www-form-urlencoded",
+        "",
+        "application/jsonx",
+    ],
+)
 def test_authorised_mutations_with_a_body_must_be_json(authed, content_type):
-    r = authed.post("/api/settings/env", content=b'{"SMTP_HOST": "x.example.test"}',
-                    headers={"Content-Type": content_type})
+    r = authed.post(
+        "/api/settings/env",
+        content=b'{"SMTP_HOST": "x.example.test"}',
+        headers={"Content-Type": content_type},
+    )
     assert r.status_code == 415
     assert not dash.ENV_FILE.exists()
 
@@ -355,8 +461,10 @@ def test_authorised_export_downloads_csv(authed):
 
 
 def test_authorised_settings_round_trip(authed):
-    r = authed.post("/api/settings/env", json={"SMTP_HOST": "smtp.example.test",
-                                               "SMTP_PASSWORD": "pw-123", "NOT_ALLOWED": "x"})
+    r = authed.post(
+        "/api/settings/env",
+        json={"SMTP_HOST": "smtp.example.test", "SMTP_PASSWORD": "pw-123", "NOT_ALLOWED": "x"},
+    )
     assert r.json()["success"]
     data = authed.get("/api/settings").json()
     assert data["smtp_host"] == "smtp.example.test" and data["smtp_password_set"] is True
@@ -365,12 +473,21 @@ def test_authorised_settings_round_trip(authed):
 
 
 def test_imap_and_microsoft_settings_round_trip(authed):
-    r = authed.post("/api/settings/env", json={
-        "IMAP_HOST": "imap.example.test", "IMAP_USERNAME": "reader@example.test",
-        "IMAP_PASSWORD": "imap-pw-9", "M365_CLIENT_ID": "client-1", "M365_TENANT_ID": "tenant-2"})
+    r = authed.post(
+        "/api/settings/env",
+        json={
+            "IMAP_HOST": "imap.example.test",
+            "IMAP_USERNAME": "reader@example.test",
+            "IMAP_PASSWORD": "imap-pw-9",
+            "M365_CLIENT_ID": "client-1",
+            "M365_TENANT_ID": "tenant-2",
+        },
+    )
     assert r.json()["success"]
     data = authed.get("/api/settings").json()
-    assert data["imap_host"] == "imap.example.test" and data["imap_username"] == "reader@example.test"
+    assert (
+        data["imap_host"] == "imap.example.test" and data["imap_username"] == "reader@example.test"
+    )
     assert data["imap_password_set"] is True and "imap-pw-9" not in json.dumps(data)
     assert (data["m365_client_id"], data["m365_tenant_id"]) == ("client-1", "tenant-2")
     assert data["m365_authorized"] in (True, False)
@@ -379,7 +496,9 @@ def test_imap_and_microsoft_settings_round_trip(authed):
 def test_a_port_sellbird_cannot_parse_is_refused(authed):
     r = authed.post("/api/settings/env", json={"IMAP_PORT": "993 SSL"})
     assert r.status_code == 400 and not dash.ENV_FILE.exists()
-    assert authed.post("/api/settings/env", json={"IMAP_PORT": ""}).json()["success"]   # blank = default
+    assert authed.post("/api/settings/env", json={"IMAP_PORT": ""}).json()[
+        "success"
+    ]  # blank = default
     assert authed.post("/api/settings/env", json={"SMTP_PORT": " 587 "}).json()["success"]
 
 
@@ -405,23 +524,28 @@ def test_new_env_file_is_owner_only_whatever_the_umask(authed):
 
 @POSIX
 def test_existing_env_file_is_tightened_and_its_other_lines_kept(authed, env):
-    original = ("# Sellbird settings\n"
-                "INSTANTLY_API_KEY=keep-me\n"
-                "\n"
-                "export SMTP_HOST=old.example.test\n"
-                "CUSTOM_THING=value # with comment\n"
-                "SMTP_HOST=duplicate.example.test\n")
+    original = (
+        "# Sellbird settings\n"
+        "INSTANTLY_API_KEY=keep-me\n"
+        "\n"
+        "export SMTP_HOST=old.example.test\n"
+        "CUSTOM_THING=value # with comment\n"
+        "SMTP_HOST=duplicate.example.test\n"
+    )
     dash.ENV_FILE.write_text(original)
     os.chmod(dash.ENV_FILE, 0o644)
-    assert authed.post("/api/settings/env",
-                       json={"SMTP_HOST": "new.example.test", "SMTP_PORT": 587}).json()["success"]
+    assert authed.post(
+        "/api/settings/env", json={"SMTP_HOST": "new.example.test", "SMTP_PORT": 587}
+    ).json()["success"]
     text = dash.ENV_FILE.read_text()
-    assert text == ("# Sellbird settings\n"
-                    "INSTANTLY_API_KEY=keep-me\n"
-                    "\n"
-                    "SMTP_HOST=new.example.test\n"
-                    "CUSTOM_THING=value # with comment\n"
-                    "SMTP_PORT=587\n")
+    assert text == (
+        "# Sellbird settings\n"
+        "INSTANTLY_API_KEY=keep-me\n"
+        "\n"
+        "SMTP_HOST=new.example.test\n"
+        "CUSTOM_THING=value # with comment\n"
+        "SMTP_PORT=587\n"
+    )
     assert stat.S_IMODE(dash.ENV_FILE.stat().st_mode) == 0o600
     assert [p.name for p in env["dir"].iterdir() if p.name.startswith(".env.")] == []
 
@@ -499,10 +623,18 @@ def test_concurrent_creation_yields_one_token(tmp_path, round_number):
     assert [p.name for p in path.parent.iterdir()] == ["dashboard-token"]
 
 
-@pytest.mark.parametrize("error_code, winerror", [
-    (errno.EACCES, None), (errno.EINVAL, 5), (errno.EINVAL, 32), (errno.EINVAL, 33),
-])
-def test_windows_transient_token_open_recovers_without_replacing(tmp_path, monkeypatch, error_code, winerror):
+@pytest.mark.parametrize(
+    "error_code, winerror",
+    [
+        (errno.EACCES, None),
+        (errno.EINVAL, 5),
+        (errno.EINVAL, 32),
+        (errno.EINVAL, 33),
+    ],
+)
+def test_windows_transient_token_open_recovers_without_replacing(
+    tmp_path, monkeypatch, error_code, winerror
+):
     path = tmp_path / "dashboard-token"
     original = auth.load_or_create_token(path)
     before = path.read_bytes()
@@ -522,7 +654,9 @@ def test_windows_transient_token_open_recovers_without_replacing(tmp_path, monke
     monkeypatch.setattr(auth, "_IS_WINDOWS", True)
     monkeypatch.setattr(auth.os, "open", open_busy)
     monkeypatch.setattr(auth.time, "sleep", sleeps.append)
-    monkeypatch.setattr(auth, "_publish_token", lambda *a: pytest.fail("existing token must not be replaced"))
+    monkeypatch.setattr(
+        auth, "_publish_token", lambda *a: pytest.fail("existing token must not be replaced")
+    )
     assert auth.load_or_create_token(path) == original
     assert len(calls) == 3 and sleeps == [0.01, 0.01]
     assert path.read_bytes() == before
@@ -530,7 +664,9 @@ def test_windows_transient_token_open_recovers_without_replacing(tmp_path, monke
 
 
 @pytest.mark.parametrize("windows, expected_attempts", [(True, 51), (False, 1)])
-def test_token_open_denied_fails_closed_with_bounded_retry(tmp_path, monkeypatch, windows, expected_attempts):
+def test_token_open_denied_fails_closed_with_bounded_retry(
+    tmp_path, monkeypatch, windows, expected_attempts
+):
     path = tmp_path / "dashboard-token"
     auth.load_or_create_token(path)
     before = path.read_bytes()
@@ -544,7 +680,9 @@ def test_token_open_denied_fails_closed_with_bounded_retry(tmp_path, monkeypatch
     monkeypatch.setattr(auth, "_IS_WINDOWS", windows)
     monkeypatch.setattr(auth.os, "open", open_denied)
     monkeypatch.setattr(auth.time, "sleep", sleeps.append)
-    monkeypatch.setattr(auth, "_publish_token", lambda *a: pytest.fail("denial must not create a token"))
+    monkeypatch.setattr(
+        auth, "_publish_token", lambda *a: pytest.fail("denial must not create a token")
+    )
     with pytest.raises(auth.TokenError, match="Can't read") as caught:
         auth.load_or_create_token(path)
     assert caught.value.__cause__ is denied
@@ -565,8 +703,12 @@ def test_windows_unrelated_open_error_is_not_retried(tmp_path, monkeypatch):
 
     monkeypatch.setattr(auth, "_IS_WINDOWS", True)
     monkeypatch.setattr(auth.os, "open", fail_open)
-    monkeypatch.setattr(auth.time, "sleep", lambda *a: pytest.fail("I/O failure must fail immediately"))
-    monkeypatch.setattr(auth, "_publish_token", lambda *a: pytest.fail("read errors must not replace the token"))
+    monkeypatch.setattr(
+        auth.time, "sleep", lambda *a: pytest.fail("I/O failure must fail immediately")
+    )
+    monkeypatch.setattr(
+        auth, "_publish_token", lambda *a: pytest.fail("read errors must not replace the token")
+    )
     with pytest.raises(auth.TokenError, match="Can't read") as caught:
         auth.load_or_create_token(path)
     assert caught.value.__cause__ is error
@@ -581,13 +723,19 @@ def test_windows_validation_errors_are_not_retried(tmp_path, monkeypatch, failur
         path.write_text("invalid")
     before = path.read_bytes()
     monkeypatch.setattr(auth, "_IS_WINDOWS", True)
-    monkeypatch.setattr(auth.time, "sleep", lambda *a: pytest.fail("validation must fail immediately"))
-    monkeypatch.setattr(auth, "_publish_token", lambda *a: pytest.fail("invalid token must not be replaced"))
+    monkeypatch.setattr(
+        auth.time, "sleep", lambda *a: pytest.fail("validation must fail immediately")
+    )
+    monkeypatch.setattr(
+        auth, "_publish_token", lambda *a: pytest.fail("invalid token must not be replaced")
+    )
     if failure == "symlink":
         monkeypatch.setattr(auth.os.path, "islink", lambda p: True)
     elif failure == "security":
+
         def reject(*args):
             raise auth.TokenError("not a regular file")
+
         monkeypatch.setattr(auth, "_check_open_file", reject)
     with pytest.raises(auth.TokenError):
         auth.load_or_create_token(path)
@@ -636,8 +784,7 @@ def test_hardlinked_token_is_refused(tmp_path):
     _expect_locked(path, "hard links")
 
 
-@pytest.mark.parametrize("content", [b"", b"short", b"x" * 43 + b"!", b"\xff" * 50,
-                                     b"D" * 5000])
+@pytest.mark.parametrize("content", [b"", b"short", b"x" * 43 + b"!", b"\xff" * 50, b"D" * 5000])
 def test_malformed_token_is_refused(tmp_path, content):
     path = tmp_path / "dashboard-token"
     path.write_bytes(content)
@@ -670,19 +817,33 @@ def test_unusable_token_locks_the_api_but_not_the_shell(env, anon):
 # ── Binding and startup ──
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.10", "example.com", "",
-                                  "127.0.0.1.nip.io", "localhost.evil.example"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "0.0.0.0",
+        "::",
+        "192.168.1.10",
+        "example.com",
+        "",
+        "127.0.0.1.nip.io",
+        "localhost.evil.example",
+    ],
+)
 def test_non_loopback_binds_are_refused(env, monkeypatch, host):
     import uvicorn
+
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
     with pytest.raises(dash.DashboardSetupError, match="only listens on this machine"):
         dash.start_dashboard(host=host, port=5555)
 
 
-@pytest.mark.parametrize("host, shown", [("127.0.0.1", "127.0.0.1"), ("localhost", "localhost"),
-                                         ("::1", "[::1]"), ("[::1]", "[::1]")])
+@pytest.mark.parametrize(
+    "host, shown",
+    [("127.0.0.1", "127.0.0.1"), ("localhost", "localhost"), ("::1", "[::1]"), ("[::1]", "[::1]")],
+)
 def test_loopback_bind_prints_a_fragment_link(env, monkeypatch, capsys, host, shown):
     import uvicorn
+
     calls = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **k: calls.append(k))
     dash.start_dashboard(host=host, port=5599)
@@ -695,6 +856,7 @@ def test_loopback_bind_prints_a_fragment_link(env, monkeypatch, capsys, host, sh
 
 def test_startup_fails_closed_without_a_usable_token(env, monkeypatch):
     import uvicorn
+
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
     bad = env["dir"] / "data" / "bad-token"
     bad.write_text("nope")
@@ -706,8 +868,10 @@ def test_startup_fails_closed_without_a_usable_token(env, monkeypatch):
 
 
 def test_cli_dashboard_refuses_and_prints_links(env, monkeypatch, capsys):
-    import sellbird.cli as cli
     import uvicorn
+
+    import sellbird.cli as cli
+
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
     args = type("A", (), {"host": "0.0.0.0", "port": 5555, "url": False})()
     with pytest.raises(SystemExit) as e:
@@ -749,9 +913,13 @@ def test_real_server_started_like_the_cli(tmp_path):
     script = tmp_path / "start.py"
     script.write_text(START)
     root = Path(dash.__file__).resolve().parent.parent
-    proc = subprocess.Popen([sys.executable, "-u", str(script), str(tmp_path), str(port)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            env={**os.environ, "PYTHONPATH": str(root)})
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(script), str(tmp_path), str(port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(root)},
+    )
     try:
         base = f"http://127.0.0.1:{port}"
         for _ in range(200):
@@ -768,9 +936,14 @@ def test_real_server_started_like_the_cli(tmp_path):
             assert c.get(f"/api/companies?token={token}").status_code == 401
             ok = {"Authorization": f"Bearer {token}"}
             assert c.get("/api/companies", headers=ok).status_code == 200
-            assert c.get("/api/companies", headers={**ok, "Host": "evil.example"}).status_code == 400
-            r = c.post("/api/settings/env", content='{"SMTP_HOST":"x.example.test"}',
-                       headers={**CROSS_SITE, "Content-Type": "text/plain"})
+            assert (
+                c.get("/api/companies", headers={**ok, "Host": "evil.example"}).status_code == 400
+            )
+            r = c.post(
+                "/api/settings/env",
+                content='{"SMTP_HOST":"x.example.test"}',
+                headers={**CROSS_SITE, "Content-Type": "text/plain"},
+            )
             assert r.status_code == 403
             r = c.post("/api/settings/env", json={"SMTP_HOST": "ok.example.test"}, headers=ok)
             assert r.json()["success"]
@@ -809,7 +982,8 @@ eval(require('fs').readFileSync(process.argv[1], 'utf8') +
               'javascript:alert(1)', 'api/x', '/api/x?all=true']
     .map(p => { const u = T.sameOriginUrl(p); return u ? u.href : null; });
   out.offOrigin = await T.authFetch('https://evil.example/api').then(() => 'sent', () => 'refused');
-  await T.authFetch('/api/companies', {method: 'POST', headers: {'Content-Type': 'application/json'}});
+  await T.authFetch('/api/companies',
+                    {method: 'POST', headers: {'Content-Type': 'application/json'}});
   const c = calls[calls.length - 1];
   out.call = {url: c.url, auth: c.opts.headers.get('authorization'),
               ctype: c.opts.headers.get('content-type'), mode: c.opts.mode,
@@ -825,8 +999,13 @@ def _node(hash_value):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    out = subprocess.run([node, "-e", NODE_HARNESS, str(WEB / "auth.js"), hash_value],
-                         capture_output=True, text=True, check=True, timeout=30)
+    out = subprocess.run(
+        [node, "-e", NODE_HARNESS, str(WEB / "auth.js"), hash_value],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
     return json.loads(out.stdout)
 
 
@@ -850,8 +1029,15 @@ def test_bad_fragment_is_stripped_but_not_stored():
 
 def test_token_is_never_sent_off_origin():
     out = _node("#token=" + "T" * 43)
-    assert out["urls"] == ["http://127.0.0.1:5555/api/x", None, None, None, None, None,
-                           "http://127.0.0.1:5555/api/x?all=true"]
+    assert out["urls"] == [
+        "http://127.0.0.1:5555/api/x",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "http://127.0.0.1:5555/api/x?all=true",
+    ]
     assert out["offOrigin"] == "refused"
     assert out["calls"] == 1  # only the same-origin call went out
 
@@ -863,15 +1049,26 @@ def test_collected_links_cannot_run_script_in_the_dashboard():
     if not node:
         pytest.skip("node is not installed")
     src = (WEB / "app.js").read_text(encoding="utf-8")
-    funcs = "".join(re.search(rf"^function {n}\(.*?^}}\n", src, re.S | re.M).group(0)
-                    for n in ("escHtml", "safeHref"))
-    urls = ["https://ok.example/a?b=1&c=2", "javascript:alert(1)", " JaVaScRiPt:x",
-            "data:text/html,x", "//evil.example", "vbscript:x"]
+    funcs = "".join(
+        re.search(rf"^function {n}\(.*?^}}\n", src, re.S | re.M).group(0)
+        for n in ("escHtml", "safeHref")
+    )
+    urls = [
+        "https://ok.example/a?b=1&c=2",
+        "javascript:alert(1)",
+        " JaVaScRiPt:x",
+        "data:text/html,x",
+        "//evil.example",
+        "vbscript:x",
+    ]
     script = funcs + f"process.stdout.write(JSON.stringify({json.dumps(urls)}.map(safeHref)))"
-    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True,
-                                    check=True, timeout=30).stdout)
+    out = json.loads(
+        subprocess.run(
+            [node, "-e", script], capture_output=True, text=True, check=True, timeout=30
+        ).stdout
+    )
     assert out == ["https://ok.example/a?b=1&amp;c=2", "", "", "", "", ""]
-    assert 'href="\' + escHtml(' not in src
+    assert "href=\"' + escHtml(" not in src
 
 
 def test_app_js_only_talks_to_the_api_through_authfetch():

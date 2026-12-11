@@ -25,16 +25,17 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import httpx
 
-API_BASE = "https://lynx-api.trulyinbox.com"
 # The referral link, used everywhere Sellbird points people at TrulyInbox.
-# It lives with every other recommended link, in sellbird.recommended.
-from sellbird.recommended import AFFILIATE_TAG  # noqa: E402
-from sellbird.recommended import link as _recommended_link  # noqa: E402
+# It lives with every other recommended link, in sellbird.recommended;
+# AFFILIATE_TAG is re-exported for code that reads both from here.
+from sellbird.recommended import AFFILIATE_TAG as AFFILIATE_TAG
+from sellbird.recommended import link as _recommended_link
 
+API_BASE = "https://lynx-api.trulyinbox.com"
 AFFILIATE_URL = _recommended_link("trulyinbox")
 TIMEOUT = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
 REPORT_DAYS = 14
@@ -45,21 +46,30 @@ FIND_LIMIT = 25
 CHOICE_KEY = "trulyinbox:choice"
 CHOICES = ("connected", "other")
 
-KEY_REJECTED = ("TrulyInbox rejected the API key. Create a workspace key in TrulyInbox "
-                "(Settings > API keys) and connect it again.")
-MISSING_SCOPE = ("The TrulyInbox key is missing a scope. Create a workspace key with "
-                 "accounts:read, warmup:read, analytics:read and workspace:read.")
+KEY_REJECTED = (
+    "TrulyInbox rejected the API key. Create a workspace key in TrulyInbox "
+    "(Settings > API keys) and connect it again."
+)
+MISSING_SCOPE = (
+    "The TrulyInbox key is missing a scope. Create a workspace key with "
+    "accounts:read, warmup:read, analytics:read and workspace:read."
+)
 NO_API_PLAN = "Your TrulyInbox plan doesn't include API access. API access starts on Starter."
 PAUSED = "Your TrulyInbox subscription is paused. Resume it in TrulyInbox."
 WRONG_WORKSPACE = "This key belongs to a different TrulyInbox workspace."
-NO_WORKSPACE = ("Couldn't find the TrulyInbox workspace. Add the workspace:read scope "
-                "to the key, or set TRULYINBOX_WORKSPACE_ID in .env.")
+NO_WORKSPACE = (
+    "Couldn't find the TrulyInbox workspace. Add the workspace:read scope "
+    "to the key, or set TRULYINBOX_WORKSPACE_ID in .env."
+)
 RATE_LIMITED = "TrulyInbox's API limit is reached. Try again in a minute."
-LOCKED_OUT = ("TrulyInbox locked this computer out for 15 minutes after rejected keys. "
-              "Wait, then try again with a working key.")
+LOCKED_OUT = (
+    "TrulyInbox locked this computer out for 15 minutes after rejected keys. "
+    "Wait, then try again with a working key."
+)
 BAD_WORKSPACE_ID = "TRULYINBOX_WORKSPACE_ID must be the workspace's number. Fix it in .env."
-NO_ADDRESS = ("Sellbird doesn't know which mailbox it sends from. Set persona.email in "
-              "sellbird.yaml first.")
+NO_ADDRESS = (
+    "Sellbird doesn't know which mailbox it sends from. Set persona.email in sellbird.yaml first."
+)
 NO_ANSWER = "TrulyInbox didn't answer. Try again in a minute."
 UNREADABLE = "TrulyInbox sent a reply Sellbird couldn't read."
 
@@ -74,8 +84,14 @@ PAUSED_CODES = {"040006", "subscription_paused"}
 RATE_CODES = {"150005", "rate_limit_exceeded", "Api.RateLimitExceeded"}
 
 _WARM = {"active", "warming", "enabled", "running"}
-_LOGIN_FAILED = ("auth_error", "auth_expired", "auth_failed", "suspended_auth", "blocked",
-                 "disconnect")
+_LOGIN_FAILED = (
+    "auth_error",
+    "auth_expired",
+    "auth_failed",
+    "suspended_auth",
+    "blocked",
+    "disconnect",
+)
 
 # Hashes of keys TrulyInbox rejected. Nothing sends them again.
 _REJECTED: set[str] = set()
@@ -131,7 +147,7 @@ def _day(x) -> date | None:
         dt = datetime.fromisoformat(x.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return (dt.astimezone(timezone.utc) if dt.tzinfo else dt).date()
+    return (dt.astimezone(UTC) if dt.tzinfo else dt).date()
 
 
 @dataclass(frozen=True)
@@ -141,9 +157,9 @@ class MailboxHealth:
     warming: bool = False
     login_ok: bool = True
     started_on: date | None = None
-    sent: int = 0          # warmup emails sent over the last REPORT_DAYS
-    spam: int = 0          # of those, how many landed in spam
-    score: float | None = None   # TrulyInbox's own deliverability rate
+    sent: int = 0  # warmup emails sent over the last REPORT_DAYS
+    spam: int = 0  # of those, how many landed in spam
+    score: float | None = None  # TrulyInbox's own deliverability rate
 
     @property
     def spam_rate(self) -> float | None:
@@ -151,10 +167,18 @@ class MailboxHealth:
 
 
 class TrulyInbox:
-    def __init__(self, api_key: str, workspace_id: str = "", *,
-                 transport: httpx.AsyncBaseTransport | None = None):
-        if not isinstance(api_key, str) or not api_key.strip() \
-                or not (api_key.isascii() and api_key.isprintable()):
+    def __init__(
+        self,
+        api_key: str,
+        workspace_id: str = "",
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        if (
+            not isinstance(api_key, str)
+            or not api_key.strip()
+            or not (api_key.isascii() and api_key.isprintable())
+        ):
             raise TrulyInboxError(KEY_REJECTED)
         self._key = api_key.strip()
         self.workspace_id = str(workspace_id or "").strip()
@@ -170,10 +194,12 @@ class TrulyInbox:
         if _hash(self._key) in _REJECTED:
             raise TrulyInboxError(KEY_REJECTED)
         try:
-            async with httpx.AsyncClient(base_url=API_BASE, transport=self._transport,
-                                         timeout=TIMEOUT) as client:
-                resp = await client.get(path, params=params,
-                                        headers={"Authorization": f"Bearer {self._key}"})
+            async with httpx.AsyncClient(
+                base_url=API_BASE, transport=self._transport, timeout=TIMEOUT
+            ) as client:
+                resp = await client.get(
+                    path, params=params, headers={"Authorization": f"Bearer {self._key}"}
+                )
         except httpx.HTTPError:
             raise TrulyInboxError(NO_ANSWER) from None
         try:
@@ -192,27 +218,35 @@ class TrulyInbox:
         if resp.status_code == 401 or code in AUTH_CODES:
             _REJECTED.add(_hash(self._key))
             raise TrulyInboxError(KEY_REJECTED)
-        for codes, message in ((SCOPE_CODES, MISSING_SCOPE), (NO_API_CODES, NO_API_PLAN),
-                               (PAUSED_CODES, PAUSED), (WORKSPACE_CODES, WRONG_WORKSPACE)):
+        for codes, message in (
+            (SCOPE_CODES, MISSING_SCOPE),
+            (NO_API_CODES, NO_API_PLAN),
+            (PAUSED_CODES, PAUSED),
+            (WORKSPACE_CODES, WRONG_WORKSPACE),
+        ):
             if code in codes:
                 raise TrulyInboxError(message)
         if resp.status_code == 429 or code in RATE_CODES:
             raise TrulyInboxError(RATE_LIMITED)
         if resp.status_code >= 500:
             raise TrulyInboxError(NO_ANSWER)
-        message = (_str(envelope.get("errorMessage")) or _str(error.get("message")))
+        message = _str(envelope.get("errorMessage")) or _str(error.get("message"))
         message = message.replace(self._key, "[hidden]")[:200]
-        raise TrulyInboxError(f"TrulyInbox returned {resp.status_code}"
-                              + (f": {message}" if message else "."))
+        raise TrulyInboxError(
+            f"TrulyInbox returned {resp.status_code}" + (f": {message}" if message else ".")
+        )
 
     async def _workspace(self) -> str:
         if not self.workspace_id:
             # A number, or it can't go in a URL path or .env.
-            spaces = [w for w in _list(await self._get("/v2/workspaces"))
-                      if isinstance(w, dict) and str(w.get("id", "")).isdigit()]
+            spaces = [
+                w
+                for w in _list(await self._get("/v2/workspaces"))
+                if isinstance(w, dict) and str(w.get("id", "")).isdigit()
+            ]
             if not spaces:
                 raise TrulyInboxError(NO_WORKSPACE)
-            self.workspace_id = str(spaces[0]["id"])   # a workspace key sees only its own
+            self.workspace_id = str(spaces[0]["id"])  # a workspace key sees only its own
         return self.workspace_id
 
     async def mailbox_health(self, address: str) -> MailboxHealth:
@@ -220,30 +254,45 @@ class TrulyInbox:
         address = address.strip()
         base = f"/v2/workspaces/{await self._workspace()}"
         accounts = await self._get(f"{base}/accounts", {"q": address, "limit": FIND_LIMIT})
-        hit = next((a for a in _list(accounts) if isinstance(a, dict)
-                    and _str(a.get("emailAddress")).strip().lower() == address.lower()
-                    and str(a.get("id", "")).isdigit()), None)
+        hit = next(
+            (
+                a
+                for a in _list(accounts)
+                if isinstance(a, dict)
+                and _str(a.get("emailAddress")).strip().lower() == address.lower()
+                and str(a.get("id", "")).isdigit()
+            ),
+            None,
+        )
         if hit is None:
             return MailboxHealth(address=address, found=False)
         account = f"{base}/accounts/{hit['id']}"
         status = _dict(await self._get(f"{account}/warmup"))
         stats = _dict(await self._get(f"{account}/analytics/stats", {"days": REPORT_DAYS}))
-        tokens = [_str(status.get(k)).lower() for k in
-                  ("status", "accountState", "statusBucket", "warmupPausedReason")]
-        login_ok = not any(w in t for t in tokens for w in _LOGIN_FAILED) \
-            and status.get("sendCheckFailed") is not True \
+        tokens = [
+            _str(status.get(k)).lower()
+            for k in ("status", "accountState", "statusBucket", "warmupPausedReason")
+        ]
+        login_ok = (
+            not any(w in t for t in tokens for w in _LOGIN_FAILED)
+            and status.get("sendCheckFailed") is not True
             and status.get("receiveCheckFailed") is not True
+        )
         days = [x for x in _list(stats.get("dailyBreakdown")) if isinstance(x, dict)]
         score = stats.get("deliverabilityRate")
         return MailboxHealth(
-            address=address, found=True,
+            address=address,
+            found=True,
             warming=_str(status.get("warmupStatus")).lower() in _WARM and login_ok,
             login_ok=login_ok,
             started_on=_day(status.get("warmupStartDate")),
             sent=sum(_int(x.get("sent")) for x in days),
             spam=sum(_int(x.get("spamDetected")) for x in days),
-            score=float(score) if isinstance(score, (int, float))
-            and not isinstance(score, bool) and math.isfinite(score) else None,
+            score=float(score)
+            if isinstance(score, (int, float))
+            and not isinstance(score, bool)
+            and math.isfinite(score)
+            else None,
         )
 
 
@@ -259,13 +308,16 @@ async def get_choice(state) -> str:
 async def set_choice(state, choice: str) -> None:
     if choice not in CHOICES:
         raise ValueError(f"choice must be one of {CHOICES}")
-    await state.set_setting(CHOICE_KEY, json.dumps(
-        {"choice": choice, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}))
+    await state.set_setting(
+        CHOICE_KEY,
+        json.dumps({"choice": choice, "at": datetime.now(UTC).isoformat(timespec="seconds")}),
+    )
 
 
 def sending_address(config) -> str:
     """The mailbox Sellbird sends from: the SMTP login when it's an address, else the persona's."""
     import os
+
     email = config.channels.email
     smtp_user = os.getenv("SMTP_USERNAME", "").strip() if email.provider == "smtp" else ""
     return smtp_user if "@" in smtp_user else config.persona.email
@@ -273,8 +325,11 @@ def sending_address(config) -> str:
 
 def key_from_env() -> tuple[str, str]:
     import os
-    return (os.getenv("TRULYINBOX_API_KEY", "").strip(),
-            os.getenv("TRULYINBOX_WORKSPACE_ID", "").strip())
+
+    return (
+        os.getenv("TRULYINBOX_API_KEY", "").strip(),
+        os.getenv("TRULYINBOX_WORKSPACE_ID", "").strip(),
+    )
 
 
 def describe_status(health: MailboxHealth | None, error: str, choice: str) -> str:

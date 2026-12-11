@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(
     reason="set SELLBIRD_PACKAGE_TESTS=1 (needs setuptools); Codex runs on macOS/Linux only",
 )
 
-CHECK = textwrap.dedent('''
+CHECK = textwrap.dedent("""
     import asyncio, base64, contextlib, io, json, os, sys, tempfile, time
     from datetime import datetime, timezone
     SITE, FAKE, WORK = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -97,7 +97,7 @@ CHECK = textwrap.dedent('''
     asyncio.run(main())
     assert os.listdir(tempfile.tempdir) == []
     import sellbird.dashboard as dash
-    from sellbird import claude_runtime  # noqa: F401
+    from sellbird import claude_runtime
     web = os.path.join(os.path.dirname(sellbird.__file__), "web")
     assert os.path.exists(os.path.join(web, "app.js"))
     assert os.path.exists(os.path.join(web, "auth.js"))
@@ -115,7 +115,7 @@ CHECK = textwrap.dedent('''
         assert c.get("/api/companies", headers=ok).status_code == 200
         assert c.get("/openapi.json", headers=ok).status_code == 404
     print("WHEEL-OK")
-''')
+""")
 
 
 def test_installed_wheel_runs_codex_without_the_checkout(tmp_path):
@@ -126,21 +126,53 @@ def test_installed_wheel_runs_codex_without_the_checkout(tmp_path):
     for name in ("pyproject.toml", "README.md", "LICENSE", "sellbird.yaml", ".env.example"):
         shutil.copy(ROOT / name, src / name)
     for folder in ("sellbird", "prompts", "skills"):
-        shutil.copytree(ROOT / folder, src / folder,
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / folder, src / folder, ignore=shutil.ignore_patterns("__pycache__"))
     dist, site, work = tmp_path / "dist", tmp_path / "site", tmp_path / "work"
     work.mkdir()
-    subprocess.run([sys.executable, "-m", "pip", "wheel", "-q", "--no-deps",
-                    "--no-build-isolation", "-w", str(dist), str(src)],
-                   check=True, cwd=tmp_path, timeout=300)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "-q",
+            "--no-deps",
+            "--no-build-isolation",
+            "-w",
+            str(dist),
+            str(src),
+        ],
+        check=True,
+        cwd=tmp_path,
+        timeout=300,
+    )
     wheel = next(dist.glob("sellbird-*.whl"))
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps",
-                    "--target", str(site), str(wheel)], check=True, timeout=300)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "--no-deps",
+            "--target",
+            str(site),
+            str(wheel),
+        ],
+        check=True,
+        timeout=300,
+    )
     script = tmp_path / "check.py"
     script.write_text(CHECK)
     # An installed package uses the per-user home folder; keep it in tmp_path.
     env = {**os.environ, "SELLBIRD_HOME": str(work / "home")}
-    out = subprocess.run([sys.executable, "-I", str(script), str(site), str(FAKE), str(work)],
-                         cwd=work, capture_output=True, text=True, timeout=300, env=env)
+    out = subprocess.run(
+        [sys.executable, "-I", str(script), str(site), str(FAKE), str(work)],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+    )
     assert out.returncode == 0, out.stderr[-2000:]
     assert "WHEEL-OK" in out.stdout

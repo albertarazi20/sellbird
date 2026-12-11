@@ -50,7 +50,7 @@ def _as_date(when: str) -> date | None:
 
 
 def funding_recency(when: str, today: date | None = None) -> str:
-    """"recent", "old" (over ~18 months) or "unknown" (no date found)."""
+    """ "recent", "old" (over ~18 months) or "unknown" (no date found)."""
     day = _as_date(when)
     if day is None:
         return "unknown"
@@ -61,15 +61,19 @@ def _funding_fact(found: dict, today: date | None) -> str:
     what = ", ".join(p for p in (found["round"], found["amount"]) if p) or "a funding round"
     when = found["date"]
     recency = funding_recency(when, today)
-    if recency == "recent":
-        months = max(0, ((today or date.today()) - _as_date(when)).days // 30)
-        return (f"- Raised: {what}, announced {when} (about {months} month(s) ago), "
-                "as their own site says")
+    day = _as_date(when)  # never None for a "recent" raise
+    if recency == "recent" and day is not None:
+        months = max(0, ((today or date.today()) - day).days // 30)
+        return (
+            f"- Raised: {what}, announced {when} (about {months} month(s) ago), "
+            "as their own site says"
+        )
     if recency == "old":
-        return (f"- Raised: {what}, announced {when}, as their own site says. That is over 18 "
-                "months ago, so not recent: don't write as if they just raised")
-    return (f"- Raised: {what}, as their own site says, but no date was found: "
-            "don't call it recent")
+        return (
+            f"- Raised: {what}, announced {when}, as their own site says. That is over 18 "
+            "months ago, so not recent: don't write as if they just raised"
+        )
+    return f"- Raised: {what}, as their own site says, but no date was found: don't call it recent"
 
 
 async def startup_facts(state, company_id: str, today: date | None = None) -> list[str] | None:
@@ -92,11 +96,16 @@ async def startup_facts(state, company_id: str, today: date | None = None) -> li
 
     yc = await read("yc_batch")
     if yc is not None:
-        facts.append("- Backed by Y Combinator" + (f" (YC {yc})" if yc else "") + ", as their own site says")
+        facts.append(
+            "- Backed by Y Combinator" + (f" (YC {yc})" if yc else "") + ", as their own site says"
+        )
     program = await read("accelerator")
     if program is not None:
-        facts.append(f"- Went through an accelerator: {program}, as their own site says" if program
-                     else "- Went through a startup accelerator (a search matched it on their own site)")
+        facts.append(
+            f"- Went through an accelerator: {program}, as their own site says"
+            if program
+            else "- Went through a startup accelerator (a search matched it on their own site)"
+        )
     funding = await read("funding_round")
     recent = funding is not None and funding_recency(funding["date"], today) == "recent"
     if not (facts or recent):

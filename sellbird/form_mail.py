@@ -32,9 +32,18 @@ from email.utils import getaddresses
 # full address is matched exactly. This is a starting list: a form plugin on
 # your own site sends from your own address, so list that address yourself.
 KNOWN_FORM_SENDERS = (
-    "typeform.com", "tally.so", "jotform.com", "formspree.io", "netlify.com",
-    "webflow.com", "squarespace.info", "cognitoforms.com", "paperform.co",
-    "fillout.com", "formstack.com", "wufoo.com",
+    "typeform.com",
+    "tally.so",
+    "jotform.com",
+    "formspree.io",
+    "netlify.com",
+    "webflow.com",
+    "squarespace.info",
+    "cognitoforms.com",
+    "paperform.co",
+    "fillout.com",
+    "formstack.com",
+    "wufoo.com",
     "forms-receipts-noreply@google.com",
 )
 
@@ -43,9 +52,14 @@ MAX_LABEL = 60
 MAX_VALUE = 2000
 MAX_MESSAGE = 4000
 
-_EMAIL_RE = re.compile(r"[a-z0-9][a-z0-9._%+\-]*@[a-z0-9](?:[a-z0-9.\-]*[a-z0-9])?\.[a-z]{2,63}", re.I)
-_NO_PERSON = re.compile(r"^(no-?reply|do-?not-?reply|notifications?|mailer(-daemon)?|postmaster|forms?)"
-                        r"([._+\-].*)?@", re.I)
+_EMAIL_RE = re.compile(
+    r"[a-z0-9][a-z0-9._%+\-]*@[a-z0-9](?:[a-z0-9.\-]*[a-z0-9])?\.[a-z]{2,63}", re.I
+)
+_NO_PERSON = re.compile(
+    r"^(no-?reply|do-?not-?reply|notifications?|mailer(-daemon)?|postmaster|forms?)"
+    r"([._+\-].*)?@",
+    re.I,
+)
 _LABELS = {
     "email": re.compile(r"\b(e-?mail|email address)\b", re.I),
     "first_name": re.compile(r"^(first|given)\s*name$", re.I),
@@ -53,13 +67,18 @@ _LABELS = {
     "name": re.compile(r"^(your |full |contact )?name$", re.I),
     "phone": re.compile(r"\b(phone|mobile|cell|telephone|tel)\b", re.I),
     "company": re.compile(r"\b(company|business|organi[sz]ation|practice|firm)\b", re.I),
-    "message": re.compile(r"\b(message|comments?|details|question|enquiry|inquiry|notes?|description|"
-                          r"how can we help|what can we help|tell us)\b", re.I),
+    "message": re.compile(
+        r"\b(message|comments?|details|question|enquiry|inquiry|notes?|description|"
+        r"how can we help|what can we help|tell us)\b",
+        re.I,
+    ),
     "form": re.compile(r"^form( name)?$", re.I),
 }
 _SUBJECT_FORM = re.compile(
     r"(?:new\s+)?(?:form\s+)?(?:submission|entry|response|lead|enquiry|inquiry|message)s?"
-    r"\s*(?:from|for|on|to|in|via|:|-)\s*(.+)$", re.I)
+    r"\s*(?:from|for|on|to|in|via|:|-)\s*(.+)$",
+    re.I,
+)
 _TAG = re.compile(r"<[^>]+>")
 _BREAK = re.compile(r"<\s*(br|/p|/div|/tr|/li|/h[1-6]|/table)\b[^>]*>", re.I)
 _CELL = re.compile(r"<\s*/t[dh]\s*>", re.I)
@@ -124,7 +143,11 @@ def read_fields(text: str) -> dict:
             continue
         head, colon, rest = line.partition(":")
         head = head.strip(" *-")
-        is_label = bool(colon) and 0 < len(head) <= MAX_LABEL and not head.lower().startswith(("http", "mailto"))
+        is_label = (
+            bool(colon)
+            and 0 < len(head) <= MAX_LABEL
+            and not head.lower().startswith(("http", "mailto"))
+        )
         if is_label and rest.strip(" :"):
             if len(fields) < MAX_FIELDS and head not in fields:
                 fields[head] = _clean(rest.strip(" :"), MAX_VALUE)
@@ -149,8 +172,9 @@ def _address(value: str) -> str:
     return match.group(0).lower().rstrip(".") if match else ""
 
 
-def parse(*, sender: str, subject: str, body: str, headers: dict | None = None,
-          own_addresses=()) -> dict:
+def parse(
+    *, sender: str, subject: str, body: str, headers: dict | None = None, own_addresses=()
+) -> dict:
     """What one notification says: ``email``, ``name``, ``phone``, ``company``,
     ``message``, ``form_name`` and every ``fields`` pair. ``email`` is '' when
     no submitter's address could be found."""
@@ -160,8 +184,12 @@ def parse(*, sender: str, subject: str, body: str, headers: dict | None = None,
     fields = read_fields(text)
 
     def usable(address: str) -> bool:
-        return bool(address) and address not in own and not _NO_PERSON.match(address) \
+        return (
+            bool(address)
+            and address not in own
+            and not _NO_PERSON.match(address)
             and not any(_matches(address, e) for e in KNOWN_FORM_SENDERS)
+        )
 
     reply_name = ""
     email = ""
@@ -174,8 +202,14 @@ def parse(*, sender: str, subject: str, body: str, headers: dict | None = None,
         candidate = _address(_field(fields, "email"))
         email = candidate if usable(candidate) else ""
     if not email:
-        email = next((m.group(0).lower().rstrip(".") for m in _EMAIL_RE.finditer(text)
-                      if usable(m.group(0).lower().rstrip("."))), "")
+        email = next(
+            (
+                m.group(0).lower().rstrip(".")
+                for m in _EMAIL_RE.finditer(text)
+                if usable(m.group(0).lower().rstrip("."))
+            ),
+            "",
+        )
 
     first, last = _field(fields, "first_name"), _field(fields, "last_name")
     name = " ".join(x for x in (first, last) if x) or _field(fields, "name") or reply_name
@@ -190,7 +224,11 @@ def parse(*, sender: str, subject: str, body: str, headers: dict | None = None,
         match = _SUBJECT_FORM.search(subject)
         form_name = match.group(1).strip(" \"'.") if match else subject
     return {
-        "email": email, "name": _clean(name, 120), "phone": _clean(_field(fields, "phone"), 40),
-        "company": _clean(_field(fields, "company"), 200), "message": _clean(message, MAX_MESSAGE),
-        "form_name": _clean(form_name, 120), "fields": fields,
+        "email": email,
+        "name": _clean(name, 120),
+        "phone": _clean(_field(fields, "phone"), 40),
+        "company": _clean(_field(fields, "company"), 200),
+        "message": _clean(message, MAX_MESSAGE),
+        "form_name": _clean(form_name, 120),
+        "fields": fields,
     }

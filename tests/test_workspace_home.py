@@ -89,7 +89,7 @@ async def test_concurrent_tasks_keep_their_own_home(tmp_path):
         return seen
 
     results = await asyncio.gather(*(worker(h) for h in homes))
-    for h, seen in zip(homes, results):
+    for h, seen in zip(homes, results, strict=True):
         assert len(seen) == 10
         assert all(s is h for s in seen)
 

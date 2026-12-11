@@ -13,7 +13,7 @@ import pytest
 
 from sellbird.agents.writer import Writer
 from sellbird.models.prospect import Prospect
-from tests.test_writer_retry import GOOD, FakeBrain, state, status  # noqa: F401  (state is a fixture)
+from tests.helpers.writer import GOOD, FakeBrain, status
 
 
 def config(min_write_score=None):
@@ -28,15 +28,23 @@ def config(min_write_score=None):
 
 
 async def add(state, n, score):
-    return await state.add_prospect(Prospect(
-        first_name=f"P{n}", last_name="Doe", title="Owner", company=f"Co{n}",
-        industry="Roofing", email=f"p{n}@co{n}.example", email_status="verified",
-        score=score,
-    ))
+    return await state.add_prospect(
+        Prospect(
+            first_name=f"P{n}",
+            last_name="Doe",
+            title="Owner",
+            company=f"Co{n}",
+            industry="Roofing",
+            email=f"p{n}@co{n}.example",
+            email_status="verified",
+            score=score,
+        )
+    )
 
 
 def test_the_option_defaults_to_zero():
     from sellbird.config import EmailChannelConfig
+
     assert EmailChannelConfig().min_write_score == 0
     assert EmailChannelConfig(min_write_score=60).min_write_score == 60
 

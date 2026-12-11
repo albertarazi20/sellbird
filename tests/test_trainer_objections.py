@@ -1,10 +1,6 @@
-
-from types import SimpleNamespace
-
 import pytest
 
 from sellbird.trainer import Trainer
-
 
 VALID = {
     "Too expensive": "Let's compare the return on investment. What budget are you working with?",
@@ -46,10 +42,12 @@ async def test_valid_objections_are_accepted():
 
 @pytest.mark.asyncio
 async def test_empty_objections_are_retried():
-    trainer = make_trainer([
-        ({}, False),
-        (VALID, False),
-    ])
+    trainer = make_trainer(
+        [
+            ({}, False),
+            (VALID, False),
+        ]
+    )
 
     result = await trainer._generate_objections({}, {})
 
@@ -59,10 +57,12 @@ async def test_empty_objections_are_retried():
 
 @pytest.mark.asyncio
 async def test_invalid_objection_pairs_are_rejected():
-    trainer = make_trainer([
-        ({"Too expensive": "", "": "Invalid response"}, False),
-        (VALID, False),
-    ])
+    trainer = make_trainer(
+        [
+            ({"Too expensive": "", "": "Invalid response"}, False),
+            (VALID, False),
+        ]
+    )
 
     result = await trainer._generate_objections({}, {})
 
@@ -72,11 +72,13 @@ async def test_invalid_objection_pairs_are_rejected():
 
 @pytest.mark.asyncio
 async def test_retries_stop_after_invalid_responses():
-    trainer = make_trainer([
-        ({}, False),
-        ({}, False),
-        ({}, False),
-    ])
+    trainer = make_trainer(
+        [
+            ({}, False),
+            ({}, False),
+            ({}, False),
+        ]
+    )
 
     result = await trainer._generate_objections({}, {})
 
@@ -86,9 +88,11 @@ async def test_retries_stop_after_invalid_responses():
 
 @pytest.mark.asyncio
 async def test_provider_outage_does_not_trigger_retries():
-    trainer = make_trainer([
-        (None, True),
-    ])
+    trainer = make_trainer(
+        [
+            (None, True),
+        ]
+    )
 
     result = await trainer._generate_objections({}, {})
 
@@ -98,10 +102,12 @@ async def test_provider_outage_does_not_trigger_retries():
 
 @pytest.mark.asyncio
 async def test_retry_prompt_explains_required_json_format():
-    trainer = make_trainer([
-        ({}, False),
-        (VALID, False),
-    ])
+    trainer = make_trainer(
+        [
+            ({}, False),
+            (VALID, False),
+        ]
+    )
 
     await trainer._generate_objections({}, {})
 

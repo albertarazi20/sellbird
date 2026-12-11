@@ -55,6 +55,7 @@ async def _call(server, name, args=None):
 
 # ── reading ──
 
+
 @pytest.mark.asyncio
 async def test_reads_go_out_with_the_agent_token_only_after_the_instance_matches(core):
     client, transport, data = core
@@ -66,10 +67,24 @@ async def test_reads_go_out_with_the_agent_token_only_after_the_instance_matches
     assert second.headers["authorization"] == f"Bearer {agent}"
 
 
-@pytest.mark.parametrize("tool", ["today", "setup_status", "stats", "activity", "usage",
-                                  "campaigns_list", "prospects_list", "companies_list",
-                                  "conversations_list", "outbox_list", "signals_list",
-                                  "discover_providers", "sending_status"])
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "today",
+        "setup_status",
+        "stats",
+        "activity",
+        "usage",
+        "campaigns_list",
+        "prospects_list",
+        "companies_list",
+        "conversations_list",
+        "outbox_list",
+        "signals_list",
+        "discover_providers",
+        "sending_status",
+    ],
+)
 @pytest.mark.asyncio
 async def test_every_read_tool_is_allowed(core, tool):
     client, _, _ = core
@@ -97,6 +112,7 @@ async def test_no_dashboard_file_means_not_running(core):
 
 # ── pausing, and what stays the user's ──
 
+
 @pytest.mark.asyncio
 async def test_the_agent_can_pause_but_never_resume(core):
     client, _, _ = core
@@ -108,17 +124,28 @@ async def test_the_agent_can_pause_but_never_resume(core):
     assert resumed["error"] == "user_only"
 
 
-@pytest.mark.parametrize("method,path", [
-    ("POST", "/api/outbox/x/approve"), ("POST", "/api/outbox/approve-all"),
-    ("POST", "/api/settings/env"), ("POST", "/api/signals/status"),
-    ("POST", "/api/discover/run"), ("POST", "/api/sending-mode"),
-    ("POST", "/api/trulyinbox/connect"), ("GET", "/api/settings"),
-    ("GET", "/api/sellbird/logs"), ("GET", "/api/export/prospects.csv"),
-    ("POST", "/api/prospects/p1/opt-out/undo"), ("POST", "/api/sellbird/start"),
-    ("POST", "/api/inboxes/x/resume"), ("POST", "/api/inboxes/x/cap"),
-    ("POST", "/api/inboxes/x/remove"), ("POST", "/api/inboxes/x/name"),
-    ("POST", "/api/campaigns/c/inboxes"),
-])
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("POST", "/api/outbox/x/approve"),
+        ("POST", "/api/outbox/approve-all"),
+        ("POST", "/api/settings/env"),
+        ("POST", "/api/signals/status"),
+        ("POST", "/api/discover/run"),
+        ("POST", "/api/sending-mode"),
+        ("POST", "/api/trulyinbox/connect"),
+        ("GET", "/api/settings"),
+        ("GET", "/api/sellbird/logs"),
+        ("GET", "/api/export/prospects.csv"),
+        ("POST", "/api/prospects/p1/opt-out/undo"),
+        ("POST", "/api/sellbird/start"),
+        ("POST", "/api/inboxes/x/resume"),
+        ("POST", "/api/inboxes/x/cap"),
+        ("POST", "/api/inboxes/x/remove"),
+        ("POST", "/api/inboxes/x/name"),
+        ("POST", "/api/campaigns/c/inboxes"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_everything_else_is_the_users(core, method, path):
     client, _, _ = core
@@ -128,6 +155,7 @@ async def test_everything_else_is_the_users(core, method, path):
 
 def test_the_users_token_still_reaches_everything(core):
     from fastapi.testclient import TestClient
+
     token = dash.token_store.get()
     with TestClient(dash.app, base_url=ORIGIN) as http:
         response = http.get("/api/settings", headers={"Authorization": f"Bearer {token}"})
@@ -138,28 +166,41 @@ def test_the_allowlist_is_reads_estimates_pause_and_offer_proposals_only():
     # The offer routes write a sample or a proposal; none changes what's sent.
     # Moving a person's stage sends nothing, and recording a booking can only
     # stop email: neither lets the agent cause a send.
-    allowed_posts = ("/api/discover/estimate", "/api/sending/pause", "/api/inboxes/[^/]+/pause",
-                     "/api/offer/suggest", "/api/offer/preview", "/api/offer/propose",
-                     "/api/prospects/[^/]+/stage", "/api/prospects/[^/]+/meeting",
-                     # A text draft waits for the user; the check and a block send nothing.
-                     "/api/texts", "/api/consent/check", "/api/phone-blocks",
-                     # A deal's value, next step and notes: a record, nothing sent.
-                     "/api/prospects/[^/]+/deal",
-                     # A lead is a person and a record; its answer is a draft the user approves.
-                     "/api/leads", "/api/leads/[^/]+/answer",
-                     # Mentions: a proposed term stays off, a check only searches free
-                     # sources, a reply is a draft to copy. Nothing is posted or sent.
-                     "/api/mentions/watches", "/api/mentions/check",
-                     "/api/mentions/(?!watches$|check$)[^/]+", "/api/mentions/(?!watches/)[^/]+/lead",
-                     # A social post is a draft the user approves; "posted" only records one
-                     # they approved. Sellbird posts nothing.
-                     "/api/social/posts", "/api/social/posts/[^/]+/posted",
-                     # A one-use sign-in link for the agent's browser pane: never the token.
-                     "/api/pane/code",
-                     # Which page a dashboard tab you have open shows. Nothing else changes.
-                     "/api/navigate",
-                     # A card's pass: it too can only switch the page of an open tab.
-                     "/api/navigate/pass")
+    allowed_posts = (
+        "/api/discover/estimate",
+        "/api/sending/pause",
+        "/api/inboxes/[^/]+/pause",
+        "/api/offer/suggest",
+        "/api/offer/preview",
+        "/api/offer/propose",
+        "/api/prospects/[^/]+/stage",
+        "/api/prospects/[^/]+/meeting",
+        # A text draft waits for the user; the check and a block send nothing.
+        "/api/texts",
+        "/api/consent/check",
+        "/api/phone-blocks",
+        # A deal's value, next step and notes: a record, nothing sent.
+        "/api/prospects/[^/]+/deal",
+        # A lead is a person and a record; its answer is a draft the user approves.
+        "/api/leads",
+        "/api/leads/[^/]+/answer",
+        # Mentions: a proposed term stays off, a check only searches free
+        # sources, a reply is a draft to copy. Nothing is posted or sent.
+        "/api/mentions/watches",
+        "/api/mentions/check",
+        "/api/mentions/(?!watches$|check$)[^/]+",
+        "/api/mentions/(?!watches/)[^/]+/lead",
+        # A social post is a draft the user approves; "posted" only records one
+        # they approved. Sellbird posts nothing.
+        "/api/social/posts",
+        "/api/social/posts/[^/]+/posted",
+        # A one-use sign-in link for the agent's browser pane: never the token.
+        "/api/pane/code",
+        # Which page a dashboard tab you have open shows. Nothing else changes.
+        "/api/navigate",
+        # A card's pass: it too can only switch the page of an open tab.
+        "/api/navigate/pass",
+    )
     for method, pattern in agent_policy.AGENT_ROUTES:
         assert method == "GET" or pattern in allowed_posts
     assert not agent_policy.agent_may("POST", "/api/offer")
@@ -201,18 +242,27 @@ async def test_an_extension_adds_mcp_tools(core, monkeypatch):
 
 # ── the dashboard file ──
 
+
 def test_the_dashboard_file_round_trips_and_is_removed_only_by_its_owner(tmp_path):
     dashboard_instance.write(tmp_path, host="127.0.0.1", port=5555, instance="a")
     info = dashboard_instance.read(tmp_path)
     assert (info.host, info.port, info.instance) == ("127.0.0.1", 5555, "a")
-    dashboard_instance.remove(tmp_path, instance="b")       # a newer dashboard's file stays
+    dashboard_instance.remove(tmp_path, instance="b")  # a newer dashboard's file stays
     assert dashboard_instance.read(tmp_path) is not None
     dashboard_instance.remove(tmp_path, instance="a")
     assert dashboard_instance.read(tmp_path) is None
 
 
-@pytest.mark.parametrize("text", ["", "{", "[]", '{"host":"h","port":0,"instance":"a","pid":1}',
-                                  '{"host":"h","port":"x","instance":"a","pid":1}'])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "{",
+        "[]",
+        '{"host":"h","port":0,"instance":"a","pid":1}',
+        '{"host":"h","port":"x","instance":"a","pid":1}',
+    ],
+)
 def test_a_bad_dashboard_file_is_no_dashboard(tmp_path, text):
     (tmp_path / dashboard_instance.INFO_NAME).write_text(text)
     assert dashboard_instance.read(tmp_path) is None
@@ -220,5 +270,6 @@ def test_a_bad_dashboard_file_is_no_dashboard(tmp_path, text):
 
 def test_instance_needs_no_token():
     from fastapi.testclient import TestClient
+
     with TestClient(dash.app, base_url=ORIGIN) as http:
         assert http.get("/api/instance").json() == {"instance": dash.INSTANCE_ID}

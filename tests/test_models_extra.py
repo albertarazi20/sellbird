@@ -3,13 +3,13 @@
 import pytest
 from pydantic import ValidationError
 
-from sellbird.models.prospect import Prospect
-from sellbird.models.company import Company
 from sellbird.models.campaign import Campaign, EmailStep
-from sellbird.models.conversation import Conversation, Message, STAGES
-
+from sellbird.models.company import Company
+from sellbird.models.conversation import STAGES, Conversation, Message
+from sellbird.models.prospect import Prospect
 
 # ── Prospect ──
+
 
 def test_prospect_full_name_strips_when_partial():
     assert Prospect(first_name="Jane", title="VP").full_name() == "Jane"
@@ -42,15 +42,27 @@ def test_prospect_coerces_numeric_string_score():
 
 # ── Company ──
 
+
 def test_company_all_fields_default_empty():
     c = Company()
-    for field in ("id", "name", "domain", "website", "description",
-                  "industry", "company_size", "location", "source",
-                  "source_url", "notes"):
+    for field in (
+        "id",
+        "name",
+        "domain",
+        "website",
+        "description",
+        "industry",
+        "company_size",
+        "location",
+        "source",
+        "source_url",
+        "notes",
+    ):
         assert getattr(c, field) == ""
 
 
 # ── Campaign / EmailStep ──
+
 
 def test_email_step_requires_subject_and_body():
     with pytest.raises(ValidationError):
@@ -87,14 +99,13 @@ def test_campaign_requires_id_field():
 
 def test_campaign_sequence_json_unicode_round_trip():
     steps = [EmailStep(step=1, subject="Héllo — “quotes”", body="日本語 body")]
-    restored = Campaign.sequence_from_json(
-        Campaign(id="c1", sequence=steps).sequence_json()
-    )
+    restored = Campaign.sequence_from_json(Campaign(id="c1", sequence=steps).sequence_json())
     assert restored[0].subject == "Héllo — “quotes”"
     assert restored[0].body == "日本語 body"
 
 
 # ── Conversation / Message ──
+
 
 def test_message_requires_sender_and_content():
     with pytest.raises(ValidationError):
@@ -130,7 +141,8 @@ def test_conversation_empty_thread_round_trip():
 
 def test_thread_json_preserves_timestamps():
     convo = Conversation(
-        id="x", prospect_id="p1",
+        id="x",
+        prospect_id="p1",
         thread=[Message(sender="sellbird", content="Hi")],
     )
     original_ts = convo.thread[0].timestamp

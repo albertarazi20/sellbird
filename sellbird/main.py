@@ -9,17 +9,28 @@ from datetime import datetime, time, timedelta
 import pytz
 
 from sellbird.brain import Brain
-from sellbird.extensions import run_tick_steps
-from sellbird.sending_mode import sync_sending_mode
 from sellbird.config import (
-    ConfigError, load_config, load_env, SellbirdConfig, legacy_sending_held, sending_notice,
-    compliance_notice, send_window_of,
+    ConfigError,
+    SellbirdConfig,
+    compliance_notice,
+    legacy_sending_held,
+    load_config,
+    load_env,
+    send_window_of,
+    sending_notice,
 )
+from sellbird.extensions import run_tick_steps
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.pidfile import (
-    LOCK_FILE, hold_loop_lock, read_pid, release_loop_lock, remove_pid_file, write_pid_file,
+    LOCK_FILE,
+    hold_loop_lock,
+    read_pid,
+    release_loop_lock,
+    remove_pid_file,
+    write_pid_file,
 )
 from sellbird.pipeline import run_profile_stage
+from sellbird.sending_mode import sync_sending_mode
 from sellbird.state import StateManager
 
 logging.basicConfig(
@@ -98,8 +109,12 @@ def sends_through_quiet_hours(config: SellbirdConfig) -> bool:
     """
     email = config.channels.email
     window = send_window_of(config)
-    return bool(window is not None and window.recipient_timezone
-                and email.enabled and email.provider in NATIVE_PROVIDERS)
+    return bool(
+        window is not None
+        and window.recipient_timezone
+        and email.enabled
+        and email.provider in NATIVE_PROVIDERS
+    )
 
 
 def seconds_until_quiet_hours_end(config: SellbirdConfig) -> int:
@@ -183,14 +198,17 @@ async def decide_next_action(
     # list-building setup), and native drafts while the kill switch is set
     # (the Sender stages nothing until sending resumes).
     email = getattr(getattr(config, "channels", None), "email", None)
-    native_paused = (summary.get("sending_paused")
-                     and getattr(email, "provider", "") != "instantly")
+    native_paused = summary.get("sending_paused") and getattr(email, "provider", "") != "instantly"
     # A native send phase held by unread replies (an inbox Sellbird can't
     # read) deploys nothing either; choosing it every cycle starved the
     # Scout and Writer until the inbox was fixed.
     read_held = summary.get("sends_held") and getattr(email, "provider", "") != "instantly"
-    held = (legacy_sending_held(config) or native_paused or read_held
-            or not getattr(email, "enabled", True))
+    held = (
+        legacy_sending_held(config)
+        or native_paused
+        or read_held
+        or not getattr(email, "enabled", True)
+    )
     deployable = 0 if held else draft_campaigns
 
     if deployable > 0:
@@ -224,7 +242,7 @@ async def _run_agents(tasks: list) -> dict:
             asyncio.gather(*[t[1] for t in tasks], return_exceptions=True),
             timeout=CYCLE_TIMEOUT_SECONDS,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.error(
             f"Cycle timed out after {CYCLE_TIMEOUT_SECONDS}s with "
             f"{[t[0] for t in tasks]} still running — cancelled, "
@@ -232,7 +250,8 @@ async def _run_agents(tasks: list) -> dict:
         )
         results = []
     outcomes = {}
-    for (name, _), result in zip(tasks, results):
+    # After a timeout there are no results at all, so nothing is recorded.
+    for (name, _), result in zip(tasks, results, strict=False):
         if isinstance(result, asyncio.CancelledError):
             raise result
         if isinstance(result, Exception):
@@ -249,7 +268,7 @@ async def _interruptible_sleep(seconds: float, stop_event: asyncio.Event) -> boo
     try:
         await asyncio.wait_for(stop_event.wait(), timeout=seconds)
         return True
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return False
 
 
@@ -310,11 +329,11 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
     logger.info("Database initialized.")
 
     # Import agents here to avoid circular imports
-    from sellbird.agents.scout import Scout
-    from sellbird.agents.writer import Writer
-    from sellbird.agents.sender import Sender
-    from sellbird.agents.handler import Handler
     from sellbird.agents.analyst import Analyst
+    from sellbird.agents.handler import Handler
+    from sellbird.agents.scout import Scout
+    from sellbird.agents.sender import Sender
+    from sellbird.agents.writer import Writer
 
     scout = Scout(brain, state, config, env)
     writer = Writer(brain, state, config, env)
@@ -399,8 +418,10 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
 
             # 4. Decide what to do (in quiet hours: only read replies and send)
             if send_only:
-                logger.info("Quiet hours: reading replies, then sending what's due "
-                            "in recipients' own time zones.")
+                logger.info(
+                    "Quiet hours: reading replies, then sending what's due "
+                    "in recipients' own time zones."
+                )
                 summary = {}
                 action = "quiet_hours_send"
             else:
@@ -412,8 +433,9 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # Handler is always safe to run alongside other agents
             tasks = []
             # An auto-reply handed to you was open until now: keep reading for it.
-            has_open_convos = (summary.get("open_conversations", 0)
-                               + summary.get("auto_reply_handoffs", 0)) > 0
+            has_open_convos = (
+                summary.get("open_conversations", 0) + summary.get("auto_reply_handoffs", 0)
+            ) > 0
 
             if action == "prospect":
                 tasks.append(("prospect", scout.run()))
@@ -453,8 +475,7 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # didn't stop being usable meanwhile. Otherwise a reply may be
             # unread, so its stop-on-reply hasn't run: queued emails wait.
             if send_tasks:
-                unread = [n for n, _ in tasks
-                          if n in REPLY_READERS and outcomes.get(n) is not True]
+                unread = [n for n, _ in tasks if n in REPLY_READERS and outcomes.get(n) is not True]
                 paused = brain.paused_reason
                 if paused or unread:
                     reason = paused or "replies couldn't all be read and handled."
@@ -462,11 +483,14 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
                         f"Not sending this cycle: {reason} Queued emails wait "
                         "until replies can be read again."
                     )
-                    held = send_hold_reason(unread, paused, getattr(handler, "last_read_problem", ""))
+                    held = send_hold_reason(
+                        unread, paused, getattr(handler, "last_read_problem", "")
+                    )
                     if held is not None:
                         await record_send_phase(state, held)
                 else:
-                    await record_send_phase(state, send_hold_reason([], "", ""))
+                    # Sending runs this cycle: clear any earlier hold note.
+                    await record_send_phase(state, "")
                     await _run_agents([(name, run()) for name, run in send_tasks])
 
             # 6. Log the action (best-effort; never kills the loop)
@@ -479,6 +503,7 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # person approved and the consent check allows. Off unless turned on.
             try:
                 from sellbird import texting
+
                 texts = await asyncio.wait_for(texting.tick(state, config), timeout=120)
                 if any(texts.values()):
                     logger.info(f"Texts: {texts}")
@@ -489,10 +514,18 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # terms when a check is due. Nothing runs until a term is watched.
             try:
                 from sellbird import mentions
+
                 seen = await asyncio.wait_for(mentions.tick(state, config), timeout=300)
                 if seen:
-                    logger.info(f"Mentions: {seen.get('found', 0)} new from {seen.get('searches', 0)} searches."
-                                + (f" Problems: {'; '.join(seen['problems'])}" if seen.get("problems") else ""))
+                    logger.info(
+                        f"Mentions: {seen.get('found', 0)} new from "
+                        f"{seen.get('searches', 0)} searches."
+                        + (
+                            f" Problems: {'; '.join(seen['problems'])}"
+                            if seen.get("problems")
+                            else ""
+                        )
+                    )
             except Exception as e:
                 logger.warning(f"Mentions: this cycle's check failed: {type(e).__name__}")
 
@@ -500,9 +533,12 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # cycle, or the dashboard since the last one, has queued.
             try:
                 from sellbird.events import deliver_pending
+
                 sent = await asyncio.wait_for(deliver_pending(config, state), timeout=120)
                 if sent["delivered"] or sent["failed"]:
-                    logger.info(f"Events: {sent['delivered']} delivered, {sent['failed']} to retry.")
+                    logger.info(
+                        f"Events: {sent['delivered']} delivered, {sent['failed']} to retry."
+                    )
             except Exception as e:
                 logger.warning(f"Events: delivery pass failed: {type(e).__name__}")
 
@@ -540,8 +576,8 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
 
 def _needs_setup() -> bool:
     """Check if Sellbird needs first-time setup."""
+    from sellbird.config import ConfigFileNotFoundError, _find_config_file
     from sellbird.paths import PROJECT_ROOT
-    from sellbird.config import _find_config_file, ConfigFileNotFoundError
 
     env_file = PROJECT_ROOT / ".env"
 
@@ -558,7 +594,9 @@ def _needs_setup() -> bool:
 
     try:
         import yaml
+
         from sellbird.textio import read_user_text
+
         config = yaml.safe_load(read_user_text(config_file))
         if not isinstance(config, dict):
             return True
@@ -603,6 +641,7 @@ def main():
             sys.exit(1)
         print("\n  First time running Sellbird? Let's get you set up.\n")
         from sellbird.setup import run_setup
+
         asyncio.run(run_setup())
         return
 
@@ -611,8 +650,10 @@ def main():
     lock = hold_loop_lock(LOCK_FILE)
     if lock is None:
         running = read_pid()
-        print(f"Sellbird is already running{f' (pid {running})' if running else ''}. "
-              "Stop it first, from the dashboard or with Ctrl+C in its terminal.")
+        print(
+            f"Sellbird is already running{f' (pid {running})' if running else ''}. "
+            "Stop it first, from the dashboard or with Ctrl+C in its terminal."
+        )
         sys.exit(1)
     write_pid_file()
     try:
@@ -626,5 +667,6 @@ def main():
 
 if __name__ == "__main__":
     from sellbird.textio import utf8_stdio
+
     utf8_stdio()
     main()

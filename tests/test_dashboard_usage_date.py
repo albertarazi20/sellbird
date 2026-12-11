@@ -9,7 +9,6 @@ import pytest
 
 import sellbird.dashboard as dash
 from sellbird.state import StateManager
-from tests.test_dashboard_signals import client  # noqa: F401
 
 
 @pytest.mark.parametrize("offset", [-1, 1])
@@ -20,8 +19,7 @@ def test_stats_use_local_day_when_sqlite_utc_day_differs(client, monkeypatch, of
         local_day = utc_day + timedelta(days=offset)
         db.executemany(
             "INSERT INTO usage_log (id, date, claude_calls, codex_calls) VALUES (?, ?, ?, ?)",
-            [("utc", utc_day.isoformat(), 91, 92),
-             ("local", local_day.isoformat(), 3, 7)],
+            [("utc", utc_day.isoformat(), 91, 92), ("local", local_day.isoformat(), 3, 7)],
         )
 
     class LocalDate(date):

@@ -89,10 +89,18 @@ select = [
     "UP",     # pyupgrade: modern syntax for the supported Pythons
     "ASYNC",  # blocking calls inside async code
 ]
+# ASYNC109 asks async functions not to take a `timeout` and to leave deadlines to
+# callers' asyncio.timeout(). Sellbird's are deliberate: storage.connect's is
+# sqlite's busy timeout on a Protocol that extensions implement, and brain/codex
+# deadlines also cover killing a hung CLI process, which a cancelled await would
+# leave running. It flags no bug here, so it isn't part of the rule set.
+ignore = ["ASYNC109"]
 
 [tool.mypy]
 python_version = "3.11"
 files = ["sellbird", "harvey", "scripts"]
+# Hand-written stubs for packages that ship none (pystray, PyObjC).
+mypy_path = "typings"
 check_untyped_defs = true
 warn_redundant_casts = true
 warn_unused_ignores = true

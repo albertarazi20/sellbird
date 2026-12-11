@@ -15,30 +15,54 @@ import logging
 import random
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
+from sellbird import extensions
 from sellbird.brain import Brain
 from sellbird.config import (
-    SellbirdConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
-    compliance_of, live_do_not_contact, operator_timezone, send_window_of,
+    EnvConfig,
+    SellbirdConfig,
+    cold_daily_cap,
+    compliance_footer_lines,
+    compliance_notice,
+    compliance_of,
+    live_do_not_contact,
+    operator_timezone,
+    send_window_of,
 )
-from sellbird import extensions
+from sellbird.email_style import style_problems
 from sellbird.gate import autopilot_review, do_not_contact_match, pre_send_check
-from sellbird.send_hooks import NO_HEADERS_HOLD, SendCheck, SendHookError, extra_headers, first_verdict
-from sellbird.send_window import in_window, next_send_time, recipient_country, recipient_zone
 from sellbird.integrations.instantly import InstantlyClient
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS, get_mail_provider
 from sellbird.integrations.precleared import (
-    UNKNOWN_ATTEMPTS, UNKNOWN_RETRY_AFTER, PreclearedClient, clear_hold, record_hold,
+    UNKNOWN_ATTEMPTS,
+    UNKNOWN_RETRY_AFTER,
+    PreclearedClient,
+    clear_hold,
+    record_hold,
 )
 from sellbird.integrations.signature import signature_problem
-from sellbird.email_style import style_problems
 from sellbird.mailboxes import Inboxes, load_inboxes
+from sellbird.send_hooks import (
+    NO_HEADERS_HOLD,
+    SendCheck,
+    SendHookError,
+    extra_headers,
+    first_verdict,
+)
+from sellbird.send_window import in_window, next_send_time, recipient_country, recipient_zone
 from sellbird.sending_mode import SIGNATURE_HOLD_PREFIX, sync_sending_mode
 from sellbird.state import (
-    AUTOPILOT_OFF_REASON, COLLEAGUE_REPLIED, HAND_SENT_REASON, HELD_FOR_REVIEW,
-    MANUAL_SEND_KEY, MAYBE_SENT_PREFIX, MOVED_BACK_PREFIXES, RECHECK_PREFIX,
-    UNKNOWN_HOLD_PREFIX, StateManager,
+    AUTOPILOT_OFF_REASON,
+    COLLEAGUE_REPLIED,
+    HAND_SENT_REASON,
+    HELD_FOR_REVIEW,
+    MANUAL_SEND_KEY,
+    MAYBE_SENT_PREFIX,
+    MOVED_BACK_PREFIXES,
+    RECHECK_PREFIX,
+    UNKNOWN_HOLD_PREFIX,
+    StateManager,
 )
 
 # A follow-up waits at least this long after the email it follows went out,
@@ -84,7 +108,7 @@ SENDABLE_EMAIL_STATUSES_WITH_RISKY = {"verified", "risky"}
 
 def _utcnow() -> datetime:
     """Naive UTC now, as the outbox stores times. Tests pin it."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _local_now() -> datetime:
@@ -111,7 +135,7 @@ class Sender:
         # per run; None outside a run. Tests pass a SecretStore for extra inboxes.
         self.inboxes: Inboxes | None = None
         self.secrets = None
-        self._inbox_providers: dict = {}   # extra inboxes' providers, kept across cycles
+        self._inbox_providers: dict = {}  # extra inboxes' providers, kept across cycles
         # Optional per-recipient compliance check; None unless enabled.
         self.precleared = PreclearedClient.from_config(config, env)
         # Domains whose check failed since Precleared last answered. Kept
@@ -129,13 +153,11 @@ class Sender:
 
     @property
     def is_native(self) -> bool:
-        return (
-            self.config.channels.email.provider in NATIVE_PROVIDERS
-            and self.provider is not None
-        )
+        return self.config.channels.email.provider in NATIVE_PROVIDERS and self.provider is not None
 
-    async def _send_zone(self, prospect, country: str = "", given: str = "",
-                         names: tuple[str, str] = ("", "")) -> str:
+    async def _send_zone(
+        self, prospect, country: str = "", given: str = "", names: tuple[str, str] = ("", "")
+    ) -> str:
         """The time zone this recipient's send window is in: their own when
         it can be told (with recipient_timezone on), otherwise the zone in
         usage.quiet_hours, as before. ``country`` is the recipient's country
@@ -149,14 +171,16 @@ class Sender:
                 # not only on the one that asked it.
                 company, name = names
                 country = await self.precleared.known_country(
-                    prospect.email, self.state, given, company=company, name=name)
+                    prospect.email, self.state, given, company=company, name=name
+                )
             zone = await recipient_zone(self.state, prospect, self.config, country)
             if zone:
                 return zone
         return operator_timezone(self.config)
 
-    async def _zone_or_default(self, prospect, country: str = "", given: str = "",
-                               names: tuple[str, str] = ("", "")) -> str:
+    async def _zone_or_default(
+        self, prospect, country: str = "", given: str = "", names: tuple[str, str] = ("", "")
+    ) -> str:
         """_send_zone, but a failure to work the zone out falls back to
         usage.quiet_hours.timezone for this one email instead of stopping
         the whole drain (replies included)."""
@@ -165,7 +189,8 @@ class Sender:
         except Exception as e:
             logger.warning(
                 f"Sender: couldn't work out the time zone for "
-                f"{getattr(prospect, 'email', '?')}, using quiet_hours.timezone: {e}")
+                f"{getattr(prospect, 'email', '?')}, using quiet_hours.timezone: {e}"
+            )
             return operator_timezone(self.config)
 
     async def _recipient_country(self, prospect) -> str:
@@ -178,7 +203,8 @@ class Sender:
         except Exception as e:
             logger.warning(
                 f"Sender: couldn't work out the country for "
-                f"{getattr(prospect, 'email', '?')}, leaving it to Precleared: {e}")
+                f"{getattr(prospect, 'email', '?')}, leaving it to Precleared: {e}"
+            )
             return ""
 
     async def _recipient_names(self, prospect) -> tuple[str, str]:
@@ -198,7 +224,8 @@ class Sender:
             except Exception as e:
                 logger.warning(
                     f"Sender: couldn't load the company for "
-                    f"{getattr(prospect, 'email', '?')}, using the prospect's own: {e}")
+                    f"{getattr(prospect, 'email', '?')}, using the prospect's own: {e}"
+                )
         company = company.strip() or (getattr(prospect, "company", "") or "").strip()
         name = ""
         if not getattr(prospect, "is_company_inbox", False):
@@ -209,11 +236,18 @@ class Sender:
 
     async def _has_cached_verdict(self, item: dict) -> bool:
         """Use the send loop's recipient facts when counting held email."""
+        precleared = self.precleared
+        if precleared is None:
+            return False  # no check, so no stored verdicts
         prospect = await self.state.get_prospect(item["prospect_id"])
         country = await self._recipient_country(prospect)
         company, name = await self._recipient_names(prospect)
-        return await self.precleared.cached(
-            item["to_email"], self.state, country, company=company, name=name) is not None
+        return (
+            await precleared.cached(
+                item["to_email"], self.state, country, company=company, name=name
+            )
+            is not None
+        )
 
     async def cold_due_in_window(self) -> bool:
         """Quiet hours: whether a cold email is due, inside its recipient's
@@ -235,26 +269,38 @@ class Sender:
             if not any(i.cold_left > 0 for i in inboxes.sendable()):
                 return False
         else:
-            if not self.provider.is_configured():
+            if self.provider is None or not self.provider.is_configured():
                 return False
-            midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-            if cold_daily_cap(email) - await self.state.count_outbox_sent_today(
-                    kind="sequence",
-                    since=midnight.astimezone(timezone.utc).replace(tzinfo=None).isoformat()) <= 0:
+            midnight = (
+                datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+            )
+            if (
+                cold_daily_cap(email)
+                - await self.state.count_outbox_sent_today(
+                    kind="sequence", since=midnight.astimezone(UTC).replace(tzinfo=None).isoformat()
+                )
+                <= 0
+            ):
                 return False
         now = _utcnow()
-        due_before = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        due_before = datetime.now(UTC).replace(tzinfo=None).isoformat()
         due = await self.state.get_outbox(
-            status="approved", due_before=due_before,
-            limit=QUIET_HOURS_SCAN, skip_unready_follow_ups=True, kind="sequence",
+            status="approved",
+            due_before=due_before,
+            limit=QUIET_HOURS_SCAN,
+            skip_unready_follow_ups=True,
+            kind="sequence",
         )
         if self.compliance_held and self.precleared is not None:
             # Match the drain's separate follow-up scan: waiting first emails
             # must not hide a cleared follow-up and prevent the loop waking.
             seen = {item["id"] for item in due}
             follow_ups = await self.state.get_outbox(
-                status="approved", due_before=due_before,
-                limit=QUIET_HOURS_SCAN, skip_unready_follow_ups=True, follow_ups_only=True,
+                status="approved",
+                due_before=due_before,
+                limit=QUIET_HOURS_SCAN,
+                skip_unready_follow_ups=True,
+                follow_ups_only=True,
             )
             due += [item for item in follow_ups if item["id"] not in seen]
         for item in due:
@@ -262,16 +308,20 @@ class Sender:
                 continue
             prospect = await self.state.get_prospect(item["prospect_id"])
             country = await self._recipient_country(prospect) if self.precleared is not None else ""
-            names = await self._recipient_names(prospect) if self.precleared is not None else ("", "")
+            names = (
+                await self._recipient_names(prospect) if self.precleared is not None else ("", "")
+            )
             if self.compliance_held and self.precleared is not None:
                 # New addresses wait for a drain outside quiet hours; a
                 # stored verdict still lets email go, as in the drain.
                 clearance = await self.precleared.cached(
-                    item["to_email"], self.state, country, company=names[0], name=names[1])
+                    item["to_email"], self.state, country, company=names[0], name=names[1]
+                )
                 if clearance is None or not clearance.allowed:
                     continue
             if prospect is not None and in_window(
-                    now, await self._zone_or_default(prospect, given=country, names=names), window):
+                now, await self._zone_or_default(prospect, given=country, names=names), window
+            ):
                 return True
         return False
 
@@ -318,7 +368,9 @@ class Sender:
     def _validate_sequence(self, campaign) -> bool:
         """Never deploy a broken or empty sequence."""
         if not campaign.sequence:
-            logger.error(f"Sender: Campaign '{campaign.name}' has no email sequence. Marking failed.")
+            logger.error(
+                f"Sender: Campaign '{campaign.name}' has no email sequence. Marking failed."
+            )
             return False
         for step in campaign.sequence:
             if not (step.subject or "").strip() or not (step.body or "").strip():
@@ -338,8 +390,10 @@ class Sender:
         """The prospects whose merge fields pass the autopilot review."""
         kept = []
         for p in prospects:
-            fields = " \n".join(str(v or "") for v in (
-                p.first_name, p.last_name, p.company, p.title, p.personalization_notes))
+            fields = " \n".join(
+                str(v or "")
+                for v in (p.first_name, p.last_name, p.company, p.title, p.personalization_notes)
+            )
             held = autopilot_review("", fields, self.config, recipient=p.email)
             if listed := do_not_contact_match(p.email, live_do_not_contact(self.config)):
                 held = [f"'{listed}' is on the do-not-contact list", *held]
@@ -370,17 +424,23 @@ class Sender:
             return
         # Instantly only deploys on autopilot, so nobody has read these
         # templates: what a planted instruction would add holds the campaign.
-        held = [f"step {s.step} {r}" for s in campaign.sequence
-                for r in autopilot_review(s.subject, s.body, self.config)]
+        held = [
+            f"step {s.step} {r}"
+            for s in campaign.sequence
+            for r in autopilot_review(s.subject, s.body, self.config)
+        ]
         if held:
             logger.warning(f"Sender: Instantly campaign '{campaign.name}' held for review: {held}")
             key = "instantly_review_hold:" + campaign.id
             if not await self.state.get_setting(key):
                 await self.state.set_setting(key, "1")
                 await self.state.log_action(
-                    action_type="escalation", agent="sender",
-                    details={"campaign_name": campaign.name,
-                             "reason": "campaign held: " + "; ".join(held)[:200]},
+                    action_type="escalation",
+                    agent="sender",
+                    details={
+                        "campaign_name": campaign.name,
+                        "reason": "campaign held: " + "; ".join(held)[:200],
+                    },
                 )
             return
 
@@ -427,8 +487,7 @@ class Sender:
         # 3. Add leads — validated, deduped, never-contacted, deliverable-only
         allow_risky = getattr(self.config.channels.email, "send_to_risky", False)
         sendable_email = (
-            SENDABLE_EMAIL_STATUSES_WITH_RISKY if allow_risky
-            else SENDABLE_EMAIL_STATUSES
+            SENDABLE_EMAIL_STATUSES_WITH_RISKY if allow_risky else SENDABLE_EMAIL_STATUSES
         )
         prospects = []
         seen_emails: set[str] = set()
@@ -500,7 +559,9 @@ class Sender:
             logger.info(f"Sender: Daily limit reached. Deferring campaign '{campaign.name}'.")
             return
         if len(prospects) > remaining:
-            logger.info(f"Sender: Capping leads from {len(prospects)} to {remaining} (daily limit).")
+            logger.info(
+                f"Sender: Capping leads from {len(prospects)} to {remaining} (daily limit)."
+            )
             prospects = prospects[:remaining]
 
         # Instantly fills these into the templates on its side, unseen:
@@ -572,8 +633,9 @@ class Sender:
         against the local date would shift the day by the UTC offset.
         """
         from sellbird import storage
+
         midnight = _local_now().replace(hour=0, minute=0, second=0, microsecond=0)
-        since = midnight.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+        since = midnight.astimezone(UTC).replace(tzinfo=None).isoformat()
         async with storage.connect(self.state.db_path) as db:
             async with db.execute(
                 "SELECT COUNT(*) FROM prospects "
@@ -618,8 +680,14 @@ class Sender:
             self.inboxes = None
 
     async def _load_inboxes(self) -> Inboxes:
-        return await load_inboxes(self.state, self.config, self.env, self.provider,
-                                  secrets=self.secrets, cache=self._inbox_providers)
+        return await load_inboxes(
+            self.state,
+            self.config,
+            self.env,
+            self.provider,
+            secrets=self.secrets,
+            cache=self._inbox_providers,
+        )
 
     def _render(self, text: str, prospect) -> str:
         """Fill merge variables. The pre-send gate rejects any leftovers."""
@@ -649,14 +717,11 @@ class Sender:
             return
 
         await sync_sending_mode(self.config, self.state)
-        require_approval = getattr(
-            self.config.channels.email, "require_approval", True
-        )
+        require_approval = getattr(self.config.channels.email, "require_approval", True)
         initial_status = "pending_review" if require_approval else "approved"
         allow_risky = getattr(self.config.channels.email, "send_to_risky", False)
         sendable_email = (
-            SENDABLE_EMAIL_STATUSES_WITH_RISKY if allow_risky
-            else SENDABLE_EMAIL_STATUSES
+            SENDABLE_EMAIL_STATUSES_WITH_RISKY if allow_risky else SENDABLE_EMAIL_STATUSES
         )
 
         staged = 0
@@ -681,7 +746,7 @@ class Sender:
                 skipped += 1
                 continue
             if await self.state.colleague_who_replied(prospect.id):
-                answered += 1     # their company already answered
+                answered += 1  # their company already answered
                 continue
             seen_emails.add(email)
 
@@ -692,7 +757,7 @@ class Sender:
             new_rows = 0
             for step in campaign.sequence:
                 if step.step > 1 and not getattr(self.config.channels.email, "follow_ups", True):
-                    continue    # first email only; a reply is still answered
+                    continue  # first email only; a reply is still answered
                 cumulative_days += max(0, step.delay_days)
                 send_at = now + timedelta(days=cumulative_days)
                 if window is not None:
@@ -706,7 +771,7 @@ class Sender:
                     body=self._render(step.body, prospect),
                     send_at=send_at.isoformat(),
                     status=initial_status,
-                    provider=self.provider.name,
+                    provider=self.provider.name if self.provider else "",
                     approved_by="" if require_approval else "autopilot",
                 )
                 if item_id:
@@ -782,10 +847,11 @@ class Sender:
                 return datetime.fromisoformat(str(value))
             except (TypeError, ValueError):
                 return None
+
         sent_at = _at(prev["sent_at"])
         if sent_at is None:
             return None
-        delay = await self.state.get_step_delay_days(item.get("campaign_id"), item["step"])
+        delay = await self.state.get_step_delay_days(item.get("campaign_id") or "", item["step"])
         if delay is None:  # campaign unknown: fall back to the planned spacing
             planned, prev_planned = _at(item["send_at"]), _at(prev["send_at"])
             gap = (planned - prev_planned) if planned and prev_planned else MIN_FOLLOW_UP_GAP
@@ -801,20 +867,27 @@ class Sender:
         await self.state.update_outbox_item(item["id"], send_at=ready_at.isoformat())
         return "wait"
 
-    async def _retry_later(self, item: dict, reason: str, after: timedelta = ADDRESS_RETRY_AFTER,
-                           prefix: str = RECHECK_PREFIX) -> datetime:
+    async def _retry_later(
+        self,
+        item: dict,
+        reason: str,
+        after: timedelta = ADDRESS_RETRY_AFTER,
+        prefix: str = RECHECK_PREFIX,
+    ) -> datetime:
         """Move a cold email back by ``after`` (ADDRESS_RETRY_AFTER unless
         said otherwise), saying why; return the new time. Sending it clears
         the note."""
         retry_at = _utcnow() + after
         await self.state.update_outbox_item(
-            item["id"], send_at=retry_at.isoformat(),
-            error=f"{prefix}{retry_at:%Y-%m-%d %H:%M} UTC: {reason}"[:300])
+            item["id"],
+            send_at=retry_at.isoformat(),
+            error=f"{prefix}{retry_at:%Y-%m-%d %H:%M} UTC: {reason}"[:300],
+        )
         return retry_at
 
     async def _blocked(self, item: dict, prospect, allow_risky: bool) -> tuple[str, str] | None:
         """Why this email must not go out, as (status, error), or None."""
-        await sync_sending_mode(self.config, self.state)   # "Turn off autopilot" counts at once
+        await sync_sending_mode(self.config, self.state)  # "Turn off autopilot" counts at once
         if prospect is None:
             return "failed", "prospect missing"
         # A suppressed address or domain is never emailed, whatever the kind.
@@ -841,33 +914,40 @@ class Sender:
         # phrases): a draft that breaks them waits for an edit instead of
         # going out. Length and shape were checked when it was written, so an
         # edit you made on purpose isn't second-guessed here.
-        style = style_problems(item["subject"], item["body"],
-                               kind="reply" if item["kind"] == "reply" else "cold",
-                               names=_names(prospect), shape=False)
+        style = style_problems(
+            item["subject"],
+            item["body"],
+            kind="reply" if item["kind"] == "reply" else "cold",
+            names=_names(prospect),
+            shape=False,
+        )
         if style:
             logger.warning(f"Sender: holding email to {item['to_email']}: {style}")
             return "pending_review", (HELD_FOR_REVIEW + "the email " + "; ".join(style))[:300]
         gate = pre_send_check(
-            item["to_email"], item["subject"], self._outgoing_body(item),
-            prospect=prospect, allow_risky=allow_risky, kind=item["kind"],
+            item["to_email"],
+            item["subject"],
+            self._outgoing_body(item),
+            prospect=prospect,
+            allow_risky=allow_risky,
+            kind=item["kind"],
             postal_address=compliance_of(self.config).postal_address,
             do_not_contact=live_do_not_contact(self.config),
         )
         if not gate:
-            logger.warning(
-                f"Sender: gate blocked email to {item['to_email']}: "
-                f"{gate.reasons}"
-            )
+            logger.warning(f"Sender: gate blocked email to {item['to_email']}: {gate.reasons}")
             return "failed", "gate: " + "; ".join(gate.reasons)[:300]
-        if (item.get("approved_by") == "autopilot"
-                and getattr(self.config.channels.email, "require_approval", True)):
+        if item.get("approved_by") == "autopilot" and getattr(
+            self.config.channels.email, "require_approval", True
+        ):
             # Autopilot approved it, and autopilot has since been turned off.
             return "pending_review", AUTOPILOT_OFF_REASON
         if item.get("approved_by") != "you":
             # Nobody approved this one (autopilot): what a planted
             # instruction would add sends it back to you instead.
-            held = autopilot_review(item["subject"], self._outgoing_body(item), self.config,
-                                    recipient=item["to_email"])
+            held = autopilot_review(
+                item["subject"], self._outgoing_body(item), self.config, recipient=item["to_email"]
+            )
             if held:
                 logger.warning(f"Sender: holding email to {item['to_email']} for review: {held}")
                 return "pending_review", (HELD_FOR_REVIEW + "; ".join(held))[:300]
@@ -875,8 +955,9 @@ class Sender:
         # check, so they can only hold or cancel, never let through.
         rules = extensions.registry().send_rules
         if rules:
-            verdict = await first_verdict(rules, SendCheck(
-                item=item, prospect=prospect, config=self.config, state=self.state))
+            verdict = await first_verdict(
+                rules, SendCheck(item=item, prospect=prospect, config=self.config, state=self.state)
+            )
             if verdict:
                 logger.info(f"Sender: {verdict[1]} ({item['to_email']})")
                 return verdict
@@ -892,21 +973,26 @@ class Sender:
         # Several inboxes: each email is routed to its thread's inbox. One
         # inbox (the main mailbox only): exactly as before.
         inboxes = loaded if loaded.several else None
-        if inboxes is None and not self.provider.is_configured():
+        main = self.provider
+        if inboxes is None and (main is None or not main.is_configured()):
             logger.warning(
-                f"Sender: mail provider '{self.provider.name}' is not configured "
+                f"Sender: mail provider '{main.name if main else 'none'}' is not configured "
                 "yet — outbox is holding. See CLAUDE.md → provider setup."
             )
             return
         if inboxes is not None and not inboxes.sendable():
-            logger.warning("Sender: no inbox can send right now (each is paused or not "
-                           "connected) — outbox is holding. See `sellbird inboxes list`.")
+            logger.warning(
+                "Sender: no inbox can send right now (each is paused or not "
+                "connected) — outbox is holding. See `sellbird inboxes list`."
+            )
             return
         # Every email carries the configured logo, or none goes out: a
         # broken logo holds approved email rather than failing it.
         problem = signature_problem(self.config)
         if problem:
-            logger.warning(f"Sender: email signature can't be used ({problem}) — outbox is holding.")
+            logger.warning(
+                f"Sender: email signature can't be used ({problem}) — outbox is holding."
+            )
             await self.state.note_sends_held(f"{SIGNATURE_HOLD_PREFIX}{problem}")
             return
 
@@ -924,15 +1010,18 @@ class Sender:
         cold_cap = cold_daily_cap(self.config.channels.email)
         midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         cold_left = cold_cap - await self.state.count_outbox_sent_today(
-            kind="sequence",
-            since=midnight.astimezone(timezone.utc).replace(tzinfo=None).isoformat())
+            kind="sequence", since=midnight.astimezone(UTC).replace(tzinfo=None).isoformat()
+        )
 
-        now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        now = datetime.now(UTC).replace(tzinfo=None).isoformat()
         # In quiet hours only cold email can go, so only cold email is
         # fetched: replies due ahead of it can't fill the page.
         due = await self.state.get_outbox(
-            status="approved", due_before=now, limit=budget * 3,
-            skip_unready_follow_ups=True, kind="sequence" if self.cold_only else None,
+            status="approved",
+            due_before=now,
+            limit=budget * 3,
+            skip_unready_follow_ups=True,
+            kind="sequence" if self.cold_only else None,
         )
         # Cold emails held (by an unavailable compliance check, the cold
         # cap, a follow-up's spacing) stay approved and could fill the
@@ -940,9 +1029,15 @@ class Sender:
         # their own too and never wait behind them. Bounded: one extra
         # query of the same size.
         seen = {item["id"] for item in due}
-        unchecked = [] if self.cold_only else await self.state.get_outbox(
-            status="approved", due_before=now, limit=budget * 3,
-            exclude_kind="sequence",
+        unchecked = (
+            []
+            if self.cold_only
+            else await self.state.get_outbox(
+                status="approved",
+                due_before=now,
+                limit=budget * 3,
+                exclude_kind="sequence",
+            )
         )
         extra = [item for item in unchecked if item["id"] not in seen]
         if self.precleared is not None:
@@ -951,8 +1046,11 @@ class Sender:
             # which a stored verdict lets go out. Fetched on their own as well.
             seen.update(item["id"] for item in extra)
             follow_ups = await self.state.get_outbox(
-                status="approved", due_before=now, limit=budget * 3,
-                skip_unready_follow_ups=True, follow_ups_only=True,
+                status="approved",
+                due_before=now,
+                limit=budget * 3,
+                skip_unready_follow_ups=True,
+                follow_ups_only=True,
             )
             extra += [item for item in follow_ups if item["id"] not in seen]
         if extra:
@@ -998,12 +1096,15 @@ class Sender:
                 route = await inboxes.route(item)
                 if route.action == "cancel":
                     await self.state.update_outbox_item(
-                        item["id"], status="cancelled", error=route.reason)
+                        item["id"], status="cancelled", error=route.reason
+                    )
                     continue
                 if route.action == "hold":
                     inbox_waits[route.reason] = inbox_waits.get(route.reason, 0) + 1
                     continue
                 inbox = inboxes.get(route.mailbox_id)
+                if inbox is None:
+                    continue  # never: a "send" route names one of the loaded inboxes
                 if inbox.sent_this_cycle >= MAX_SENDS_PER_CYCLE:
                     continue
                 if item["kind"] == "sequence" and inbox.cold_left <= 0:
@@ -1013,14 +1114,18 @@ class Sender:
             elif item["kind"] == "sequence" and sent_cold >= cold_left:
                 held_cold += 1
                 continue
-            needs_check = self.precleared is not None and item["kind"] == "sequence"
+            if provider is None:
+                continue  # never: the main provider was checked above, a routed inbox is connected
+            checker = self.precleared if item["kind"] == "sequence" else None
+            needs_check = checker is not None
 
             prospect = await self.state.get_prospect(item["prospect_id"])
             blocked = await self._blocked(item, prospect, allow_risky)
             if blocked:
-                await self.state.update_outbox_item(
-                    item["id"], status=blocked[0], error=blocked[1])
+                await self.state.update_outbox_item(item["id"], status=blocked[0], error=blocked[1])
                 continue
+            if prospect is None:
+                continue  # never: _blocked fails an email whose prospect is missing
             order = await self._follow_up_order(item, prospect)
             if order == "wait":
                 continue
@@ -1034,35 +1139,43 @@ class Sender:
             names = await self._recipient_names(prospect) if needs_check else ("", "")
             # Cold email waits for the recipient's send window, however
             # late it was approved; replies don't.
-            if (window is not None and item["kind"] == "sequence"
-                    and await self._outside_window(
-                        item, await self._zone_or_default(prospect, given=country, names=names),
-                        window)):
+            if (
+                window is not None
+                and item["kind"] == "sequence"
+                and await self._outside_window(
+                    item, await self._zone_or_default(prospect, given=country, names=names), window
+                )
+            ):
                 outside_window += 1
                 continue
 
             # Optional compliance check (compliance.precleared): one per
             # address, before the first cold email. Replies are never checked.
             receipt_id = ""
-            if needs_check:
+            if checker is not None:
                 company, name = names
                 # A stored verdict still counts once checks are paused, so
                 # people already cleared keep getting their follow-ups; only
                 # new addresses wait for the next cycle.
-                clearance = await self.precleared.cached(
-                    item["to_email"], self.state, country, company=company, name=name)
-                if clearance is None and (compliance_paused
-                                          or check_seconds > CHECK_SECONDS_PER_CYCLE):
+                clearance = await checker.cached(
+                    item["to_email"], self.state, country, company=company, name=name
+                )
+                if clearance is None and (
+                    compliance_paused or check_seconds > CHECK_SECONDS_PER_CYCLE
+                ):
                     waiting_on_check += 1
                     continue
                 address = (item["to_email"] or "").strip().lower()
                 if clearance is None and address in failed_addresses:
-                    await self._retry_later(item, "the check failed for this address earlier this cycle")
+                    await self._retry_later(
+                        item, "the check failed for this address earlier this cycle"
+                    )
                     continue
                 if clearance is None:
                     started = time.monotonic()
-                    clearance = await self.precleared.check(
-                        item["to_email"], self.state, country, company=company, name=name)
+                    clearance = await checker.check(
+                        item["to_email"], self.state, country, company=company, name=name
+                    )
                     check_seconds += time.monotonic() - started
                 if clearance.held and not clearance.pause_checks:
                     # Possibly about this address alone: move its email back,
@@ -1108,9 +1221,14 @@ class Sender:
                     # adds the company's location. The note says what would
                     # settle it. The first retry is soon, for a passing
                     # problem; later ones leave time to fix the config.
-                    after = ADDRESS_RETRY_AFTER if clearance.unknown_attempts <= 1 else UNKNOWN_RETRY_AFTER
+                    after = (
+                        ADDRESS_RETRY_AFTER
+                        if clearance.unknown_attempts <= 1
+                        else UNKNOWN_RETRY_AFTER
+                    )
                     retry_at = await self._retry_later(
-                        item, clearance.reason, after=after, prefix=UNKNOWN_HOLD_PREFIX)
+                        item, clearance.reason, after=after, prefix=UNKNOWN_HOLD_PREFIX
+                    )
                     unknown_held += 1
                     logger.warning(
                         f"Sender: Precleared couldn't settle {item['to_email']} "
@@ -1125,7 +1243,8 @@ class Sender:
                         # UNKNOWN_ATTEMPTS answers of unknown on the same facts.
                         verdict = f"unknown after {clearance.unknown_attempts} checks"
                     await self.state.update_outbox_item(
-                        item["id"], status="failed",
+                        item["id"],
+                        status="failed",
                         error=f"precleared: {verdict}: {clearance.reason}"[:300],
                     )
                     logger.warning(
@@ -1136,8 +1255,12 @@ class Sender:
                 receipt_id = clearance.receipt_id
                 # Precleared found where the recipient is, and nothing else
                 # had: their own window applies from now on.
-                if (window is not None and window.recipient_timezone and clearance.country
-                        and not prospect.timezone):
+                if (
+                    window is not None
+                    and window.recipient_timezone
+                    and clearance.country
+                    and not prospect.timezone
+                ):
                     zone = await self._zone_or_default(prospect, clearance.country)
                     if zone and await self._outside_window(item, zone, window):
                         outside_window += 1
@@ -1156,35 +1279,42 @@ class Sender:
             prospect = await self.state.get_prospect(item["prospect_id"])
             blocked = await self._blocked(item, prospect, allow_risky)
             if blocked:
-                await self.state.update_outbox_item(
-                    item["id"], status=blocked[0], error=blocked[1])
+                await self.state.update_outbox_item(item["id"], status=blocked[0], error=blocked[1])
                 continue
+            if prospect is None:
+                continue  # never: _blocked fails an email whose prospect is missing
 
             body = self._outgoing_body(item)
             try:
                 headers = extra_headers(extensions.registry().send_headers, item)
             except SendHookError as e:
                 logger.error(f"Sender: holding email to {item['to_email']}: {e}")
-                await self.state.update_outbox_item(item["id"], status="approved",
-                                                    error=f"held: {e}"[:300])
+                await self.state.update_outbox_item(
+                    item["id"], status="approved", error=f"held: {e}"[:300]
+                )
                 continue
             if headers and not getattr(provider, "carries_headers", False):
                 # Never send it without them: it waits for an inbox that can.
-                await self.state.update_outbox_item(item["id"], status="approved",
-                                                    error=f"held: {NO_HEADERS_HOLD}")
+                await self.state.update_outbox_item(
+                    item["id"], status="approved", error=f"held: {NO_HEADERS_HOLD}"
+                )
                 continue
-            extra = {"headers": headers} if headers else {}
+            # Only a provider that carries headers is ever passed them.
+            header_kwargs = {"headers": headers} if headers else {}
             try:
                 result = await provider.send_email(
-                    item["to_email"], item["subject"], body,
+                    item["to_email"],
+                    item["subject"],
+                    body,
                     thread_ref=item.get("thread_ref", ""),
                     in_reply_to=item.get("in_reply_to", ""),
-                    **extra,
+                    **header_kwargs,
                 )
             except Exception as e:
                 # It may have gone out before the error: never retry it.
                 await self.state.update_outbox_item(
-                    item["id"], status="failed",
+                    item["id"],
+                    status="failed",
                     error=f"{MAYBE_SENT_PREFIX}send error: {e}"[:300],
                 )
                 logger.warning(f"Sender: send to {item['to_email']} raised: {e}")
@@ -1216,12 +1346,19 @@ class Sender:
                 note_inbox = {"mailbox_id": inbox.id, "provider": provider.name}
             else:
                 note_inbox = {}
-            now_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+            now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
             # A note that the check moved it back no longer applies.
-            note = {"error": ""} if (item.get("error") or "").startswith(MOVED_BACK_PREFIXES) else {}
+            note = (
+                {"error": ""} if (item.get("error") or "").startswith(MOVED_BACK_PREFIXES) else {}
+            )
             await self.state.update_outbox_item(
-                item["id"], status="sent", sent_at=now_iso, body=body,
-                message_id=result.message_id, thread_ref=result.thread_ref, **note,
+                item["id"],
+                status="sent",
+                sent_at=now_iso,
+                body=body,
+                message_id=result.message_id,
+                thread_ref=result.thread_ref,
+                **note,
                 **note_inbox,
             )
             if prospect.status in ("new", "queued"):
@@ -1233,17 +1370,18 @@ class Sender:
                     convo = await self.state.get_conversation(item["conversation_id"])
                     if convo:
                         from sellbird.models.conversation import Message
-                        convo.thread.append(
-                            Message(sender="sellbird", content=item["body"])
-                        )
+
+                        convo.thread.append(Message(sender="sellbird", content=item["body"]))
                         await self.state.update_conversation(
                             convo.id, thread_json=convo.thread_json()
                         )
                 except Exception as e:
                     logger.debug(f"Sender: convo append failed: {e}")
             details = {
-                "to": item["to_email"], "step": item["step"],
-                "kind": item["kind"], "provider": provider.name,
+                "to": item["to_email"],
+                "step": item["step"],
+                "kind": item["kind"],
+                "provider": provider.name,
             }
             if inbox is not None:
                 details["from"] = inbox.address
@@ -1256,8 +1394,7 @@ class Sender:
             )
             logger.info(
                 f"Sender: sent step {item['step']} to {item['to_email']} "
-                f"via {provider.name}"
-                + (f" from {inbox.address}." if inbox is not None else ".")
+                f"via {provider.name}" + (f" from {inbox.address}." if inbox is not None else ".")
             )
             # Human-ish pacing BETWEEN sends (not after the last, and never
             # in tests where pacing is disabled).
@@ -1267,35 +1404,45 @@ class Sender:
         self.compliance_held = compliance_paused
         for reason, count in inbox_waits.items():
             logger.info(f"Sender: {count} email(s) wait: {reason}.")
-        if outside_window:
+        if outside_window and window is not None:
             logger.info(
                 f"Sender: {outside_window} cold email(s) wait for the recipient's "
-                f"send window ({window.start}-{window.end} their time).")
+                f"send window ({window.start}-{window.end} their time)."
+            )
         if unknown_held:
             logger.info(
                 f"Sender: {unknown_held} cold email(s) wait on a fact Precleared couldn't "
-                f"establish; the Outbox says what would settle each one.")
+                f"establish; the Outbox says what would settle each one."
+            )
         if self.precleared is not None:
             if hold is not None:
                 # The page read above stops at a few times the cycle's
                 # budget; count every cold email still waiting on the check:
                 # due with no stored verdict to go on, or moved back by it.
-                waiting_on_check = max(waiting_on_check, await self.state.count_due_cold_outbox(
-                    now, has_cached_verdict=self._has_cached_verdict,
-                    moved_back_prefix=RECHECK_PREFIX))
+                waiting_on_check = max(
+                    waiting_on_check,
+                    await self.state.count_due_cold_outbox(
+                        now,
+                        has_cached_verdict=self._has_cached_verdict,
+                        moved_back_prefix=RECHECK_PREFIX,
+                    ),
+                )
                 await record_hold(self.state, hold, waiting_on_check)
             elif answered:
                 await clear_hold(self.state)
         if held_cold and inboxes is not None:
-            logger.info(f"Sender: {held_cold} cold email(s) wait for their inbox's daily cap. "
-                        "Replies still go out. See `sellbird inboxes list`.")
+            logger.info(
+                f"Sender: {held_cold} cold email(s) wait for their inbox's daily cap. "
+                "Replies still go out. See `sellbird inboxes list`."
+            )
         elif held_cold:
             warmup = getattr(self.config.channels.email, "warmup", None)
             days = warmup.days_in() if warmup is not None else None
             if days is not None and cold_cap < max_daily:
                 logger.info(
                     f"Sender: warmup day {days}: {held_cold} cold email(s) wait; today's "
-                    f"cold cap is {cold_cap}. Replies still go out. See `sellbird warmup`.")
+                    f"cold cap is {cold_cap}. Replies still go out. See `sellbird warmup`."
+                )
             else:
                 logger.info(f"Sender: cold email cap reached for today ({cold_cap}).")
         if sent_cold:
@@ -1304,8 +1451,9 @@ class Sender:
             if notice:
                 logger.warning(f"Sender: {notice}")
         if sent:
-            logger.info(f"Sender: {sent} email(s) sent this cycle "
-                        f"({sent_today + sent}/{max_daily} today).")
+            logger.info(
+                f"Sender: {sent} email(s) sent this cycle ({sent_today + sent}/{max_daily} today)."
+            )
 
 
 def _names(prospect) -> list[str]:

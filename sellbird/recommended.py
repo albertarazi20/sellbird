@@ -29,18 +29,24 @@ class Service:
 # link: until then they are the service's plain sign-up page.
 SERVICES = {
     "trulyinbox": Service("TrulyInbox", "https://trulyinbox.com/?via=sellbird", affiliate=True),
-    "hunter": Service("Hunter", "https://hunter.io/users/sign_up"),  # TODO(affiliate): Hunter link, then affiliate=True
-    "dataforseo": Service("DataForSEO", "https://app.dataforseo.com/register"),  # TODO(affiliate): DataForSEO link, then affiliate=True
-    "zerobounce": Service("ZeroBounce", "https://www.zerobounce.net/members/signup"),  # TODO(affiliate): ZeroBounce link, then affiliate=True
+    "hunter": Service(
+        "Hunter", "https://hunter.io/users/sign_up"
+    ),  # TODO(affiliate): Hunter link, then affiliate=True
+    "dataforseo": Service(
+        "DataForSEO", "https://app.dataforseo.com/register"
+    ),  # TODO(affiliate): DataForSEO link, then affiliate=True
+    "zerobounce": Service(
+        "ZeroBounce", "https://www.zerobounce.net/members/signup"
+    ),  # TODO(affiliate): ZeroBounce link, then affiliate=True
     "reoon": Service("Reoon", "https://www.reoon.com/email-verifier/"),
 }
 
 # The free way each job is done with no account, where there is one.
 FREE = {
-    "businesses": "OpenStreetMap, built in: no account, no cost. Thin for trades that work from a van "
-                  "(roofers, plumbers), because it maps premises.",
-    "people": "Built in: Sellbird reads each company's own site for the owner and the address pattern. "
-              "No account, no cost.",
+    "businesses": "OpenStreetMap, built in: no account, no cost. Thin for trades that work from a "
+    "van (roofers, plumbers), because it maps premises.",
+    "people": "Built in: Sellbird reads each company's own site for the owner and the address "
+    "pattern. No account, no cost.",
 }
 
 # What each job is, the one service recommended for it, and why that one.
@@ -48,32 +54,32 @@ JOBS = {
     "warmup": {
         "label": "Warm up your mailbox",
         "service": "trulyinbox",
-        "why": "It warms a new mailbox before cold email and keeps it out of spam after, and Sellbird "
-               "reads its inbox rate to tell you when you are ready.",
+        "why": "It warms a new mailbox before cold email and keeps it out of spam after, and "
+        "Sellbird reads its inbox rate to tell you when you are ready.",
     },
     "verify": {
         "label": "Check addresses before sending",
         "service": "reoon",
-        "why": "The best free tier for cold-email checks: 600 a month. For Microsoft 365 and Google "
-               "Workspace domains that accept any address, add ZeroBounce too.",
+        "why": "The best free tier for cold-email checks: 600 a month. For Microsoft 365 and "
+        "Google Workspace domains that accept any address, add ZeroBounce too.",
     },
     "verify_catchall": {
         "label": "Check addresses at Microsoft 365 and Google Workspace domains",
         "service": "zerobounce",
-        "why": "The one that tells real addresses from fake ones at domains that accept everything. "
-               "100 free a month.",
+        "why": "The one that tells real addresses from fake ones at domains that accept "
+        "everything. 100 free a month.",
     },
     "businesses": {
         "label": "Find more businesses",
         "service": "dataforseo",
-        "why": "The most complete list of local businesses for the price: about $0.37 per 1,000, with "
-               "phone, rating and whether they have a website. $1 of free credit to try it.",
+        "why": "The most complete list of local businesses for the price: about $0.37 per 1,000, "
+        "with phone, rating and whether they have a website. $1 of free credit to try it.",
     },
     "people": {
         "label": "Find the right person at each one",
         "service": "hunter",
-        "why": "Its domain search learns a company's address pattern in one lookup, so Sellbird checks "
-               "one address instead of guessing. 25 searches a month free.",
+        "why": "Its domain search learns a company's address pattern in one lookup, so Sellbird "
+        "checks one address instead of guessing. 25 searches a month free.",
     },
 }
 
@@ -85,12 +91,12 @@ def link(service: str) -> str:
 
 
 def tag(service: str) -> str:
-    """"(affiliate link)" for a service whose link is one, else ''."""
+    """ "(affiliate link)" for a service whose link is one, else ''."""
     return AFFILIATE_TAG if SERVICES[service].affiliate else ""
 
 
 def tag_for_url(url: str) -> str:
-    """"(affiliate link)" when ``url`` is one of the affiliate links here."""
+    """ "(affiliate link)" when ``url`` is one of the affiliate links here."""
     return AFFILIATE_TAG if any(s.affiliate and s.url == url for s in SERVICES.values()) else ""
 
 
@@ -108,8 +114,10 @@ def disclosure() -> str:
     names = affiliates()
     if not names:
         return ""
-    return (f"{_names(names)} links in this project are affiliate links: the maintainer may earn a "
-            "commission, at no extra cost to you.")
+    return (
+        f"{_names(names)} links in this project are affiliate links: the maintainer may earn a "
+        "commission, at no extra cost to you."
+    )
 
 
 DISCLOSURE = disclosure()
@@ -119,8 +127,14 @@ def job(name: str) -> dict:
     """One job, with its service's name, link and whether it is an affiliate link."""
     entry = JOBS[name]
     service = SERVICES[entry["service"]]
-    return {"job": name, **entry, "name": service.name, "url": service.url,
-            "affiliate": service.affiliate, "free": FREE.get(name, "")}
+    return {
+        "job": name,
+        **entry,
+        "name": service.name,
+        "url": service.url,
+        "affiliate": service.affiliate,
+        "free": FREE.get(name, ""),
+    }
 
 
 def all_jobs() -> dict:

@@ -8,18 +8,17 @@ import shutil
 from pathlib import Path
 
 import yaml
-
 from pydantic import ValidationError
 
 from sellbird.brain import Brain
 from sellbird.config import COUNTRY_ALIASES, BrainConfig, normalize_prospect_country
 from sellbird.integrations.precleared import GET_KEY_URL, SENDER_COUNTRIES, create_free_key
+from sellbird.paths import PROJECT_ROOT
 from sellbird.state import StateManager
+from sellbird.textio import read_user_text
 
 logger = logging.getLogger("sellbird.setup")
 
-from sellbird.paths import PROJECT_ROOT
-from sellbird.textio import read_user_text
 ENV_FILE = PROJECT_ROOT / ".env"
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
 CONFIG_FILE = PROJECT_ROOT / "sellbird.yaml"
@@ -32,9 +31,9 @@ def _print_sellbird(message: str):
 
 def _print_step(step: int, total: int, title: str):
     """Print a step header."""
-    print(f"\n{'─'*60}")
+    print(f"\n{'─' * 60}")
     print(f"  Step {step}/{total}: {title}")
-    print(f"{'─'*60}")
+    print(f"{'─' * 60}")
 
 
 def _ask(prompt: str, default: str = "", required: bool = True, secret: bool = False) -> str:
@@ -46,7 +45,7 @@ def _ask(prompt: str, default: str = "", required: bool = True, secret: bool = F
             answer = reader(f"\n  → {prompt}{suffix}: ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\n\n  Setup cancelled.")
-            raise SystemExit(1)
+            raise SystemExit(1) from None
 
         if not answer and default:
             return default
@@ -63,7 +62,7 @@ def _ask_yes_no(prompt: str, default: bool = True) -> bool:
         answer = input(f"\n  → {prompt}{suffix}: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print("\n\n  Setup cancelled.")
-        raise SystemExit(1)
+        raise SystemExit(1) from None
 
     if not answer:
         return default
@@ -158,10 +157,14 @@ def _product_configured() -> bool:
         return False
     if not isinstance(data, dict):
         return False
-    persona = data.get("persona") if isinstance(data.get("persona"), dict) else {}
-    product = data.get("product") if isinstance(data.get("product"), dict) else {}
-    return (persona.get("company") not in (None, "", "Your Company")
-            and product.get("name") not in (None, "", "Your Product"))
+    raw_persona, raw_product = data.get("persona"), data.get("product")
+    persona = raw_persona if isinstance(raw_persona, dict) else {}
+    product = raw_product if isinstance(raw_product, dict) else {}
+    return persona.get("company") not in (None, "", "Your Company") and product.get("name") not in (
+        None,
+        "",
+        "Your Product",
+    )
 
 
 def _check_claude_cli() -> bool:
@@ -192,6 +195,7 @@ def _ask_brain_config() -> BrainConfig:
         provider = _ask("Which one? (claude/codex)", default="claude").lower()
         if provider == "codex":
             from sellbird.codex import CodexError, require_supported_platform
+
             try:
                 require_supported_platform()
             except CodexError as e:
@@ -202,6 +206,7 @@ def _ask_brain_config() -> BrainConfig:
         print("    (type claude or codex)")
     if provider == "codex":
         from sellbird.codex import SUGGESTED_MODEL
+
         print(f"    {SUGGESTED_MODEL} is the Codex model Sellbird has verified as text-only")
         print("    (no code-execution tools). Press Enter to use it, or type another.")
     while True:
@@ -218,6 +223,7 @@ def _ask_brain_config() -> BrainConfig:
 async def _test_instantly(api_key: str) -> bool:
     """Test the Instantly API key."""
     import httpx
+
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(
@@ -244,7 +250,7 @@ class SetupWizard:
 
     async def run(self):
         """Run the full interactive setup."""
-        print(f"""
+        print("""
 ╔══════════════════════════════════════════════════════════╗
 ║                                                          ║
 ║   Sellbird Setup Wizard                                  ║
@@ -332,7 +338,10 @@ class SetupWizard:
 
     async def _check_codex(self):
         from sellbird.codex import (
-            CODEX_INSTALL_HINT, CodexError, check_cli_version, check_native_auth,
+            CODEX_INSTALL_HINT,
+            CodexError,
+            check_cli_version,
+            check_native_auth,
         )
 
         print("\n  Checking Codex CLI...", end=" ")
@@ -352,7 +361,7 @@ class SetupWizard:
         except CodexError as e:
             print("✗ Not supported")
             _print_sellbird(str(e))
-            raise SystemExit(1)
+            raise SystemExit(1) from e
 
         print("  Checking Codex ChatGPT login...", end=" ")
         try:
@@ -361,7 +370,7 @@ class SetupWizard:
         except CodexError as e:
             print("✗ Not ready")
             _print_sellbird(str(e))
-            raise SystemExit(1)
+            raise SystemExit(1) from e
 
         # A real (subscription, not API-billed) call through the same
         # isolated runtime Sellbird uses for every prompt.
@@ -406,7 +415,9 @@ class SetupWizard:
         has_instantly = _ask_yes_no("Do you have an Instantly account?")
 
         if has_instantly:
-            api_key = _ask("Instantly API key (from Settings → Integrations; input hidden)", secret=True)
+            api_key = _ask(
+                "Instantly API key (from Settings → Integrations; input hidden)", secret=True
+            )
             self.env_vars["INSTANTLY_API_KEY"] = api_key
 
             # Test the key
@@ -462,7 +473,10 @@ class SetupWizard:
 
         if use_cloudflare:
             account_id = _ask("Cloudflare Account ID")
-            api_token = _ask("Cloudflare API Token (needs Browser Rendering - Edit permission; input hidden)", secret=True)
+            api_token = _ask(
+                "Cloudflare API Token (needs Browser Rendering - Edit permission; input hidden)",
+                secret=True,
+            )
             self.env_vars["CLOUDFLARE_ACCOUNT_ID"] = account_id
             self.env_vars["CLOUDFLARE_API_TOKEN"] = api_token
             _print_sellbird("Nice. I'll use Cloudflare for deep crawling during training.")
@@ -490,6 +504,7 @@ class SetupWizard:
             _print_sellbird("and learn everything I can about your product.\n")
 
             from sellbird.trainer import Trainer
+
             trainer = Trainer(brain_config=self.brain_config)
             self.config = await trainer.train(url, str(_config_file())) or {}
 
@@ -510,7 +525,7 @@ class SetupWizard:
         pricing = _ask("Pricing info", default="Contact for pricing")
 
         print("\n  Enter 3-5 key benefits (one per line, empty line to finish):")
-        benefits = []
+        benefits: list[str] = []
         while True:
             b = _ask(f"  Benefit {len(benefits) + 1}", required=False)
             if not b:
@@ -534,7 +549,9 @@ class SetupWizard:
         ).split(",")
         geography = [g.strip() for g in geography if g.strip()]
 
-        _print_sellbird("Now let's talk about your offer — what happens when someone's interested?\n")
+        _print_sellbird(
+            "Now let's talk about your offer — what happens when someone's interested?\n"
+        )
 
         primary_offer = _ask(
             "What's your main offer? (e.g., 'SaaS subscription at $99/mo', 'Marketing retainer')",
@@ -560,7 +577,9 @@ class SetupWizard:
         meeting_owner = ""
 
         if goal == "book_call":
-            has_calendar = _ask_yes_no("Do you have a calendar booking link (Calendly, Cal.com, etc.)?")
+            has_calendar = _ask_yes_no(
+                "Do you have a calendar booking link (Calendly, Cal.com, etc.)?"
+            )
             if has_calendar:
                 booking_url = _ask("Booking URL")
                 booking_method = "calendar_link"
@@ -643,24 +662,24 @@ class SetupWizard:
 
         # Usage limit
         print("  I track my own Claude usage so I don't eat your whole daily quota.")
-        usage_pct = _ask(
+        usage_answer = _ask(
             "Max % of daily Claude usage I can consume",
             default="80",
         )
         try:
-            usage_pct = min(100.0, max(1.0, float(usage_pct)))
+            usage_pct = min(100.0, max(1.0, float(usage_answer)))
         except ValueError:
             print("    (didn't catch that — using 80)")
             usage_pct = 80.0
 
         # Heartbeat interval
         print("\n  I wake up on a schedule to check for work.")
-        interval = _ask(
+        interval_answer = _ask(
             "How often should I check for work (minutes)?",
             default="15",
         )
         try:
-            interval = max(1, int(interval))
+            interval = max(1, int(interval_answer))
         except ValueError:
             print("    (didn't catch that — using 15)")
             interval = 15
@@ -672,12 +691,12 @@ class SetupWizard:
         timezone = _ask("Your timezone", default="America/New_York")
 
         # Daily send limit
-        daily_sends = _ask(
+        daily_sends_answer = _ask(
             "Max emails to send per day",
             default="50",
         )
         try:
-            daily_sends = max(1, int(daily_sends))
+            daily_sends = max(1, int(daily_sends_answer))
         except ValueError:
             print("    (didn't catch that — using 50)")
             daily_sends = 50
@@ -749,12 +768,15 @@ class SetupWizard:
         default_country = saved_country or ("GB" if uk_sender else "")
         codes = ", ".join(SENDER_COUNTRIES)
         while True:
-            country = _sender_country(_ask(
-                "Where is your business based? (two-letter code, e.g. GB or US"
-                + (")" if default_country else "; blank to skip)"),
-                default=default_country,
-                required=False,
-            ), strict=False)
+            country = _sender_country(
+                _ask(
+                    "Where is your business based? (two-letter code, e.g. GB or US"
+                    + (")" if default_country else "; blank to skip)"),
+                    default=default_country,
+                    required=False,
+                ),
+                strict=False,
+            )
             if country in SENDER_COUNTRIES:
                 break
             if not country:
@@ -780,7 +802,8 @@ class SetupWizard:
                 break
             # "no" answers "if they're all in one" but is also Norway's code.
             if answer.strip().lower() == "no" and not _ask_yes_no(
-                    "NO is Norway's code. Are your prospects all in Norway?", default=False):
+                "NO is Norway's code. Are your prospects all in Norway?", default=False
+            ):
                 prospects = ""
                 break
             try:
@@ -813,7 +836,8 @@ class SetupWizard:
                 _print_sellbird("Got your free key and saved it to .env.")
                 return
         key = _ask(
-            "Precleared API key (input hidden; Enter keeps your current key)" if has_key
+            "Precleared API key (input hidden; Enter keeps your current key)"
+            if has_key
             else "Precleared API key (input hidden; Enter to skip)",
             required=False,
             secret=True,
@@ -895,16 +919,16 @@ class SetupWizard:
                 existing["usage"] = self.config.get("usage", existing.get("usage", {}))
                 existing["brain"] = self.config["brain"]
                 if "LINKEDIN_EMAIL" in self.env_vars:
-                    existing.setdefault("channels", {}).setdefault("linkedin", {})["enabled"] = bool(
-                        self.env_vars["LINKEDIN_EMAIL"]
+                    existing.setdefault("channels", {}).setdefault("linkedin", {})["enabled"] = (
+                        bool(self.env_vars["LINKEDIN_EMAIL"])
                     )
                 if "channels" in self.config:
                     existing.setdefault("channels", {})
                     if "email" in self.config["channels"]:
                         existing["channels"].setdefault("email", {})
-                        existing["channels"]["email"]["max_daily_sends"] = (
-                            self.config["channels"]["email"].get("max_daily_sends", 50)
-                        )
+                        existing["channels"]["email"]["max_daily_sends"] = self.config["channels"][
+                            "email"
+                        ].get("max_daily_sends", 50)
                 if self.precleared:
                     _save_precleared(existing, self.precleared)
                 text = yaml.dump(existing, default_flow_style=False, sort_keys=False)
@@ -917,7 +941,7 @@ class SetupWizard:
 
     async def _print_summary(self):
         """Print final summary and next steps."""
-        print(f"""
+        print("""
 ╔══════════════════════════════════════════════════════════╗
 ║                                                          ║
 ║   Setup Complete!                                        ║
@@ -927,15 +951,20 @@ class SetupWizard:
 
         # Show what's configured
         checks = {
-            ("Codex CLI (ChatGPT plan)" if self.brain_config.provider == "codex"
-             else "Claude Code CLI"): (_check_codex_cli() if self.brain_config.provider == "codex"
-                                      else _check_claude_cli()),
+            (
+                "Codex CLI (ChatGPT plan)"
+                if self.brain_config.provider == "codex"
+                else "Claude Code CLI"
+            ): (
+                _check_codex_cli() if self.brain_config.provider == "codex" else _check_claude_cli()
+            ),
             "Instantly API": bool(self.env_vars.get("INSTANTLY_API_KEY")),
             "LinkedIn": bool(self.env_vars.get("LINKEDIN_EMAIL")),
             "Cloudflare Crawl": bool(self.env_vars.get("CLOUDFLARE_ACCOUNT_ID")),
             "Product trained": _product_configured(),
             "Cold-email check (Precleared)": bool(
-                self.config_saved and self.precleared and self.precleared.get("enabled")),
+                self.config_saved and self.precleared and self.precleared.get("enabled")
+            ),
         }
 
         for name, ok in checks.items():
@@ -975,11 +1004,14 @@ class SetupWizard:
 def _offer_connect() -> None:
     """Last step: offer to put Sellbird into the agents on this machine."""
     from sellbird import connect
+
     try:
         connect.offer(out=lambda line: print(f"  {line}" if line else ""))
     except Exception as e:  # never let this end the wizard badly
-        print(f"  Connecting your agent didn't work ({type(e).__name__}). "
-              "Run sellbird connect to try again.")
+        print(
+            f"  Connecting your agent didn't work ({type(e).__name__}). "
+            "Run sellbird connect to try again."
+        )
 
 
 async def run_setup():
@@ -993,5 +1025,6 @@ def main():
 
 if __name__ == "__main__":
     from sellbird.textio import utf8_stdio
+
     utf8_stdio()
     main()

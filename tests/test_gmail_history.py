@@ -18,11 +18,15 @@ from sellbird.integrations.gmail import GmailError, GmailProvider
 
 
 def message(mid, sender="person@example.test", body="Hello", labels=("INBOX",)):
-    return {"id": mid, "labelIds": list(labels), "payload": {
-        "mimeType": "text/plain",
-        "headers": [{"name": "From", "value": sender}],
-        "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()},
-    }}
+    return {
+        "id": mid,
+        "labelIds": list(labels),
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [{"name": "From", "value": sender}],
+            "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()},
+        },
+    }
 
 
 class FakeGmail:
@@ -75,7 +79,7 @@ async def test_first_read_is_full_then_only_what_changed():
     fake.messages = {"m1": message("m1"), "m2": message("m2", body="unsubscribe")}
     p = provider(fake)
     assert [m.provider_id for m in await p.get_replies()] == ["m1"]
-    assert fake.paths()[:2] == ["/profile", "/messages"]      # marker before the listing
+    assert fake.paths()[:2] == ["/profile", "/messages"]  # marker before the listing
     p.confirm_read()
 
     fake.calls.clear()
@@ -89,7 +93,7 @@ async def test_first_read_is_full_then_only_what_changed():
     p.confirm_read()
 
     fake.calls.clear()
-    fake.history["105"] = [{"historyId": "105"}]              # nothing new
+    fake.history["105"] = [{"historyId": "105"}]  # nothing new
     assert await p.get_replies() == []
     assert fake.paths() == ["/history"]
 
@@ -101,7 +105,7 @@ async def test_an_unconfirmed_read_is_read_again():
     fake.messages = {"m2": message("m2", body="stop")}
     p = provider(fake)
     await p.get_replies()
-    p.confirm_read()                                          # marker 100
+    p.confirm_read()  # marker 100
     fake.history = {"100": [{"history": [added("m2")], "historyId": "105"}]}
     assert [m.provider_id for m in await p.get_replies()] == ["m2"]
     # not confirmed: the handler stopped part-way
@@ -147,17 +151,24 @@ async def test_what_counts_as_an_inbox_reply():
     await p.get_replies()
     p.confirm_read()
     fake.messages = {
-        "mine": message("mine", labels=("SENT",)),                    # Sellbird's own email
+        "mine": message("mine", labels=("SENT",)),  # Sellbird's own email
         "draft": message("draft", labels=("DRAFT",)),
         "skipped": message("skipped", labels=("CATEGORY_UPDATES",)),  # never reached the inbox
-        "moved": message("moved", labels=("CATEGORY_UPDATES",)),     # later moved in
+        "moved": message("moved", labels=("CATEGORY_UPDATES",)),  # later moved in
         "reply": message("reply"),
     }
-    fake.history = {"100": [{"history": [
-        added("mine", "draft", "skipped", "reply"),
-        added("moved", key="labelsAdded", labels=["INBOX"]),
-        added("reply", key="labelsAdded", labels=["STARRED"]),
-    ], "historyId": "110"}]}
+    fake.history = {
+        "100": [
+            {
+                "history": [
+                    added("mine", "draft", "skipped", "reply"),
+                    added("moved", key="labelsAdded", labels=["INBOX"]),
+                    added("reply", key="labelsAdded", labels=["STARRED"]),
+                ],
+                "historyId": "110",
+            }
+        ]
+    }
     assert [m.provider_id for m in await p.get_replies()] == ["reply", "moved"]
 
 
@@ -168,17 +179,19 @@ async def test_history_pages_are_followed_and_bounded():
     p = provider(fake)
     await p.get_replies()
     p.confirm_read()
-    fake.history = {"100": [
-        {"history": [added("a")], "nextPageToken": "1", "historyId": "101"},
-        {"history": [added("b")], "historyId": "102"},
-    ]}
+    fake.history = {
+        "100": [
+            {"history": [added("a")], "nextPageToken": "1", "historyId": "101"},
+            {"history": [added("b")], "historyId": "102"},
+        ]
+    }
     assert [m.provider_id for m in await p.get_replies()] == ["a", "b"]
     p.confirm_read()
     # The first page's marker: a change made while paging is read again
     # next time rather than skipped (review of #66 follow-up).
     assert p._history_id == "101"
     fake.history["101"] = [{"history": [], "nextPageToken": "0", "historyId": "101"}]
-    with pytest.raises(GmailError):                           # a token that repeats
+    with pytest.raises(GmailError):  # a token that repeats
         await p.get_replies()
 
 
@@ -191,13 +204,14 @@ async def test_a_profile_that_cant_be_read_still_reads_the_week():
     p = provider(fake)
     assert [m.provider_id for m in await p.get_replies()] == ["m1"]
     p.confirm_read()
-    assert p._history_id is None                              # next cycle: the week again
+    assert p._history_id is None  # next cycle: the week again
 
 
 @pytest.mark.asyncio
 async def test_the_handler_confirms_only_a_complete_read(tmp_path):
     from sellbird.state import StateManager
-    from tests.test_outbox_native import FakeProvider, make_handler
+    from tests.helpers.outbox import FakeProvider, make_handler
+
     state = StateManager(str(tmp_path / "c.db"))
     await state.init_db()
     provider_ = FakeProvider()
@@ -213,7 +227,7 @@ async def test_the_handler_confirms_only_a_complete_read(tmp_path):
 async def test_a_message_deleted_before_it_was_read_doesnt_stall_sending():
     """It would be listed in every history read and fail every time."""
     fake = FakeGmail()
-    fake.messages = {"kept": message("kept")}                 # "gone" returns 404
+    fake.messages = {"kept": message("kept")}  # "gone" returns 404
     original = fake.__call__
 
     async def with_404(method, path, **kw):
@@ -221,6 +235,7 @@ async def test_a_message_deleted_before_it_was_read_doesnt_stall_sending():
             fake.calls.append((path, {}))
             return kw.get("not_found")
         return await original(method, path, **kw)
+
     p = provider(fake)
     p._request = with_404
     await p.get_replies()
@@ -234,8 +249,10 @@ async def test_an_unsubscribe_seen_only_in_history_stops_the_follow_up(monkeypat
     """The heartbeat, end to end: cycle 1 reads the week and confirms; cycle 2
     reads just the history, which carries an unsubscribe, and nothing sends."""
     import httpx
-    from tests.test_codex_e2e import Harness, _approved_item
-    from tests.test_gmail_send_outcomes import transport_provider
+
+    from tests.helpers.codex import Harness, approved_item
+    from tests.helpers.gmail import transport_provider
+
     harness = Harness(monkeypatch, tmp_path, provider="claude", model="")
     await harness.state.init_db()
     calls = []
@@ -251,14 +268,15 @@ async def test_an_unsubscribe_seen_only_in_history_stops_the_follow_up(monkeypat
             return httpx.Response(200, json={"history": [added("stop")], "historyId": "2"})
         if path.endswith("/messages/stop"):
             return httpx.Response(200, json=message("stop", "bob@beta.com", "unsubscribe"))
-        return httpx.Response(200, json={})                  # cycle 1: an empty week
+        return httpx.Response(200, json={})  # cycle 1: an empty week
+
     p = transport_provider(monkeypatch, respond)
     harness.mail.get_replies = p.get_replies
     harness.mail.confirm_read = p.confirm_read
     harness.mail.send_email = p.send_email
     await harness.run_cycles(1)
     assert p._history_id == "1"
-    await _approved_item(harness.state)                       # a follow-up to Bob, due now
+    await approved_item(harness.state)  # a follow-up to Bob, due now
     calls.clear()
     await harness.run_cycles(1)
     # history, the unsubscribe, and the week once more (search-index lag)
@@ -280,16 +298,16 @@ async def test_a_reply_the_search_index_hadnt_caught_up_with_is_still_read():
     fake = FakeGmail()
     fake.messages = {"late": message("late", body="unsubscribe")}
     p = provider(fake)
-    assert await p.get_replies() == []                        # index hasn't caught up
+    assert await p.get_replies() == []  # index hasn't caught up
     p.confirm_read()
-    fake.inbox = ["late"]                                     # it has now
-    fake.history = {"100": [{"historyId": "100"}]}            # nothing after the marker
+    fake.inbox = ["late"]  # it has now
+    fake.history = {"100": [{"historyId": "100"}]}  # nothing after the marker
     assert [m.provider_id for m in await p.get_replies()] == ["late"]
     p.confirm_read()
     fake.calls.clear()
     fake.history["100"] = [{"historyId": "100"}]
     await p.get_replies()
-    assert fake.paths() == ["/history"]                       # then history alone
+    assert fake.paths() == ["/history"]  # then history alone
 
 
 @pytest.mark.asyncio
@@ -300,33 +318,41 @@ async def test_a_reply_moved_back_into_the_inbox_is_judged_on_its_labels_now():
     p.confirm_read()
     fake.messages = {"r": message("r", body="stop", labels=("TRASH",))}
     fake.history = {"100": [{"history": [added("r")], "historyId": "101"}]}
-    assert await p.get_replies() == []                        # trashed before Sellbird looked
+    assert await p.get_replies() == []  # trashed before Sellbird looked
     p.confirm_read()
-    fake.messages["r"] = message("r", body="stop", labels=("INBOX",))   # moved back
-    fake.history["101"] = [{"history": [added("r", key="labelsAdded", labels=["INBOX"])],
-                            "historyId": "102"}]
+    fake.messages["r"] = message("r", body="stop", labels=("INBOX",))  # moved back
+    fake.history["101"] = [
+        {"history": [added("r", key="labelsAdded", labels=["INBOX"])], "historyId": "102"}
+    ]
     assert [m.provider_id for m in await p.get_replies()] == ["r"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["brain", "error"])
-async def test_the_handler_doesnt_confirm_when_a_reply_wasnt_handled(tmp_path, monkeypatch, failure):
+async def test_the_handler_doesnt_confirm_when_a_reply_wasnt_handled(
+    tmp_path, monkeypatch, failure
+):
     from sellbird.brain import BrainUnavailable
     from sellbird.integrations.mail_provider import InboundMessage
     from sellbird.state import StateManager
-    from tests.test_outbox_native import FakeProvider, make_handler, seed_prospect
+    from tests.helpers.outbox import FakeProvider, make_handler, seed_prospect
+
     state = StateManager(str(tmp_path / "u.db"))
     await state.init_db()
     await seed_prospect(state, email="jo@acme.com", status="contacted")
     provider_ = FakeProvider()
-    provider_.inbound = [InboundMessage(provider_id="x1", from_email="jo@acme.com",
-                                        subject="Re: hi", body="Tell me more")]
+    provider_.inbound = [
+        InboundMessage(
+            provider_id="x1", from_email="jo@acme.com", subject="Re: hi", body="Tell me more"
+        )
+    ]
     confirmed = []
     provider_.confirm_read = lambda: confirmed.append(True)
     handler = make_handler(state, provider_)
 
     async def boom(*a, **k):
         raise BrainUnavailable("model down") if failure == "brain" else ValueError("bad")
+
     monkeypatch.setattr(handler, "_process_reply", boom)
     assert await handler._run_native() is False
     assert confirmed == []
@@ -338,7 +364,9 @@ async def test_a_first_history_page_without_a_marker_is_an_error():
     p = provider(fake)
     await p.get_replies()
     p.confirm_read()
-    fake.history = {"100": [{"history": [], "nextPageToken": "1"}, {"history": [], "historyId": "999"}]}
+    fake.history = {
+        "100": [{"history": [], "nextPageToken": "1"}, {"history": [], "historyId": "999"}]
+    }
     with pytest.raises(GmailError):
         await p.get_replies()
 
@@ -348,7 +376,7 @@ async def test_a_failed_recheck_keeps_the_marker_and_tries_again():
     fake = FakeGmail()
     p = provider(fake)
     await p.get_replies()
-    p.confirm_read()                                          # marker 100, recheck due
+    p.confirm_read()  # marker 100, recheck due
     fake.history = {"100": [{"historyId": "100"}]}
     original = fake.__call__
 
@@ -356,15 +384,16 @@ async def test_a_failed_recheck_keeps_the_marker_and_tries_again():
         if path == "/messages":
             return None
         return await original(method, path, **kw)
+
     p._request = week_down
     with pytest.raises(GmailError):
         await p.get_replies()
-    p.confirm_read()                                          # nothing to confirm
+    p.confirm_read()  # nothing to confirm
     assert p._history_id == "100" and p._verify_week is True
     p._request = fake
     fake.calls.clear()
     await p.get_replies()
-    assert fake.paths() == ["/history", "/messages"]          # the recheck runs again
+    assert fake.paths() == ["/history", "/messages"]  # the recheck runs again
 
 
 @pytest.mark.asyncio
@@ -383,7 +412,7 @@ async def test_an_expired_marker_during_the_recheck_reads_the_week_and_rechecks_
 @pytest.mark.asyncio
 async def test_the_recheck_keeps_what_history_just_fetched_cached():
     fake = FakeGmail()
-    fake.messages = {"old": message("old")}                   # moved in, older than the week
+    fake.messages = {"old": message("old")}  # moved in, older than the week
     p = provider(fake)
     await p.get_replies()
     p.confirm_read()

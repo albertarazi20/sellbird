@@ -6,26 +6,43 @@ import pytest
 
 from sellbird.register import build_register, company_status, to_csv
 
-CO = {"id": "c1", "name": "Acme Forge", "domain": "acme.example", "industry": "forging company",
-      "location": "Springfield", "website": "https://acme.example", "created_at": "2026-01-02 10:00",
-      "source": "osm"}
+CO = {
+    "id": "c1",
+    "name": "Acme Forge",
+    "domain": "acme.example",
+    "industry": "forging company",
+    "location": "Springfield",
+    "website": "https://acme.example",
+    "created_at": "2026-01-02 10:00",
+    "source": "osm",
+}
 
 
 def p(email_status="verified", status="new", first="Nora", title="Managing Director"):
-    return {"company_id": "c1", "first_name": first, "last_name": "Vale", "title": title,
-            "email": "nora@acme.example", "email_status": email_status, "status": status}
+    return {
+        "company_id": "c1",
+        "first_name": first,
+        "last_name": "Vale",
+        "title": title,
+        "email": "nora@acme.example",
+        "email_status": email_status,
+        "status": status,
+    }
 
 
-@pytest.mark.parametrize("prospects,outbox,expect", [
-    ([p()], [{"status": "sent"}], "Emailed"),
-    ([p(status="replied")], [], "Replied"),
-    ([p()], [{"status": "approved", "send_at": "2026-01-05T04:00"}], "Approved"),
-    ([p()], [{"status": "pending_review"}], "Draft waiting"),
-    ([p()], [], "Ready"),
-    ([p("risky")], [], "Not contacted"),
-    ([p("invalid")], [], "Not contacted"),
-    ([p(status="lost")], [], "Not contacted"),
-])
+@pytest.mark.parametrize(
+    "prospects,outbox,expect",
+    [
+        ([p()], [{"status": "sent"}], "Emailed"),
+        ([p(status="replied")], [], "Replied"),
+        ([p()], [{"status": "approved", "send_at": "2026-01-05T04:00"}], "Approved"),
+        ([p()], [{"status": "pending_review"}], "Draft waiting"),
+        ([p()], [], "Ready"),
+        ([p("risky")], [], "Not contacted"),
+        ([p("invalid")], [], "Not contacted"),
+        ([p(status="lost")], [], "Not contacted"),
+    ],
+)
 def test_status_follows_what_sellbird_did(prospects, outbox, expect):
     assert company_status(CO, prospects, outbox, [], [])[0] == expect
 
@@ -56,11 +73,14 @@ def test_do_not_contact_says_only_what_it_knows():
 @pytest.mark.asyncio
 async def test_register_reads_the_live_do_not_contact_list(monkeypatch):
     import sellbird.register as register
+
     monkeypatch.setattr(register, "live_do_not_contact", lambda config: ["acme.example"])
     from sellbird.config import ComplianceConfig
+
     config = SimpleNamespace(
         icp=SimpleNamespace(industries=[], titles=[], hiring_signals=[]),
-        compliance=ComplianceConfig())
+        compliance=ComplianceConfig(),
+    )
 
     async def query_db(sql, params=()):
         return [CO] if "FROM companies" in sql else []
@@ -94,9 +114,12 @@ def test_do_not_contact_is_excluded_first():
 @pytest.mark.asyncio
 async def test_register_keeps_companies_without_contacts_and_is_spreadsheet_safe():
     config = SimpleNamespace(
-        icp=SimpleNamespace(industries=["forging company"], titles=["Managing Director"], hiring_signals=[]),
-        compliance=SimpleNamespace(do_not_contact=[]))
-    other = {**CO, "id": "c2", "name": "=HYPERLINK(\"x\")", "domain": "beta.example", "website": ""}
+        icp=SimpleNamespace(
+            industries=["forging company"], titles=["Managing Director"], hiring_signals=[]
+        ),
+        compliance=SimpleNamespace(do_not_contact=[]),
+    )
+    other = {**CO, "id": "c2", "name": '=HYPERLINK("x")', "domain": "beta.example", "website": ""}
 
     async def query_db(sql, params=()):
         if "FROM companies" in sql:
@@ -106,7 +129,7 @@ async def test_register_keeps_companies_without_contacts_and_is_spreadsheet_safe
         return []
 
     rows = await build_register(query_db, config)
-    assert [r["company"] for r in rows] == ["Acme Forge", "=HYPERLINK(\"x\")"]  # best fit first
+    assert [r["company"] for r in rows] == ["Acme Forge", '=HYPERLINK("x")']  # best fit first
     assert rows[0]["why_selected"].startswith("Found via osm; sector: forging company")
     assert rows[1]["status"] == "Not processed yet" and rows[1]["website"] == "https://beta.example"
     assert "'=HYPERLINK" in to_csv(rows)
@@ -124,12 +147,19 @@ def test_cli_writes_the_register(tmp_path, monkeypatch, capsys):
     db = tmp_path / "sellbird.db"
     asyncio.run(StateManager(db_path=str(db)).init_db())
     with sqlite3.connect(db) as c:
-        c.execute("INSERT INTO companies (id, name, domain, industry, location) "
-                  "VALUES ('c1', 'Acme Forge', 'acme.example', 'forging company', 'Springfield')")
+        c.execute(
+            "INSERT INTO companies (id, name, domain, industry, location) "
+            "VALUES ('c1', 'Acme Forge', 'acme.example', 'forging company', 'Springfield')"
+        )
     monkeypatch.setattr(sellbird_state, "DB_PATH", db)
-    monkeypatch.setattr(sellbird_config, "load_config", lambda *a, **k: SimpleNamespace(
-        icp=SimpleNamespace(industries=["forging company"], titles=[], hiring_signals=[]),
-        compliance=SimpleNamespace(do_not_contact=[])))
+    monkeypatch.setattr(
+        sellbird_config,
+        "load_config",
+        lambda *a, **k: SimpleNamespace(
+            icp=SimpleNamespace(industries=["forging company"], titles=[], hiring_signals=[]),
+            compliance=SimpleNamespace(do_not_contact=[]),
+        ),
+    )
     out = tmp_path / "register.csv"
     cmd_companies(SimpleNamespace(out=str(out)))
     text = out.read_text(encoding="utf-8-sig")

@@ -1,16 +1,16 @@
 """Extra coverage for the state layer: CRUD, dedup, analytics, robustness."""
 
+import asyncio
 import os
-import json
 
 import pytest
 import pytest_asyncio
 
-from sellbird.state import StateManager
-from sellbird.models.company import Company
-from sellbird.models.prospect import Prospect
 from sellbird.models.campaign import Campaign, EmailStep
+from sellbird.models.company import Company
 from sellbird.models.conversation import Conversation, Message
+from sellbird.models.prospect import Prospect
+from sellbird.state import StateManager
 
 
 @pytest_asyncio.fixture
@@ -23,22 +23,24 @@ async def state(tmp_path):
 
 # ── Init / schema ──
 
+
 @pytest.mark.asyncio
 async def test_init_db_is_idempotent(tmp_path):
     sm = StateManager(str(tmp_path / "test.db"))
     await sm.init_db()
     await sm.init_db()  # second call must not raise
-    assert os.path.exists(sm.db_path)
+    assert await asyncio.to_thread(os.path.exists, sm.db_path)
 
 
 @pytest.mark.asyncio
 async def test_init_db_creates_parent_dirs(tmp_path):
     sm = StateManager(str(tmp_path / "nested" / "dirs" / "test.db"))
     await sm.init_db()
-    assert os.path.exists(sm.db_path)
+    assert await asyncio.to_thread(os.path.exists, sm.db_path)
 
 
 # ── Companies ──
+
 
 @pytest.mark.asyncio
 async def test_get_company_by_id(state):
@@ -75,11 +77,17 @@ async def test_add_company_generates_id_when_missing(state):
 
 # ── Prospects ──
 
+
 @pytest.mark.asyncio
 async def test_get_prospect_by_id_roundtrips_bools(state):
     p = Prospect(
-        first_name="Jane", last_name="Doe", email="jane@x.com",
-        title="VP", email_verified=True, phone_verified=False, score=42,
+        first_name="Jane",
+        last_name="Doe",
+        email="jane@x.com",
+        title="VP",
+        email_verified=True,
+        phone_verified=False,
+        score=42,
     )
     pid = await state.add_prospect(p)
     fetched = await state.get_prospect(pid)
@@ -102,7 +110,9 @@ async def test_get_prospect_by_email_empty_string(state):
 @pytest.mark.asyncio
 async def test_prospect_exists_by_linkedin(state):
     p = Prospect(
-        first_name="Jane", last_name="Doe", title="VP",
+        first_name="Jane",
+        last_name="Doe",
+        title="VP",
         linkedin_url="https://linkedin.com/in/janedoe",
     )
     await state.add_prospect(p)
@@ -114,12 +124,8 @@ async def test_prospect_exists_by_linkedin(state):
 async def test_prospect_exists_name_company_case_insensitive(state):
     p = Prospect(first_name="Jane", last_name="Doe", title="VP", company="Acme Corp")
     await state.add_prospect(p)
-    assert await state.prospect_exists(
-        first_name="JANE", last_name="doe", company="ACME corp"
-    )
-    assert not await state.prospect_exists(
-        first_name="Jane", last_name="Doe", company="Other Co"
-    )
+    assert await state.prospect_exists(first_name="JANE", last_name="doe", company="ACME corp")
+    assert not await state.prospect_exists(first_name="Jane", last_name="Doe", company="Other Co")
 
 
 @pytest.mark.asyncio
@@ -142,7 +148,9 @@ async def test_add_prospect_same_id_is_ignored(state):
 async def test_count_prospects_by_status(state):
     await state.add_prospect(Prospect(first_name="A", last_name="A", title="T", email="a@x.com"))
     await state.add_prospect(Prospect(first_name="B", last_name="B", title="T", email="b@x.com"))
-    pid = await state.add_prospect(Prospect(first_name="C", last_name="C", title="T", email="c@x.com"))
+    pid = await state.add_prospect(
+        Prospect(first_name="C", last_name="C", title="T", email="c@x.com")
+    )
     await state.update_prospect_status(pid, "contacted")
     counts = await state.count_prospects_by_status()
     assert counts.get("new") == 2
@@ -156,6 +164,7 @@ async def test_update_prospect_status_nonexistent_id_noop(state):
 
 
 # ── Campaigns ──
+
 
 @pytest.mark.asyncio
 async def test_campaign_add_and_fetch_by_status(state):
@@ -183,10 +192,13 @@ async def test_update_campaign_fields(state):
 
 # ── Conversations ──
 
+
 @pytest.mark.asyncio
 async def test_conversation_add_and_fetch(state):
     convo = Conversation(
-        id="", prospect_id="p1", campaign_id="c1",
+        id="",
+        prospect_id="p1",
+        campaign_id="c1",
         thread=[Message(sender="sellbird", content="Hi")],
         intent="interested",
     )
@@ -228,6 +240,7 @@ async def test_intent_and_stage_distribution(state):
 
 # ── Reply dedup ──
 
+
 @pytest.mark.asyncio
 async def test_is_reply_processed_empty_id(state):
     assert not await state.is_reply_processed("")
@@ -242,6 +255,7 @@ async def test_reply_dedup_distinct_ids(state):
 
 # ── Feedback ──
 
+
 @pytest.mark.asyncio
 async def test_feedback_crud(state):
     fid = await state.add_feedback("prospect", "p1", "Great fit")
@@ -254,6 +268,7 @@ async def test_feedback_crud(state):
 
 
 # ── Actions / usage / summary ──
+
 
 @pytest.mark.asyncio
 async def test_log_action_with_and_without_details(state):

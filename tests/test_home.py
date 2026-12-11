@@ -34,9 +34,12 @@ def _make_checkout(root: Path) -> Path:
 
 # ── resolve_home ──
 
+
 def test_sellbird_home_env_wins(tmp_path):
-    assert resolve_home(env={"SELLBIRD_HOME": str(tmp_path)},
-                        package_root=tmp_path / "x") == tmp_path.resolve()
+    assert (
+        resolve_home(env={"SELLBIRD_HOME": str(tmp_path)}, package_root=tmp_path / "x")
+        == tmp_path.resolve()
+    )
 
 
 def test_sellbird_home_beats_a_checkout(tmp_path):
@@ -64,27 +67,33 @@ def test_site_packages_is_never_home(tmp_path):
     assert got == tmp_path / "u" / ".local" / "share" / "sellbird"
 
 
-@pytest.mark.parametrize("platform,expected_tail", [
-    ("darwin", ("Library", "Application Support", "sellbird")),
-    ("win32", ("Roaming", "sellbird")),
-    ("linux", (".local", "share", "sellbird")),
-])
+@pytest.mark.parametrize(
+    "platform,expected_tail",
+    [
+        ("darwin", ("Library", "Application Support", "sellbird")),
+        ("win32", ("Roaming", "sellbird")),
+        ("linux", (".local", "share", "sellbird")),
+    ],
+)
 def test_user_home_default_per_platform(platform, expected_tail, tmp_path):
     env = {"APPDATA": str(tmp_path / "AppData" / "Roaming")} if platform == "win32" else {}
     got = user_home_default(platform, env, tmp_path)
-    assert got.parts[-len(expected_tail):] == expected_tail
+    assert got.parts[-len(expected_tail) :] == expected_tail
     assert str(got).startswith(str(tmp_path))
 
 
 def test_windows_without_appdata_falls_back_under_home(tmp_path):
-    assert (user_home_default("win32", {}, tmp_path)
-            == tmp_path / "AppData" / "Roaming" / "sellbird")
+    assert user_home_default("win32", {}, tmp_path) == tmp_path / "AppData" / "Roaming" / "sellbird"
 
 
 def test_windows_home_from_injected_env(tmp_path):
     appdata = tmp_path / "Users" / "e" / "AppData" / "Roaming"
-    got = resolve_home(env={"APPDATA": str(appdata)}, package_root=tmp_path / "site-packages",
-                       platform="win32", home=tmp_path / "ignored")
+    got = resolve_home(
+        env={"APPDATA": str(appdata)},
+        package_root=tmp_path / "site-packages",
+        platform="win32",
+        home=tmp_path / "ignored",
+    )
     assert got == appdata / "sellbird"
 
 
@@ -100,13 +109,14 @@ def test_the_test_run_uses_the_checkout():
 
 # ── Docker ──
 
+
 def test_dockerfile_pins_home():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "SELLBIRD_HOME=/app" in text
 
 
 def test_docker_app_is_not_a_checkout_but_pinned_home_wins(tmp_path):
-    app = tmp_path / "app"      # sellbird/, prompts/, skills/, sellbird.yaml; no pyproject.toml
+    app = tmp_path / "app"  # sellbird/, prompts/, skills/, sellbird.yaml; no pyproject.toml
     (app / "sellbird").mkdir(parents=True)
     (app / "sellbird" / "__init__.py").write_text("", encoding="utf-8")
     assert not paths.is_checkout(app)
@@ -115,6 +125,7 @@ def test_docker_app_is_not_a_checkout_but_pinned_home_wins(tmp_path):
 
 
 # ── seeding ──
+
 
 def _source(root: Path) -> Path:
     (root / "prompts").mkdir(parents=True)
@@ -134,7 +145,9 @@ def test_seed_copies_missing_and_never_overwrites(tmp_path):
     created = seed_home(home, source)
     assert "prompts/writer.md" in created and "sellbird.yaml" not in created
     assert set(created) == {"prompts/writer.md", "skills/a.md", ".env.example"}
-    assert (home / "sellbird.yaml").read_text(encoding="utf-8") == "mine" and (home / "data").is_dir()
+    assert (home / "sellbird.yaml").read_text(encoding="utf-8") == "mine" and (
+        home / "data"
+    ).is_dir()
     assert (home / "skills" / "a.md").read_text(encoding="utf-8") == "a"
     # A second run (an upgrade) changes nothing the user edited.
     (home / "prompts" / "writer.md").write_text("edited", encoding="utf-8")
@@ -147,7 +160,8 @@ def test_seed_into_itself_only_makes_data(tmp_path):
     assert seed_home(home, home) == []
     assert (home / "data").is_dir()
     assert sorted(p.name for p in home.iterdir()) == sorted(
-        ["prompts", "skills", "sellbird.yaml", ".env.example", "data"])
+        ["prompts", "skills", "sellbird.yaml", ".env.example", "data"]
+    )
 
 
 def test_seed_without_a_source_only_makes_data(tmp_path):
@@ -241,6 +255,7 @@ def test_cli_seeding_prints_nothing(capsys, tmp_path, monkeypatch):
 
 # ── the config lookup follows the home ──
 
+
 def _cwd_with_config(tmp_path, monkeypatch) -> Path:
     elsewhere = tmp_path / "some-other-checkout"
     elsewhere.mkdir()
@@ -263,7 +278,7 @@ def test_sellbird_home_config_beats_the_working_directory(tmp_path, monkeypatch)
 
 
 def test_pipx_home_config_beats_the_working_directory(tmp_path, monkeypatch):
-    home = tmp_path / "Application Support" / "sellbird"   # not a checkout, no env
+    home = tmp_path / "Application Support" / "sellbird"  # not a checkout, no env
     home.mkdir(parents=True)
     (home / "sellbird.yaml").write_text(TRAINED, encoding="utf-8")
     _cwd_with_config(tmp_path, monkeypatch)
@@ -303,12 +318,13 @@ def test_docker_app_finds_its_mounted_config(tmp_path, monkeypatch):
 
 # ── the setup check reads the home's config, never the working directory's ──
 
+
 def test_trained_home_with_env_needs_no_setup(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     (home / "sellbird.yaml").write_text(TRAINED, encoding="utf-8")
     (home / ".env").write_text("X=1\n", encoding="utf-8")
-    _cwd_with_config(tmp_path, monkeypatch)            # untrained config in cwd
+    _cwd_with_config(tmp_path, monkeypatch)  # untrained config in cwd
     monkeypatch.setenv("SELLBIRD_HOME", str(home))
     monkeypatch.setattr(config_mod, "PROJECT_ROOT", home)
     monkeypatch.setattr(paths, "PROJECT_ROOT", home)
@@ -329,6 +345,7 @@ def test_untrained_or_missing_home_config_needs_setup(tmp_path, monkeypatch):
 
 
 # ── an installed app skips the checkout-only steps ──
+
 
 class _Done:
     returncode = 0
@@ -356,8 +373,9 @@ def test_install_in_a_checkout_still_runs_pip_there(tmp_path, monkeypatch):
     checkout = _make_checkout(tmp_path / "repo")
     calls = []
     monkeypatch.setattr(paths, "PACKAGE_ROOT", checkout)
-    monkeypatch.setattr(cli.subprocess, "run",
-                        lambda cmd, **kw: calls.append((cmd, kw.get("cwd"))) or _Done())
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw.get("cwd"))) or _Done()
+    )
     cli.cmd_install(argparse.Namespace(_project_root=str(tmp_path / "elsewhere")))
     assert calls[0] == ([sys.executable, "-m", "pip", "install", "-e", "."], str(checkout))
 
@@ -381,14 +399,20 @@ async def test_setup_status_venv_check_is_done_outside_a_checkout(tmp_path, monk
 
 # ── an installed app ships the defaults it seeds from ──
 
+
 def test_the_package_ships_every_prompt_and_skill():
     import tomllib
 
-    data_files = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "tool"]["setuptools"]["data-files"]
+    data_files = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "setuptools"
+    ]["data-files"]
     assert set(data_files["share/sellbird"]) == {"sellbird.yaml", ".env.example"}
     assert data_files["share/sellbird/prompts"] == ["prompts/*.md"]
     assert data_files["share/sellbird/skills"] == ["skills/*.md"]
-    assert set(home_mod.SEED_GLOBS) == {"prompts/*.md", "skills/*.md", "sellbird.yaml",
-                                        ".env.example"}
+    assert set(home_mod.SEED_GLOBS) == {
+        "prompts/*.md",
+        "skills/*.md",
+        "sellbird.yaml",
+        ".env.example",
+    }
     assert list((ROOT / "prompts").glob("*.md")) and list((ROOT / "skills").glob("*.md"))

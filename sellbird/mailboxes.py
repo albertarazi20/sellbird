@@ -31,7 +31,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field, fields
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Literal
 
 import aiosqlite
@@ -43,7 +43,7 @@ from sellbird.state import StateManager, _new_id, _norm
 
 logger = logging.getLogger("sellbird.mailboxes")
 
-MAIN = ""                       # the main mailbox's id
+MAIN = ""  # the main mailbox's id
 PROVIDERS = ("google", "microsoft", "smtp")
 BUILT_IN_CONNECTIONS = ("oauth", "smtp")
 STATES = ("active", "retired")
@@ -75,10 +75,12 @@ class TokenTooLarge(ConnectRefused):
     def __init__(self, provider: str = "Microsoft"):
         super().__init__(
             f"This {provider} sign-in is too large for the Windows keychain, so it can't "
-            "be stored. Connect this inbox with its SMTP login instead.")
+            "be stored. Connect this inbox with its SMTP login instead."
+        )
 
 
 # ── Keychain refs and tokens ──
+
 
 def oauth_ref(mailbox_id: str) -> str:
     return f"mailbox:{mailbox_id}:oauth"
@@ -125,13 +127,16 @@ class KeychainTokenSource:
         except TokenTooLarge as e:
             logger.warning(f"Kept the old sign-in for {self._ref}: {e}")
         except SecretStoreUnavailable:
-            logger.warning(f"Couldn't store the refreshed sign-in for {self._ref}: "
-                           "the keychain is unavailable")
+            logger.warning(
+                f"Couldn't store the refreshed sign-in for {self._ref}: the keychain is unavailable"
+            )
 
     def missing_reason(self) -> str:
         if not self._secrets.available():
-            return ("The keychain is locked or unavailable, so this inbox's sign-in can't be "
-                    "read. Unlock it, or connect the inbox again.")
+            return (
+                "The keychain is locked or unavailable, so this inbox's sign-in can't be "
+                "read. Unlock it, or connect the inbox again."
+            )
         return "This inbox isn't connected. Connect it again: sellbird inboxes connect"
 
     def __repr__(self) -> str:
@@ -139,6 +144,7 @@ class KeychainTokenSource:
 
 
 # ── Storage ──
+
 
 class MailboxStore(StateManager):
     """The `mailboxes` and `campaign_mailboxes` tables, and the outbox
@@ -164,9 +170,18 @@ class MailboxStore(StateManager):
     async def get_mailbox_by_address(self, address: str) -> dict | None:
         return await self._one("SELECT * FROM mailboxes WHERE address = ?", (_norm(address),))
 
-    async def add_mailbox(self, *, mailbox_id: str, address: str, provider: str,
-                          connection: str, display_name: str = "", credential_ref: str = "",
-                          settings: dict | None = None, warmup_started_at: str = "") -> str:
+    async def add_mailbox(
+        self,
+        *,
+        mailbox_id: str,
+        address: str,
+        provider: str,
+        connection: str,
+        display_name: str = "",
+        credential_ref: str = "",
+        settings: dict | None = None,
+        warmup_started_at: str = "",
+    ) -> str:
         addr = _norm(address)
         if "@" not in addr:
             raise ValueError("address must be an email address")
@@ -180,8 +195,17 @@ class MailboxStore(StateManager):
                 " display_name = ?, credential_ref = ?, settings_json = ?,"
                 " warmup_started_at = ?, paused_reason = '', cap_override = NULL"
                 " WHERE id = ? AND address = ? AND state = 'retired'",
-                (provider, connection, (display_name or "").strip(), credential_ref,
-                 json.dumps(settings or {}), warmup_started_at or None, mailbox_id, addr))
+                (
+                    provider,
+                    connection,
+                    (display_name or "").strip(),
+                    credential_ref,
+                    json.dumps(settings or {}),
+                    warmup_started_at or None,
+                    mailbox_id,
+                    addr,
+                ),
+            )
             if cur.rowcount:
                 await db.commit()
                 return mailbox_id
@@ -192,8 +216,17 @@ class MailboxStore(StateManager):
                     "INSERT INTO mailboxes (id, address, display_name, provider, connection,"
                     " credential_ref, settings_json, warmup_started_at)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (mailbox_id, addr, (display_name or "").strip(), provider, connection,
-                     credential_ref, json.dumps(settings or {}), warmup_started_at or None))
+                    (
+                        mailbox_id,
+                        addr,
+                        (display_name or "").strip(),
+                        provider,
+                        connection,
+                        credential_ref,
+                        json.dumps(settings or {}),
+                        warmup_started_at or None,
+                    ),
+                )
             except sqlite3.IntegrityError as e:
                 if "mailboxes.address" in str(e):
                     raise MailboxExists(addr) from None
@@ -204,26 +237,32 @@ class MailboxStore(StateManager):
     async def set_pause(self, mailbox_id: str, reason: str) -> bool:
         """Pause an inbox with a reason; an empty reason resumes it."""
         async with self._connect() as db:
-            cur = await db.execute("UPDATE mailboxes SET paused_reason = ? WHERE id = ?",
-                                   ((reason or "").strip(), mailbox_id))
+            cur = await db.execute(
+                "UPDATE mailboxes SET paused_reason = ? WHERE id = ?",
+                ((reason or "").strip(), mailbox_id),
+            )
             await db.commit()
             return cur.rowcount > 0
 
     async def set_cap(self, mailbox_id: str, cap: int | None) -> bool:
         """The user's own daily cold cap for one inbox; None goes back to the default."""
-        if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int)
-                                or not 1 <= cap <= HARD_MAX_INBOX_CAP):
+        if cap is not None and (
+            isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= HARD_MAX_INBOX_CAP
+        ):
             raise ValueError(f"cap must be between 1 and {HARD_MAX_INBOX_CAP}")
         async with self._connect() as db:
-            cur = await db.execute("UPDATE mailboxes SET cap_override = ? WHERE id = ?",
-                                   (cap, mailbox_id))
+            cur = await db.execute(
+                "UPDATE mailboxes SET cap_override = ? WHERE id = ?", (cap, mailbox_id)
+            )
             await db.commit()
             return cur.rowcount > 0
 
     async def set_display_name(self, mailbox_id: str, name: str) -> bool:
         async with self._connect() as db:
-            cur = await db.execute("UPDATE mailboxes SET display_name = ? WHERE id = ?",
-                                   ((name or "").strip(), mailbox_id))
+            cur = await db.execute(
+                "UPDATE mailboxes SET display_name = ? WHERE id = ?",
+                ((name or "").strip(), mailbox_id),
+            )
             await db.commit()
             return cur.rowcount > 0
 
@@ -233,7 +272,8 @@ class MailboxStore(StateManager):
         async with self._connect() as db:
             cur = await db.execute(
                 "UPDATE mailboxes SET state = 'retired' WHERE id = ? AND state != 'retired'",
-                (mailbox_id,))
+                (mailbox_id,),
+            )
             await db.execute("DELETE FROM campaign_mailboxes WHERE mailbox_id = ?", (mailbox_id,))
             await db.commit()
             return cur.rowcount > 0
@@ -244,12 +284,14 @@ class MailboxStore(StateManager):
             await db.execute("DELETE FROM campaign_mailboxes WHERE campaign_id = ?", (campaign_id,))
             await db.executemany(
                 "INSERT INTO campaign_mailboxes (campaign_id, mailbox_id) VALUES (?, ?)",
-                [(campaign_id, m) for m in dict.fromkeys(mailbox_ids)])
+                [(campaign_id, m) for m in dict.fromkeys(mailbox_ids)],
+            )
             await db.commit()
 
     async def campaign_pool(self, campaign_id: str) -> set[str]:
         rows = await self._rows(
-            "SELECT mailbox_id FROM campaign_mailboxes WHERE campaign_id = ?", (campaign_id,))
+            "SELECT mailbox_id FROM campaign_mailboxes WHERE campaign_id = ?", (campaign_id,)
+        )
         return {r["mailbox_id"] or MAIN for r in rows}
 
     async def campaign_pools(self) -> dict[str, set[str]]:
@@ -262,8 +304,10 @@ class MailboxStore(StateManager):
 
     async def sent_since(self, mailbox_id: str, since_iso: str, kind: str | None = None) -> int:
         """Emails this inbox sent since a naive UTC time."""
-        query = ("SELECT COUNT(*) FROM outbox WHERE COALESCE(mailbox_id, '') = ?"
-                 " AND status = 'sent' AND sent_at >= ?")
+        query = (
+            "SELECT COUNT(*) FROM outbox WHERE COALESCE(mailbox_id, '') = ?"
+            " AND status = 'sent' AND sent_at >= ?"
+        )
         args: tuple = (mailbox_id, since_iso)
         if kind:
             query += " AND kind = ?"
@@ -277,14 +321,17 @@ class MailboxStore(StateManager):
         rows = await self._rows(
             "SELECT COALESCE(mailbox_id, '') AS m, COUNT(*) AS n FROM outbox"
             " WHERE kind = 'sequence' AND step <= 1 AND status IN ('pending_review', 'approved')"
-            " GROUP BY COALESCE(mailbox_id, '')")
+            " GROUP BY COALESCE(mailbox_id, '')"
+        )
         return {r["m"]: r["n"] for r in rows}
 
     async def unsent_off_main(self) -> bool:
         """Whether any email still to go is on an inbox other than the main one."""
         row = await self._one(
             "SELECT 1 FROM outbox WHERE COALESCE(mailbox_id, '') != ''"
-            " AND status IN ('pending_review', 'approved') LIMIT 1", ())
+            " AND status IN ('pending_review', 'approved') LIMIT 1",
+            (),
+        )
         return row is not None
 
     async def thread_started(self, campaign_id: str, prospect_id: str) -> bool:
@@ -294,7 +341,8 @@ class MailboxStore(StateManager):
         row = await self._one(
             "SELECT 1 FROM outbox WHERE COALESCE(campaign_id, '') = ? AND prospect_id = ?"
             f" AND kind = 'sequence' AND status IN ({marks}) LIMIT 1",
-            (campaign_id or "", prospect_id, *_STARTED))
+            (campaign_id or "", prospect_id, *_STARTED),
+        )
         return row is not None
 
     async def thread_mailbox(self, campaign_id: str, prospect_id: str) -> str:
@@ -302,7 +350,8 @@ class MailboxStore(StateManager):
         row = await self._one(
             "SELECT COALESCE(mailbox_id, '') AS m FROM outbox WHERE COALESCE(campaign_id, '') = ?"
             " AND prospect_id = ? AND kind = 'sequence' ORDER BY step LIMIT 1",
-            (campaign_id or "", prospect_id))
+            (campaign_id or "", prospect_id),
+        )
         return row["m"] if row else MAIN
 
     async def set_thread_mailbox(self, campaign_id: str, prospect_id: str, mailbox_id: str) -> None:
@@ -312,21 +361,25 @@ class MailboxStore(StateManager):
             await db.execute(
                 "UPDATE outbox SET mailbox_id = ? WHERE COALESCE(campaign_id, '') = ?"
                 f" AND prospect_id = ? AND kind = 'sequence' AND status IN ({marks})",
-                (mailbox_id, campaign_id or "", prospect_id, *_UNSENT))
+                (mailbox_id, campaign_id or "", prospect_id, *_UNSENT),
+            )
             await db.commit()
 
     async def conversation_mailbox(self, conversation_id: str) -> str:
-        row = await self._one("SELECT COALESCE(mailbox_id, '') AS m FROM conversations"
-                              " WHERE id = ?", (conversation_id,))
+        row = await self._one(
+            "SELECT COALESCE(mailbox_id, '') AS m FROM conversations WHERE id = ?",
+            (conversation_id,),
+        )
         return row["m"] if row else MAIN
 
 
 # ── Caps ──
 
+
 def _local_midnight_utc_iso(now: datetime) -> str:
     """Local midnight today, as the naive UTC text sent_at is stored in."""
     midnight = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    return midnight.astimezone(UTC).replace(tzinfo=None).isoformat()
 
 
 def per_inbox_cap(email_cfg) -> int:
@@ -343,9 +396,12 @@ def inbox_cold_cap(row: dict, email_cfg, today: date | None = None) -> int:
     shape = getattr(email_cfg, "warmup", None)
     if not isinstance(shape, WarmupConfig):
         shape = WarmupConfig()
-    ramp = WarmupConfig(start_date=str(row.get("warmup_started_at") or "")[:10],
-                        min_days=shape.min_days, start_sends=shape.start_sends,
-                        daily_increase=shape.daily_increase)
+    ramp = WarmupConfig(
+        start_date=str(row.get("warmup_started_at") or "")[:10],
+        min_days=shape.min_days,
+        start_sends=shape.start_sends,
+        daily_increase=shape.daily_increase,
+    )
     return ramp.daily_cap(per_inbox_cap(email_cfg), today)
 
 
@@ -356,6 +412,7 @@ def _ramped(email_cfg, ceiling: int, today: date) -> int:
 
 
 # ── Transports ──
+
 
 def _smtp_settings(row: dict, password: str):
     from sellbird.integrations.smtp_mail import SmtpSettings
@@ -379,23 +436,29 @@ def build_provider(row: dict, *, config, env, secrets: SecretStore) -> MailProvi
     if row.get("state") == "retired":
         return None
     address = row.get("address", "") or ""
-    identity = MailIdentity(address, (row.get("display_name") or "").strip()
-                            or identity_from_config(config).display_name)
+    identity = MailIdentity(
+        address,
+        (row.get("display_name") or "").strip() or identity_from_config(config).display_name,
+    )
     connection, provider = row.get("connection", ""), row.get("provider", "")
     if connection == "oauth":
         tokens = KeychainTokenSource(secrets, oauth_ref(row["id"]))
         if provider == "google":
             from sellbird.integrations.gmail import GmailProvider
+
             return GmailProvider(config, env, identity=identity, tokens=tokens)
         if provider == "microsoft":
             from sellbird.integrations.microsoft import MicrosoftProvider
+
             return MicrosoftProvider(config, env, identity=identity, tokens=tokens)
         return None
     if connection == "smtp":
         from sellbird.integrations.smtp_mail import SmtpImapProvider
+
         settings = _smtp_settings(row, secrets.get(smtp_ref(row["id"])) or "")
         return SmtpImapProvider(config, env, identity=identity, smtp=settings)
     from sellbird import extensions
+
     builder = extensions.registry().mailbox_connections.get(connection)
     if builder is None:
         return None
@@ -403,6 +466,7 @@ def build_provider(row: dict, *, config, env, secrets: SecretStore) -> MailProvi
 
 
 # ── Connecting an inbox ──
+
 
 def check_provider_allows_inboxes(config) -> None:
     from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
@@ -414,7 +478,8 @@ def check_provider_allows_inboxes(config) -> None:
     raise ConnectRefused(
         f"Your sending provider is {name}. Instantly installs send through Instantly "
         "only. Set channels.email.provider to gmail, microsoft or smtp before "
-        "connecting inboxes.")
+        "connecting inboxes."
+    )
 
 
 async def _check_address(store: MailboxStore, config, address: str) -> tuple[str, str]:
@@ -439,9 +504,11 @@ def check_warmup_start(value: str) -> str:
     try:
         day = date.fromisoformat(value[:10])
     except ValueError:
-        raise ConnectRefused("Give the day this inbox started warming up as YYYY-MM-DD, "
-                             "or leave it out for an established inbox.") from None
-    if (day - datetime.now(timezone.utc).date()).days > 1:
+        raise ConnectRefused(
+            "Give the day this inbox started warming up as YYYY-MM-DD, "
+            "or leave it out for an established inbox."
+        ) from None
+    if (day - datetime.now(UTC).date()).days > 1:
         raise ConnectRefused("The warmup start can't be in the future.")
     return day.isoformat()
 
@@ -453,9 +520,17 @@ async def _insert(store: MailboxStore, **row) -> str:
         raise ConnectRefused("That inbox is already connected.") from None
 
 
-async def connect_oauth_mailbox(store: MailboxStore, secrets: SecretStore, config, *,
-                                provider: str, address: str, display_name: str,
-                                warmup_started_at: str, token: dict) -> str:
+async def connect_oauth_mailbox(
+    store: MailboxStore,
+    secrets: SecretStore,
+    config,
+    *,
+    provider: str,
+    address: str,
+    display_name: str,
+    warmup_started_at: str,
+    token: dict,
+) -> str:
     """Record a Gmail or Microsoft inbox after its browser sign-in. The
     keychain is written first, so no row is ever left without its sign-in."""
     check_provider_allows_inboxes(config)
@@ -463,14 +538,28 @@ async def connect_oauth_mailbox(store: MailboxStore, secrets: SecretStore, confi
     warmup = check_warmup_start(warmup_started_at)
     ref = oauth_ref(mailbox_id)
     secrets.set(ref, keychain_token(token, "Google" if provider == "google" else "Microsoft"))
-    return await _insert(store, mailbox_id=mailbox_id, address=addr, provider=provider,
-                         connection="oauth", display_name=display_name,
-                         credential_ref=ref, warmup_started_at=warmup)
+    return await _insert(
+        store,
+        mailbox_id=mailbox_id,
+        address=addr,
+        provider=provider,
+        connection="oauth",
+        display_name=display_name,
+        credential_ref=ref,
+        warmup_started_at=warmup,
+    )
 
 
-async def connect_smtp_mailbox(store: MailboxStore, secrets: SecretStore, config, *,
-                               address: str, display_name: str, warmup_started_at: str,
-                               settings) -> str:
+async def connect_smtp_mailbox(
+    store: MailboxStore,
+    secrets: SecretStore,
+    config,
+    *,
+    address: str,
+    display_name: str,
+    warmup_started_at: str,
+    settings,
+) -> str:
     check_provider_allows_inboxes(config)
     addr, mailbox_id = await _check_address(store, config, address)
     warmup = check_warmup_start(warmup_started_at)
@@ -478,12 +567,21 @@ async def connect_smtp_mailbox(store: MailboxStore, secrets: SecretStore, config
         raise ConnectRefused("Give the SMTP server's host name.")
     ref = smtp_ref(mailbox_id)
     secrets.set(ref, settings.password)
-    return await _insert(store, mailbox_id=mailbox_id, address=addr, provider="smtp",
-                         connection="smtp", display_name=display_name, credential_ref=ref,
-                         settings=settings.public(), warmup_started_at=warmup)
+    return await _insert(
+        store,
+        mailbox_id=mailbox_id,
+        address=addr,
+        provider="smtp",
+        connection="smtp",
+        display_name=display_name,
+        credential_ref=ref,
+        settings=settings.public(),
+        warmup_started_at=warmup,
+    )
 
 
 # ── One cycle's view of every inbox ──
+
 
 @dataclass
 class Inbox:
@@ -491,9 +589,9 @@ class Inbox:
     address: str
     name: str
     provider: MailProvider | None
-    cap: int                      # today's cold cap
-    sent_today: int               # cold emails sent today
-    queued_first: int             # unsent first emails waiting here
+    cap: int  # today's cold cap
+    sent_today: int  # cold emails sent today
+    queued_first: int  # unsent first emails waiting here
     paused_reason: str = ""
     sent_this_cycle: int = 0
 
@@ -562,8 +660,9 @@ class Inboxes:
             return None
         return min(candidates, key=lambda i: (-i.room, not i.main, i.address))
 
-    async def assign(self, campaign_id: str, prospect_id: str, *,
-                     staged_now: bool = False) -> str | None:
+    async def assign(
+        self, campaign_id: str, prospect_id: str, *, staged_now: bool = False
+    ) -> str | None:
         """Give a thread an inbox and put its unsent emails on it.
 
         staged_now: its emails were staged after this cycle was read, so no
@@ -591,7 +690,8 @@ class Inboxes:
         campaign_id = item.get("campaign_id") or ""
         if item.get("kind") == "sequence":
             if int(item.get("step") or 1) <= 1 and not await self.store.thread_started(
-                    campaign_id, item["prospect_id"]):
+                campaign_id, item["prospect_id"]
+            ):
                 if mailbox_id not in {i.id for i in self.eligible(campaign_id)}:
                     moved = await self.assign(campaign_id, item["prospect_id"])
                     if moved is None:
@@ -609,21 +709,38 @@ class Inboxes:
         if inbox is None:
             return Route("cancel", mailbox_id, "its inbox was removed")
         if not inbox.connected:
-            return Route("hold", mailbox_id, f"{inbox.address or 'the main mailbox'} isn't connected")
+            return Route(
+                "hold", mailbox_id, f"{inbox.address or 'the main mailbox'} isn't connected"
+            )
         if inbox.paused_reason:
             return Route("hold", mailbox_id, f"its inbox is paused: {inbox.paused_reason}")
         return Route("send", mailbox_id)
 
 
 def _fingerprint(row: dict) -> tuple:
-    return tuple(row.get(k) for k in ("connection", "provider", "address", "display_name",
-                                      "credential_ref", "settings_json"))
+    return tuple(
+        row.get(k)
+        for k in (
+            "connection",
+            "provider",
+            "address",
+            "display_name",
+            "credential_ref",
+            "settings_json",
+        )
+    )
 
 
-async def load_inboxes(state, config, env, main_provider: MailProvider | None, *,
-                       secrets: SecretStore | None = None,
-                       now: datetime | None = None,
-                       cache: dict | None = None) -> Inboxes:
+async def load_inboxes(
+    state,
+    config,
+    env,
+    main_provider: MailProvider | None,
+    *,
+    secrets: SecretStore | None = None,
+    now: datetime | None = None,
+    cache: dict | None = None,
+) -> Inboxes:
     """Every inbox for this cycle: the main mailbox (when the install has a
     native provider) and each connected extra inbox.
 
@@ -648,12 +765,16 @@ async def load_inboxes(state, config, env, main_provider: MailProvider | None, *
             cap = cold_daily_cap(email_cfg, today)
             cap = min(cap, _ramped(email_cfg, per_inbox_cap(email_cfg), today))
         else:
-            cap = cold_daily_cap(email_cfg, today)   # exactly as before
+            cap = cold_daily_cap(email_cfg, today)  # exactly as before
         inboxes[MAIN] = Inbox(
-            id=MAIN, address=persona.address, name=persona.display_name,
-            provider=main_provider, cap=cap,
+            id=MAIN,
+            address=persona.address,
+            name=persona.display_name,
+            provider=main_provider,
+            cap=cap,
             sent_today=await store.sent_since(MAIN, since, kind="sequence"),
-            queued_first=queued.get(MAIN, 0))
+            queued_first=queued.get(MAIN, 0),
+        )
     if cache is not None:
         for gone in set(cache) - {r["id"] for r in rows}:
             del cache[gone]
@@ -672,11 +793,15 @@ async def load_inboxes(state, config, env, main_provider: MailProvider | None, *
             if cache is not None and provider is not None:
                 cache[row["id"]] = (_fingerprint(row), provider)
         inboxes[row["id"]] = Inbox(
-            id=row["id"], address=row["address"],
-            name=(row.get("display_name") or "").strip() or identity_from_config(config).display_name,
-            provider=provider, cap=inbox_cold_cap(row, email_cfg, today),
+            id=row["id"],
+            address=row["address"],
+            name=(row.get("display_name") or "").strip()
+            or identity_from_config(config).display_name,
+            provider=provider,
+            cap=inbox_cold_cap(row, email_cfg, today),
             sent_today=await store.sent_since(row["id"], since, kind="sequence"),
             queued_first=queued.get(row["id"], 0),
-            paused_reason=row.get("paused_reason") or "")
+            paused_reason=row.get("paused_reason") or "",
+        )
     pools = await store.campaign_pools() if len(inboxes) > 1 else {}
     return Inboxes(store=store, inboxes=inboxes, pools=pools, routed_mail=routed)

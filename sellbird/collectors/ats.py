@@ -18,7 +18,7 @@ import logging
 import re
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import quote, unquote
 
 import httpx
@@ -29,34 +29,60 @@ logger = logging.getLogger("sellbird.collectors.ats")
 # more request. Lever's feed carries full descriptions: ~6 MB for 300 roles.
 MAX_FEED_BYTES = 8 * 1024 * 1024
 
-ATS_LABELS = {"greenhouse": "Greenhouse", "lever": "Lever", "lever_eu": "Lever",
-              "ashby": "Ashby", "workable": "Workable"}
+ATS_LABELS = {
+    "greenhouse": "Greenhouse",
+    "lever": "Lever",
+    "lever_eu": "Lever",
+    "ashby": "Ashby",
+    "workable": "Workable",
+}
 
 # Escaped slashes ("jobs.ashbyhq.com\/acme") show up in inline JSON.
 _S = r"\\?/"
 _TOKEN = r"([A-Za-z0-9][A-Za-z0-9_.%-]*)"
 # (ats, pattern). The token is group 1 except where noted.
 _BOARD_RES = (
-    ("greenhouse", re.compile(
-        rf"(?:job-)?boards\.greenhouse\.io{_S}embed{_S}job_(?:board|app)(?:{_S}js)?\?"
-        r"(?:[^\"'\s<>]*?&(?:amp;)?)?for=([A-Za-z0-9_-]+)", re.I)),
-    ("greenhouse", re.compile(rf"boards-api\.greenhouse\.io{_S}v1{_S}boards{_S}([A-Za-z0-9_-]+)", re.I)),
-    ("greenhouse", re.compile(rf"(?<![\w.@-])(?:job-)?boards\.greenhouse\.io{_S}([A-Za-z0-9_-]+)", re.I)),
+    (
+        "greenhouse",
+        re.compile(
+            rf"(?:job-)?boards\.greenhouse\.io{_S}embed{_S}job_(?:board|app)(?:{_S}js)?\?"
+            r"(?:[^\"'\s<>]*?&(?:amp;)?)?for=([A-Za-z0-9_-]+)",
+            re.I,
+        ),
+    ),
+    (
+        "greenhouse",
+        re.compile(rf"boards-api\.greenhouse\.io{_S}v1{_S}boards{_S}([A-Za-z0-9_-]+)", re.I),
+    ),
+    (
+        "greenhouse",
+        re.compile(rf"(?<![\w.@-])(?:job-)?boards\.greenhouse\.io{_S}([A-Za-z0-9_-]+)", re.I),
+    ),
     ("lever", re.compile(rf"(?<![\w.@-])jobs\.lever\.co{_S}{_TOKEN}", re.I)),
     ("lever", re.compile(rf"(?<![\w.@-])api\.lever\.co{_S}v0{_S}postings{_S}{_TOKEN}", re.I)),
     ("lever_eu", re.compile(rf"(?<![\w.@-])jobs\.eu\.lever\.co{_S}{_TOKEN}", re.I)),
-    ("lever_eu", re.compile(rf"(?<![\w.@-])api\.eu\.lever\.co{_S}v0{_S}postings{_S}{_TOKEN}", re.I)),
+    (
+        "lever_eu",
+        re.compile(rf"(?<![\w.@-])api\.eu\.lever\.co{_S}v0{_S}postings{_S}{_TOKEN}", re.I),
+    ),
     ("ashby", re.compile(rf"(?<![\w.@-])jobs\.ashbyhq\.com{_S}{_TOKEN}", re.I)),
     ("ashby", re.compile(rf"api\.ashbyhq\.com{_S}posting-api{_S}job-board{_S}{_TOKEN}", re.I)),
-    ("workable", re.compile(rf"apply\.workable\.com{_S}api{_S}v1{_S}widget{_S}accounts{_S}([A-Za-z0-9_-]+)", re.I)),
+    (
+        "workable",
+        re.compile(
+            rf"apply\.workable\.com{_S}api{_S}v1{_S}widget{_S}accounts{_S}([A-Za-z0-9_-]+)", re.I
+        ),
+    ),
     ("workable", re.compile(rf"(?<![\w.@-])apply\.workable\.com{_S}([A-Za-z0-9_-]+)", re.I)),
     ("workable", re.compile(r"(?<![\w.@-])([a-z0-9][a-z0-9-]*)\.workable\.com(?![\w-])", re.I)),
 )
 # Path segments and subdomains that are the ATS's own pages, not a company.
-_NOT_TOKENS = frozenset("""
+_NOT_TOKENS = frozenset(
+    """
 embed api j v0 v1 jobs job job_board posting-api www apply app help resources
 careers static assets cdn widget accounts blog login signin
-""".split())
+""".split()
+)
 # Script and asset names on the ATS hosts ("boards.greenhouse.io/embed.js").
 _ASSET = re.compile(r"\.(js|mjs|css|json|png|jpe?g|svg|gif|ico|webp|woff2?|map)$", re.I)
 # A page linking this many boards, none of them named like the site, is a
@@ -68,8 +94,8 @@ MANY_BOARDS = 3
 class Board:
     """One company's job board on one ATS."""
 
-    ats: str        # greenhouse | lever | lever_eu | ashby | workable
-    token: str      # the board's name in that ATS's URLs
+    ats: str  # greenhouse | lever | lever_eu | ashby | workable
+    token: str  # the board's name in that ATS's URLs
 
     @property
     def label(self) -> str:
@@ -95,11 +121,11 @@ class Posting:
     title: str
     department: str = ""
     location: str = ""
-    posted: str = ""     # YYYY-MM-DD when the feed gives one
+    posted: str = ""  # YYYY-MM-DD when the feed gives one
     url: str = ""
 
     def summary(self) -> str:
-        """"Head of Growth · Marketing · New York, NY · posted 2026-10-01"."""
+        """ "Head of Growth · Marketing · New York, NY · posted 2026-10-01"."""
         parts = [self.title, self.department, self.location]
         if self.posted:
             parts.append(f"posted {self.posted}")
@@ -159,6 +185,7 @@ def feed_url(board: Board) -> str:
 
 # ── parsing: every field is optional, every shape is checked ──
 
+
 def _s(value) -> str:
     return re.sub(r"\s+", " ", value).strip() if isinstance(value, str) else ""
 
@@ -167,7 +194,7 @@ def _day(value) -> str:
     """YYYY-MM-DD from an ISO timestamp, a date, or epoch milliseconds."""
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         try:
-            return datetime.fromtimestamp(value / 1000, tz=timezone.utc).date().isoformat()
+            return datetime.fromtimestamp(value / 1000, tz=UTC).date().isoformat()
         except (OverflowError, OSError, ValueError):
             return ""
     text = _s(value)
@@ -191,12 +218,15 @@ def _greenhouse(payload) -> list[Posting]:
                 continue
             seen.add(key)
             loc = job.get("location")
-            out.append(Posting(
-                title=_s(job["title"]), department=name,
-                location=_s(loc.get("name")) if isinstance(loc, dict) else "",
-                posted=_day(job.get("first_published")) or _day(job.get("updated_at")),
-                url=_s(job.get("absolute_url")),
-            ))
+            out.append(
+                Posting(
+                    title=_s(job["title"]),
+                    department=name,
+                    location=_s(loc.get("name")) if isinstance(loc, dict) else "",
+                    posted=_day(job.get("first_published")) or _day(job.get("updated_at")),
+                    url=_s(job.get("absolute_url")),
+                )
+            )
     return out
 
 
@@ -205,14 +235,18 @@ def _lever(payload) -> list[Posting]:
     for job in payload if isinstance(payload, list) else []:
         if not isinstance(job, dict) or not _s(job.get("text")):
             continue
-        cats = job.get("categories") if isinstance(job.get("categories"), dict) else {}
-        out.append(Posting(
-            title=_s(job["text"]),
-            department=_s(cats.get("department")) or _s(cats.get("team")),
-            location=_s(cats.get("location")),
-            posted=_day(job.get("createdAt")),
-            url=_s(job.get("hostedUrl")),
-        ))
+        cats = job.get("categories")
+        if not isinstance(cats, dict):
+            cats = {}
+        out.append(
+            Posting(
+                title=_s(job["text"]),
+                department=_s(cats.get("department")) or _s(cats.get("team")),
+                location=_s(cats.get("location")),
+                posted=_day(job.get("createdAt")),
+                url=_s(job.get("hostedUrl")),
+            )
+        )
     return out
 
 
@@ -222,11 +256,15 @@ def _ashby(payload) -> list[Posting]:
     for job in jobs if isinstance(jobs, list) else []:
         if not isinstance(job, dict) or not _s(job.get("title")) or job.get("isListed") is False:
             continue
-        out.append(Posting(
-            title=_s(job["title"]), department=_s(job.get("department")),
-            location=_s(job.get("location")), posted=_day(job.get("publishedAt")),
-            url=_s(job.get("jobUrl")),
-        ))
+        out.append(
+            Posting(
+                title=_s(job["title"]),
+                department=_s(job.get("department")),
+                location=_s(job.get("location")),
+                posted=_day(job.get("publishedAt")),
+                url=_s(job.get("jobUrl")),
+            )
+        )
     return out
 
 
@@ -239,16 +277,25 @@ def _workable(payload) -> list[Posting]:
         place = ", ".join(p for p in (_s(job.get(k)) for k in ("city", "state", "country")) if p)
         if not place and job.get("telecommuting"):
             place = "Remote"
-        out.append(Posting(
-            title=_s(job["title"]), department=_s(job.get("department")), location=place,
-            posted=_day(job.get("published_on")) or _day(job.get("created_at")),
-            url=_s(job.get("url")) or _s(job.get("shortlink")),
-        ))
+        out.append(
+            Posting(
+                title=_s(job["title"]),
+                department=_s(job.get("department")),
+                location=place,
+                posted=_day(job.get("published_on")) or _day(job.get("created_at")),
+                url=_s(job.get("url")) or _s(job.get("shortlink")),
+            )
+        )
     return out
 
 
-_PARSERS = {"greenhouse": _greenhouse, "lever": _lever, "lever_eu": _lever,
-            "ashby": _ashby, "workable": _workable}
+_PARSERS = {
+    "greenhouse": _greenhouse,
+    "lever": _lever,
+    "lever_eu": _lever,
+    "ashby": _ashby,
+    "workable": _workable,
+}
 
 
 def parse_feed(ats: str, payload) -> list[Posting]:
@@ -290,22 +337,25 @@ async def read_board(client: httpx.AsyncClient, board: Board) -> list[Posting] |
 
 _FILLER_WORDS = frozenset({"of", "the", "and", "for", "a", "an", "&", "to"})
 # Spellings of the same role, folded to one before comparing words.
-_EQUIVALENT = tuple((re.compile(p, re.I), r) for p, r in (
-    (r"\bvice[\s-]+president\b", "vp"),
-    (r"\bchief\s+executive\s+officer\b", "ceo"),
-    (r"\bchief\s+marketing\s+officer\b", "cmo"),
-    (r"\bchief\s+technology\s+officer\b", "cto"),
-    (r"\bchief\s+technical\s+officer\b", "cto"),
-    (r"\bchief\s+financial\s+officer\b", "cfo"),
-    (r"\bchief\s+operating\s+officer\b", "coo"),
-    (r"\bchief\s+revenue\s+officer\b", "cro"),
-    (r"\bchief\s+product\s+officer\b", "cpo"),
-    (r"\bsr\b\.?", "senior"),
-    (r"\bjr\b\.?", "junior"),
-    (r"\bfront[\s-]+end\b", "frontend"),
-    (r"\bback[\s-]+end\b", "backend"),
-    (r"\bfull[\s-]+stack\b", "fullstack"),
-))
+_EQUIVALENT = tuple(
+    (re.compile(p, re.I), r)
+    for p, r in (
+        (r"\bvice[\s-]+president\b", "vp"),
+        (r"\bchief\s+executive\s+officer\b", "ceo"),
+        (r"\bchief\s+marketing\s+officer\b", "cmo"),
+        (r"\bchief\s+technology\s+officer\b", "cto"),
+        (r"\bchief\s+technical\s+officer\b", "cto"),
+        (r"\bchief\s+financial\s+officer\b", "cfo"),
+        (r"\bchief\s+operating\s+officer\b", "coo"),
+        (r"\bchief\s+revenue\s+officer\b", "cro"),
+        (r"\bchief\s+product\s+officer\b", "cpo"),
+        (r"\bsr\b\.?", "senior"),
+        (r"\bjr\b\.?", "junior"),
+        (r"\bfront[\s-]+end\b", "frontend"),
+        (r"\bback[\s-]+end\b", "backend"),
+        (r"\bfull[\s-]+stack\b", "fullstack"),
+    )
+)
 # "Executive Assistant to the CEO" is not a CEO role: only the words before
 # "to (the)" name the role being hired.
 _REPORTS_TO = re.compile(r"\s+to\s+(?:the\s+|our\s+)?\S.*$", re.I)
@@ -322,17 +372,22 @@ def role_keywords(icp) -> list[str]:
     ``icp.titles`` when none are set. Lowercased."""
     if icp is None:
         return []
-    keywords = [k.strip().lower() for k in (getattr(icp, "hiring_signals", None) or [])
-                if isinstance(k, str) and k.strip()]
+    keywords = [
+        k.strip().lower()
+        for k in (getattr(icp, "hiring_signals", None) or [])
+        if isinstance(k, str) and k.strip()
+    ]
     if keywords:
         return keywords
-    return [t.strip().lower() for t in (getattr(icp, "titles", None) or [])
-            if isinstance(t, str) and t.strip()]
+    return [
+        t.strip().lower()
+        for t in (getattr(icp, "titles", None) or [])
+        if isinstance(t, str) and t.strip()
+    ]
 
 
 def matching_roles(postings: list[Posting], keywords: list[str]) -> list[Posting]:
     """Postings whose title holds every word of some keyword, in any order:
     "VP Marketing" matches "VP of Marketing", "cto" doesn't match "Director"."""
     wanted = [w for w in ((_words(k) - _FILLER_WORDS) for k in keywords) if w]
-    return [p for p in postings
-            if any(w <= _words(_REPORTS_TO.sub("", p.title)) for w in wanted)]
+    return [p for p in postings if any(w <= _words(_REPORTS_TO.sub("", p.title)) for w in wanted)]

@@ -11,23 +11,23 @@ whether they're spending on ads today, what's missing from their site.
 
 import asyncio
 import logging
-from html import unescape as html_unescape
 import random
 import re
 import unicodedata
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime
+from html import unescape as html_unescape
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from sellbird.collectors.ats import detect_board, matching_roles, read_board, role_keywords
+from sellbird.collectors.discover import (
+    name_from_domain,
+    name_matches_domain,
+    site_name_from_html,
+)
 from sellbird.public_http import public_http_client
 from sellbird.startups import funding_text
-
-from sellbird.collectors.ats import detect_board, matching_roles, read_board, role_keywords
-
-from sellbird.collectors.discover import (
-    name_from_domain, name_matches_domain, site_name_from_html,
-)
 
 logger = logging.getLogger("sellbird.collectors.profile")
 
@@ -44,34 +44,87 @@ USER_AGENTS = [
 # substrings against the link host.
 BENIGN_HOSTS = (
     # social
-    "facebook.", "instagram.", "twitter.", "x.com", "linkedin.", "youtube.",
-    "tiktok.", "pinterest.", "yelp.", "nextdoor.", "threads.",
+    "facebook.",
+    "instagram.",
+    "twitter.",
+    "x.com",
+    "linkedin.",
+    "youtube.",
+    "tiktok.",
+    "pinterest.",
+    "yelp.",
+    "nextdoor.",
+    "threads.",
     # maps / profiles
-    "google.com/maps", "g.page", "maps.app.goo.gl", "goo.gl", "wa.me",
-    "bing.com/maps", "apple.com/maps",
+    "google.com/maps",
+    "g.page",
+    "maps.app.goo.gl",
+    "goo.gl",
+    "wa.me",
+    "bing.com/maps",
+    "apple.com/maps",
     # financing / payments / reviews
-    "greensky", "wellsfargo", "synchrony", "affirm", "klarna", "paypal",
-    "stripe.com", "bbb.org", "angi.com", "homeadvisor", "houzz.",
-    "trustpilot", "birdeye", "podium.com",
+    "greensky",
+    "wellsfargo",
+    "synchrony",
+    "affirm",
+    "klarna",
+    "paypal",
+    "stripe.com",
+    "bbb.org",
+    "angi.com",
+    "homeadvisor",
+    "houzz.",
+    "trustpilot",
+    "birdeye",
+    "podium.com",
     # accessibility / compliance widgets
-    "accessibe", "userway", "audioeye", "termly", "iubenda", "onetrust",
+    "accessibe",
+    "userway",
+    "audioeye",
+    "termly",
+    "iubenda",
+    "onetrust",
     # infra / CDNs / platforms
-    "cloudflare", "godaddy", "wordpress.org", "wix.com", "squarespace.com",
-    "shopify.com", "webflow.com", "duda.co", "gtranslate", "jquery",
-    "gstatic", "googleapis", "cloudfront", "akamai", "w3.org", "schema.org",
+    "cloudflare",
+    "godaddy",
+    "wordpress.org",
+    "wix.com",
+    "squarespace.com",
+    "shopify.com",
+    "webflow.com",
+    "duda.co",
+    "gtranslate",
+    "jquery",
+    "gstatic",
+    "googleapis",
+    "cloudfront",
+    "akamai",
+    "w3.org",
+    "schema.org",
     # industry bodies / certs
-    "gaf.com", "owenscorning", "certainteed", "nrca.net", "iko.com",
-    "energystar.gov", "osha.gov", "nahb.org",
+    "gaf.com",
+    "owenscorning",
+    "certainteed",
+    "nrca.net",
+    "iko.com",
+    "energystar.gov",
+    "osha.gov",
+    "nahb.org",
 )
 
 # Credit wording → confidence. Only >= 0.75 is recorded: a wrong incumbent in
 # an email is worse than saying nothing at all.
 STRONG_CREDIT = re.compile(
     r"\b(powered|website|site|web\s*design|designed|developed|built|created|"
-    r"marketing)\s+(by|&)\b", re.I)
+    r"marketing)\s+(by|&)\b",
+    re.I,
+)
 DESCRIPTIVE_CREDIT = re.compile(
     r"\b(web\s*design|website\s*design|digital\s*marketing|seo|marketing\s*"
-    r"agency|web\s*development)\b", re.I)
+    r"agency|web\s*development)\b",
+    re.I,
+)
 RECORD_FLOOR = 0.75
 
 # ── Tech / platform fingerprints (name -> regexes over raw HTML) ──
@@ -98,35 +151,80 @@ TECH_FINGERPRINTS: dict[str, tuple[str, ...]] = {
     "Stripe": (r"js\.stripe\.com",),
 }
 
-GOOGLE_ADS = (r"googleadservices\.com", r"gtag/js\?id=AW-", r"google_conversion",
-              r"googletagmanager\.com/gtag/js\?id=AW-")
+GOOGLE_ADS = (
+    r"googleadservices\.com",
+    r"gtag/js\?id=AW-",
+    r"google_conversion",
+    r"googletagmanager\.com/gtag/js\?id=AW-",
+)
 META_PIXEL = (r"connect\.facebook\.net/[^\"']*fbevents\.js", r"fbq\s*\(\s*['\"]init")
 
-BOOKING_HINTS = (r"calendly\.com", r"acuityscheduling", r"schedulicity",
-                 r"squareup\.com/appointments", r"setmore", r"book(ing)?[-_]?now",
-                 r"schedule[-_]?(an?[-_])?(appointment|estimate|consultation)",
-                 r"housecallpro", r"getjobber\.com", r"servicetitan")
+BOOKING_HINTS = (
+    r"calendly\.com",
+    r"acuityscheduling",
+    r"schedulicity",
+    r"squareup\.com/appointments",
+    r"setmore",
+    r"book(ing)?[-_]?now",
+    r"schedule[-_]?(an?[-_])?(appointment|estimate|consultation)",
+    r"housecallpro",
+    r"getjobber\.com",
+    r"servicetitan",
+)
 
-AI_CRAWLERS = ("gptbot", "google-extended", "ccbot", "anthropic-ai", "claudebot",
-               "perplexitybot", "bytespider")
+AI_CRAWLERS = (
+    "gptbot",
+    "google-extended",
+    "ccbot",
+    "anthropic-ai",
+    "claudebot",
+    "perplexitybot",
+    "bytespider",
+)
 
-TEAM_PATHS = ("/team", "/about", "/about-us", "/our-team", "/staff",
-              "/leadership", "/meet-the-team", "/company/team")
-CAREERS_PATHS = ("/careers", "/jobs", "/join-us", "/employment", "/hiring",
-                 "/about/careers", "/careers/")
+TEAM_PATHS = (
+    "/team",
+    "/about",
+    "/about-us",
+    "/our-team",
+    "/staff",
+    "/leadership",
+    "/meet-the-team",
+    "/company/team",
+)
+CAREERS_PATHS = (
+    "/careers",
+    "/jobs",
+    "/join-us",
+    "/employment",
+    "/hiring",
+    "/about/careers",
+    "/careers/",
+)
 # A homepage link to the careers page beats guessing paths: careers.acme.com
 # and /company/jobs are as common as /careers. Whole path segments and whole
 # anchors only: "/scheduling/hiring-marketplaces" is a product page.
 _CAREERS_HOST = re.compile(r"^(careers?|jobs|join)\.", re.I)
-_CAREERS_SEGMENTS = frozenset("""careers career jobs join join-us joinus work-with-us
-open-roles open-positions hiring""".split())
-_CAREERS_ANCHOR = re.compile(r"^(careers?|jobs|join us|join (our|the) team|we['’]?re hiring"
-                             r"|open (roles|positions)|work with us)$", re.I)
+_CAREERS_SEGMENTS = frozenset(
+    """careers career jobs join join-us joinus work-with-us
+open-roles open-positions hiring""".split()
+)
+_CAREERS_ANCHOR = re.compile(
+    r"^(careers?|jobs|join us|join (our|the) team|we['’]?re hiring"
+    r"|open (roles|positions)|work with us)$",
+    re.I,
+)
 # Roles recorded per company from a board. The first few say it; twenty rows
 # of "Account Executive, <city>" don't say more.
 MAX_BOARD_ROLES = 5
-CONTACT_PATHS = ("/contact", "/contact-us", "/get-a-quote", "/free-estimate",
-                 "/request-estimate", "/quote")
+CONTACT_PATHS = (
+    "/contact",
+    "/contact-us",
+    "/get-a-quote",
+    "/free-estimate",
+    "/request-estimate",
+    "/quote",
+)
 
 # Accented letters folded to their base letter one for one ("é" -> "e",
 # "Ç" -> "C"), so French text matches ASCII patterns and a match's span is
@@ -154,7 +252,8 @@ def nfc(text: str) -> str:
 # "Request Service", "Baker History" and "Commercial Services" pass a
 # Firstname-Lastname regex and become contacts — the single most common
 # failure mode when scraping team pages.
-NON_NAME_WORDS = frozenset("""
+NON_NAME_WORDS = frozenset(
+    """
 service services repair repairs roofing roof roofs contractor contracting
 commercial residential industrial storm damage restoration installation
 history about contact quote quotes estimate estimates free request get call
@@ -176,7 +275,8 @@ entretien reparation reparations urgence soumission soumissions estimation
 residentiel residentielle commercial commerciale industriel industrielle
 produits produit garantie garanties financement subventions subvention
 realisations accueil equipe equipes propos joindre contactez
-""".split())
+""".split()
+)
 
 # Tokens that are words, not names, whatever the vertical: abstract nouns
 # ("Scope Alignment", "Board Communication") and shouted acronyms ("HOA").
@@ -201,7 +301,7 @@ _CONNECTORS = frozenset("of and the for & to in at de du des la le et en au aux 
 
 
 def _title_chunks(raw_after: str) -> list[str]:
-    raw_after = re.sub(r"<[^>]*$", "", raw_after)   # a tag cut off by the window
+    raw_after = re.sub(r"<[^>]*$", "", raw_after)  # a tag cut off by the window
     chunks = []
     for piece in _BLOCK_BREAK.split(raw_after):
         text = html_unescape(re.sub(r"(?s)<[^>]+>", " ", piece))
@@ -222,20 +322,44 @@ def _reads_like_title(text: str) -> bool:
         return False
     # "Directrice des ventes et du service" is a title: French joins its
     # words with lower-case articles.
-    lower = [w for w in words[1:] if w[:1].islower() and w.lower() not in _CONNECTORS
-             and not re.match(r"(?i)^[ld]['’]", w)]
+    lower = [
+        w
+        for w in words[1:]
+        if w[:1].islower() and w.lower() not in _CONNECTORS and not re.match(r"(?i)^[ld]['’]", w)
+    ]
     return len(lower) <= 2 and title_looks_like_role(text)
 
+
 DECISION_MAKER_TITLES = (
-    "owner", "founder", "co-founder", "president", "ceo", "principal",
-    "partner", "general manager", "operations manager", "practice manager",
-    "office manager", "marketing director", "marketing manager",
-    "director of marketing", "vice president", "vp ", "managing director",
-    "chief", "director",
+    "owner",
+    "founder",
+    "co-founder",
+    "president",
+    "ceo",
+    "principal",
+    "partner",
+    "general manager",
+    "operations manager",
+    "practice manager",
+    "office manager",
+    "marketing director",
+    "marketing manager",
+    "director of marketing",
+    "vice president",
+    "vp ",
+    "managing director",
+    "chief",
+    "director",
     # French (Québec), accents folded: propriétaire, président(e), PDG,
     # fondateur/fondatrice, directeur/directrice, gérant(e), associé(e).
-    "proprietaire", "president", "pdg", "fondat", "directeur", "directrice",
-    "gerant", "associe",
+    "proprietaire",
+    "president",
+    "pdg",
+    "fondat",
+    "directeur",
+    "directrice",
+    "gerant",
+    "associe",
 )
 
 
@@ -253,7 +377,9 @@ ROLE_HINT = re.compile(
     r"estimat(?:eur|rice)|representante?|conseill(?:er|ere)|coordonnat(?:eur|rice)|contremaitre|"
     r"superviseure?|responsable|chargee?|ventes|comptable|administrat(?:eur|rice)|ingenieure?|"
     r"frigoriste|mecanicien(?:ne)?|installat(?:eur|rice)|repartit(?:eur|rice)|secretaire|"
-    r"receptionniste)\b", re.I)
+    r"receptionniste)\b",
+    re.I,
+)
 
 
 def title_looks_like_role(text: str) -> bool:
@@ -285,23 +411,35 @@ _BLOCK_MARKERS = (
     "unusual traffic",
     "detected unusual activity",
     "/sorry/index",
-    "/.well-known/sgcaptcha",       # SiteGround's bot challenge (served as a 202)
-    "cf-chl-", "cf_chl_opt",        # Cloudflare's interstitial
-    "px-captcha",                   # PerimeterX / HUMAN
-    "_incapsula_resource", "incapsula incident id",
+    "/.well-known/sgcaptcha",  # SiteGround's bot challenge (served as a 202)
+    "cf-chl-",
+    "cf_chl_opt",  # Cloudflare's interstitial
+    "px-captcha",  # PerimeterX / HUMAN
+    "_incapsula_resource",
+    "incapsula incident id",
     "sucuri website firewall",
 )
 _BLOCK_TITLES = (
-    "just a moment", "attention required", "access denied",
-    "access to this page has been denied", "are you a robot", "security check",
-    "verify you are human", "human verification", "bot verification",
-    "ddos protection", "ddos-guard", "one more step",
+    "just a moment",
+    "attention required",
+    "access denied",
+    "access to this page has been denied",
+    "are you a robot",
+    "security check",
+    "verify you are human",
+    "human verification",
+    "bot verification",
+    "ddos protection",
+    "ddos-guard",
+    "one more step",
 )
 _WEAK_BLOCK_MARKERS = (
-    "captcha", "are you a robot", "verify you are human", "access denied",
+    "captcha",
+    "are you a robot",
+    "verify you are human",
+    "access denied",
     "enable javascript and cookies to continue",
 )
-
 
 
 def looks_like_challenge(text: str, status: int = 200) -> bool:
@@ -341,17 +479,30 @@ _YC = r"(?:YC|Y[\s-]?Combinator)"
 _YC_LINK_RE = re.compile(r"ycombinator\.com\\?/companies\\?/([a-z0-9][\w-]*)", re.I)
 YC_ABOUT_PATHS = ("/about", "/about-us", "/company", "/our-story")
 FUNDING_PATHS = ("/press", "/news", "/newsroom", "/blog")
-_YC_SEASONS = {"w": "W", "winter": "W", "s": "S", "summer": "S",
-               "f": "F", "fall": "F", "x": "X", "spring": "X"}
+_YC_SEASONS = {
+    "w": "W",
+    "winter": "W",
+    "s": "S",
+    "summer": "S",
+    "f": "F",
+    "fall": "F",
+    "x": "X",
+    "spring": "X",
+}
 _SEASON_WORD = r"(Winter|Summer|Fall|Spring)"
 # A batch right next to YC: "YC W24", "(YC S23)", "Y Combinator's Summer 2023
 # batch", "Y Combinator alumni (W19)", "the Summer 2023 batch of Y Combinator".
 _YC_BATCH_RES = (
-    re.compile(rf"\b{_YC}(?:['’]s)?\s*(?:(?:alumni|alums?|company|startup)\s*)?[\(\[]?\s*"
-               r"(W|S|F|X)\s*'?(\d{2})\b(?![\w-]*\s*(?:Ultra|Plus|Pro|FE|Max)\b)", re.I),
+    re.compile(
+        rf"\b{_YC}(?:['’]s)?\s*(?:(?:alumni|alums?|company|startup)\s*)?[\(\[]?\s*"
+        r"(W|S|F|X)\s*'?(\d{2})\b(?![\w-]*\s*(?:Ultra|Plus|Pro|FE|Max)\b)",
+        re.I,
+    ),
     re.compile(rf"\b{_YC}(?:['’]s)?\s+{_SEASON_WORD}\s+(?:batch\s+)?(\d{{4}})\b", re.I),
     re.compile(rf"\b{_SEASON_WORD}\s+(\d{{4}})\s+batch\s+(?:of|at)\s+{_YC}\b", re.I),
-    re.compile(rf"\b{_YC}\s+(?:in|during)\s+(?:the\s+)?{_SEASON_WORD}\s+(?:of\s+)?(\d{{4}})\b", re.I),
+    re.compile(
+        rf"\b{_YC}\s+(?:in|during)\s+(?:the\s+)?{_SEASON_WORD}\s+(?:of\s+)?(\d{{4}})\b", re.I
+    ),
     re.compile(rf"\b{_YC}\s+demo day\s*[\(\[]\s*(W|S|F|X)\s*'?(\d{{2}})\b", re.I),
 )
 # What a claim looks like. Anchored at the start of a sentence, so the
@@ -361,9 +512,14 @@ _YC_BATCH_RES = (
 # program's name, its cohort code and the nouns that follow "a <program>"
 # change.
 _BATCH = r"(?:W|S|F|X)\s*'?\d{2}"
-_FILLER = r"(?:\s+(?:proudly|also|now|officially|recently|originally|first|both|all|so|were|was|are|is|been|have|has|had|very))*"
-_SELF_SUBJECT = (r"(?:we|we're|we are|we were|we've been|proud(?:ly)? to be|excited to be|honou?red to be"
-                 r"|the company|our company)")
+_FILLER = (
+    r"(?:\s+(?:proudly|also|now|officially|recently|originally|first|both|all|so"
+    r"|were|was|are|is|been|have|has|had|very))*"
+)
+_SELF_SUBJECT = (
+    r"(?:we|we're|we are|we were|we've been|proud(?:ly)? to be|excited to be|honou?red to be"
+    r"|the company|our company)"
+)
 _FOUNDED_PREFIX = r"(?:founded in \d{4},?\s+)?"
 
 
@@ -373,19 +529,30 @@ class _ProgramClaims:
     follow "a <program>" ("a YC company"), ``programs`` its own events and
     pages that are mentions, not backing (Startup School, Demo Day)."""
 
-    def __init__(self, prog: str, batch: str, nouns: str, programs: str, extra: str = "",
-                 strict: bool = False):
+    def __init__(
+        self,
+        prog: str,
+        batch: str,
+        nouns: str,
+        programs: str,
+        extra: str = "",
+        strict: bool = False,
+    ):
         self.mention = re.compile(rf"\b{prog}\b", re.I)
-        self.extra = extra          # more shapes after the subject (accelerators only)
-        self.strict = strict        # an event is never backing, even with a year ("Startup Weekend 2019")
+        self.extra = extra  # more shapes after the subject (accelerators only)
+        self.strict = strict  # an event is never backing, even with a year ("Startup Weekend 2019")
         # a whole line that is a badge: backing words or a batch, not a bare name
         self.badge = re.compile(
             rf"^\(?\s*(?:(?:backed|funded|supported)\s+by\s+{prog}(?:\s*[\(\[]?\s*{batch}\s*[\)\]]?)?"
             rf"|{prog}[\s-]+(?:backed|funded)(?:\s*[\(\[]?\s*{batch}\s*[\)\]]?)?"
-            rf"|{prog}\s*[\(\[]?\s*{batch}\s*[\)\]]?)\s*\)?\.?$", re.I)
+            rf"|{prog}\s*[\(\[]?\s*{batch}\s*[\)\]]?)\s*\)?\.?$",
+            re.I,
+        )
         self.body = (
-            rf"{_FILLER}\s+(?:backed by|funded by|supported by|part of|a member of|members of|graduated from|"
-            rf"alumni of|alums? of|went through|joined|hatched (?:in|at)|incubated (?:in|at|by)|accepted into|"
+            rf"{_FILLER}\s+(?:backed by|funded by|supported by|part of|a member of|members of|"
+            r"graduated from|"
+            r"alumni of|alums? of|went through|joined|hatched (?:in|at)|incubated (?:in|at|by)|"
+            r"accepted into|"
             rf"participated in|launched at|in)\s+(?:the\s+)?{prog}\b"
             rf"|{_FILLER}\s+in\s+the\s+{_SEASON_WORD}\s+\d{{4}}\s+batch\s+of\s+{prog}\b"
             rf"|{_FILLER}\s+(?:a|an)\s+{prog}(?:\s+{batch})?[\s-]+(?:(?:backed|funded)\s+)?"
@@ -395,11 +562,17 @@ class _ProgramClaims:
         )
         # "in YC" only after a form of be ("we were in YC"), not "believe in YC".
         self.in_needs_be = re.compile(
-            rf"(?<!\bwere)(?<!\bwas)(?<!\bare)(?<!\bis)(?<!\bbeen)\s+in\s+(?:the\s+)?{prog}\b", re.I)
+            rf"(?<!\bwere)(?<!\bwas)(?<!\bare)(?<!\bis)(?<!\bbeen)\s+in\s+(?:the\s+)?{prog}\b", re.I
+        )
         # "<subject> ... and is backed by YC", but not "...companies that are backed by YC".
-        self.later = (rf"[^.]{{0,80}}?(?<!\bthat)(?<!\bwhich)(?<!\bwho)\s+(?:is|are|was|were|has been|have been)"
-                      rf"\s+(?:proudly\s+)?(?:backed|funded|supported)\s+by\s+{prog}\b")
-        self.investors = re.compile(rf"^(?:our\s+)?investors?\s*(?:include|including|are|:)[^.]{{0,80}}\b{prog}\b", re.I)
+        self.later = (
+            rf"[^.]{{0,80}}?(?<!\bthat)(?<!\bwhich)(?<!\bwho)"
+            r"\s+(?:is|are|was|were|has been|have been)"
+            rf"\s+(?:proudly\s+)?(?:backed|funded|supported)\s+by\s+{prog}\b"
+        )
+        self.investors = re.compile(
+            rf"^(?:our\s+)?investors?\s*(?:include|including|are|:)[^.]{{0,80}}\b{prog}\b", re.I
+        )
         self.leading = re.compile(rf"^(?:backed|funded|supported)\s+by\s+{prog}\b", re.I)
         # One of its programs right after the mention, with no batch: not backing.
         self.programs = re.compile(rf"\b{prog}(?:['’]s)?\s+(?:{programs})\b", re.I)
@@ -411,36 +584,56 @@ class _ProgramClaims:
         name = _domain_name(domain) if domain else ""
         # The name as written on the page may have spaces or hyphens ("Acme Corp"
         # for acmecorp.com): any separators between its letters.
-        spelled = r"[\s.-]?".join(re.escape(ch) for ch in _alnum(name)) if len(_alnum(name)) >= 3 else ""
+        spelled = (
+            r"[\s.-]?".join(re.escape(ch) for ch in _alnum(name)) if len(_alnum(name)) >= 3 else ""
+        )
         subject = rf"(?:{_SELF_SUBJECT}" + (rf"|{spelled}\b" if spelled else "") + r")"
-        claim_re = re.compile(rf"^{_FOUNDED_PREFIX}{subject},?(?:{self.body}|{self.later}{self.extra})", re.I)
+        claim_re = re.compile(
+            rf"^{_FOUNDED_PREFIX}{subject},?(?:{self.body}|{self.later}{self.extra})", re.I
+        )
         found_in = []
         for sentence in _lines(html):
             if not self.mention.search(sentence):
                 continue
             found = cohort(sentence)
             match = claim_re.search(sentence)
-            if match and self.in_needs_be.search(match.group(0)) and not re.search(
-                    r"\bin\s+the\s+\w+\s+\d{4}\s+batch|hatched in|incubated in|participated in", match.group(0), re.I):
+            if (
+                match
+                and self.in_needs_be.search(match.group(0))
+                and not re.search(
+                    r"\bin\s+the\s+\w+\s+\d{4}\s+batch|hatched in|incubated in|participated in",
+                    match.group(0),
+                    re.I,
+                )
+            ):
                 match = None
-            ok = bool(self.badge.match(sentence) or match or self.investors.search(sentence)
-                      or self.leading.search(sentence))
+            ok = bool(
+                self.badge.match(sentence)
+                or match
+                or self.investors.search(sentence)
+                or self.leading.search(sentence)
+            )
             if ok and (not found or self.strict) and self.programs.search(sentence):
-                ok = False      # Startup School, Demo Day, a YC blog: a program, not backing
+                ok = False  # Startup School, Demo Day, a YC blog: a program, not backing
             if ok:
                 found_in.append(found)
         return found_in
 
 
 _YC_CLAIMS = _ProgramClaims(
-    _YC, _BATCH, "company|startup|platform|product|business|team|tool",
-    "startup school|demo day|application|interview|events?|podcast|blog|news|jobs|deals?|perks?")
+    _YC,
+    _BATCH,
+    "company|startup|platform|product|business|team|tool",
+    "startup school|demo day|application|interview|events?|podcast|blog|news|jobs|deals?|perks?",
+)
 # The YC shapes by name, as before the generalisation.
 _BADGE_RE, _CLAIM_BODY, _IN_NEEDS_BE = _YC_CLAIMS.badge, _YC_CLAIMS.body, _YC_CLAIMS.in_needs_be
 _LATER_BACKING, _INVESTORS_RE = _YC_CLAIMS.later, _YC_CLAIMS.investors
 _LEADING_BACKING_RE, _YC_PROGRAM_RE = _YC_CLAIMS.leading, _YC_CLAIMS.programs
 _ATTR_TEXT_RE = re.compile(r"""\b(?:alt|title|aria-label)=["']([^"']{0,200})["']""", re.I)
-_BLOCK_TAG_RE = re.compile(r"(?i)</?(?:p|div|h[1-6]|li|ul|ol|br|section|footer|header|nav|article|td|tr|table|blockquote|figcaption|dt|dd)\b[^>]*>")
+_BLOCK_TAG_RE = re.compile(
+    r"(?i)</?(?:p|div|h[1-6]|li|ul|ol|br|section|footer|header|nav|article|td|tr|table|blockquote|figcaption|dt|dd)\b[^>]*>"
+)
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\s*[|•·]\s*|\n")
 _PREFIXES = re.compile(r"^(?:get|try|use|join)(?=\w{4})")
 _SUFFIXES = re.compile(r"(?<=\w{4})hq$")
@@ -453,7 +646,7 @@ def _lines(html: str) -> list[str]:
     text = _BLOCK_TAG_RE.sub("\n", _strip_code(html))
     text = html_unescape(re.sub(r"(?s)<[^>]+>", " ", text))
     text += "\n" + "\n".join(html_unescape(a) for a in _ATTR_TEXT_RE.findall(html))
-    out = []
+    out: list[str] = []
     for line in text.split("\n"):
         line = re.sub(r"\s+", " ", line).strip()
         out.extend(p.strip() for p in _SENTENCE_RE.split(line) if p.strip())
@@ -480,8 +673,11 @@ def _is_their_yc_page(slug: str, domain: str) -> bool:
         return False
     if name == label:
         return True
+
     # getacme.com / acmehq.com and the slug "acme", nothing looser.
-    core = lambda t: _SUFFIXES.sub("", _PREFIXES.sub("", t))
+    def core(t: str) -> str:
+        return _SUFFIXES.sub("", _PREFIXES.sub("", t))
+
     return min(len(core(name)), len(core(label))) >= 4 and core(name) == core(label)
 
 
@@ -497,7 +693,8 @@ def yc_backed(html: str, domain: str = "") -> tuple[str, float] | None:
         return None
     link = any(_is_their_yc_page(m.group(1), domain) for m in _YC_LINK_RE.finditer(html))
     found_in = _YC_CLAIMS.claims(
-        html, domain, lambda s: next((m for r in _YC_BATCH_RES for m in [r.search(s)] if m), None))
+        html, domain, lambda s: next((m for r in _YC_BATCH_RES for m in [r.search(s)] if m), None)
+    )
     batch = ""
     for found in found_in:
         if found and not batch:
@@ -519,11 +716,16 @@ def yc_backed(html: str, domain: str = "") -> tuple[str, float] | None:
 # (discover.JUNK_DOMAIN_PATTERNS).
 # Not Neo4j, Neo.js, Neo Capital, Antler Homes, "the Pioneer of", "the
 # Pioneer dealer network": only a few words may follow the bare name.
-_NOT_NAMED = (r"(?![\w-]|\.\w|\s+(?!(?:and|or|in|as|with|since|from|to|alongside|plus|batch|cohort|company"
-              r"|startup|portfolio|alumni|alums?|backed|funded|residency|program)\b)[\w])")
+_NOT_NAMED = (
+    r"(?![\w-]|\.\w|\s+(?!(?:and|or|in|as|with|since|from|to|alongside|plus|batch|cohort|company"
+    r"|startup|portfolio|alumni|alums?|backed|funded|residency|program)\b)[\w])"
+)
 ACCELERATORS = (
     ("Techstars", r"Techstars"),
-    ("500 Global", r"(?-i:500\s+(?:Global(?!\s+[a-z]+s\b)|Startups))"),     # not "500 Global retailers"
+    (
+        "500 Global",
+        r"(?-i:500\s+(?:Global(?!\s+[a-z]+s\b)|Startups))",
+    ),  # not "500 Global retailers"
     ("Antler", rf"(?-i:Antler){_NOT_NAMED}"),
     ("Entrepreneur First", r"(?-i:Entrepreneur\s+First)"),
     ("South Park Commons", r"South\s+Park\s+Commons"),
@@ -535,10 +737,15 @@ ACCELERATORS = (
 )
 _ACC_BATCH = r"(?:['’]?\d{2}|20\d{2}|(?-i:SR)\s*\d{1,3})"
 _ACC_NOUNS = r"company|startup|portfolio company|alumn(?:us|i|a)"
-_ACC_EVENTS = (r"startup weekend|startup week|startup digest|summit|expo|events?|conference|podcast|blog"
-               r"|news|newsletter|jobs|applications?|mentors?|demo day|office hours")
+_ACC_EVENTS = (
+    r"startup weekend|startup week|startup digest|summit|expo|events?|conference|podcast|blog"
+    r"|news|newsletter|jobs|applications?|mentors?|demo day|office hours"
+)
 # "Techstars Boulder", "Techstars Anywhere Fall"; never one of its events.
-_CITY = r"(?:\s+(?!(?:Startup|Demo|Summit|Expo|Weekend|Week|Day|Conference|Podcast)\b)(?-i:[A-Z][a-z]+)){0,2}"
+_CITY = (
+    r"(?:\s+(?!(?:Startup|Demo|Summit|Expo|Weekend|Week|Day|Conference|Podcast)\b)"
+    r"(?-i:[A-Z][a-z]+)){0,2}"
+)
 
 
 def _cohort_finder(prog: str):
@@ -546,15 +753,27 @@ def _cohort_finder(prog: str):
     ("Techstars '24", "Techstars Boulder 2023", "AI Grant batch 3",
     "speedrun SR003"), normalised, or None."""
     shapes = (
-        (re.compile(rf"\b{prog}(?:['’]s)?{_CITY}\s*[\(\[,]?\s*(?:class of\s+)?['’](\d{{2}})\b", re.I),
-         lambda m: f"20{m.group(1)}"),
-        (re.compile(rf"\b{prog}(?:['’]s)?{_CITY}\s*[\(\[,]?\s*(?:class of\s+)?(20\d{{2}})\b", re.I),
-         lambda m: m.group(1)),
+        (
+            re.compile(
+                rf"\b{prog}(?:['’]s)?{_CITY}\s*[\(\[,]?\s*(?:class of\s+)?['’](\d{{2}})\b", re.I
+            ),
+            lambda m: f"20{m.group(1)}",
+        ),
+        (
+            re.compile(
+                rf"\b{prog}(?:['’]s)?{_CITY}\s*[\(\[,]?\s*(?:class of\s+)?(20\d{{2}})\b", re.I
+            ),
+            lambda m: m.group(1),
+        ),
         (re.compile(rf"\b{prog}\s+(\d{{2}})\s*[\)\]]", re.I), lambda m: f"20{m.group(1)}"),
-        (re.compile(rf"\b{prog}(?:['’]s)?\s+(?:batch|cohort)\s*#?\s*(\d{{1,2}})\b", re.I),
-         lambda m: f"batch {int(m.group(1))}"),
-        (re.compile(rf"\b{prog}(?:['’]s)?\s*[\(\[]?\s*(?-i:SR)\s*(\d{{1,3}})\b", re.I),
-         lambda m: f"SR{int(m.group(1)):03d}"),
+        (
+            re.compile(rf"\b{prog}(?:['’]s)?\s+(?:batch|cohort)\s*#?\s*(\d{{1,2}})\b", re.I),
+            lambda m: f"batch {int(m.group(1))}",
+        ),
+        (
+            re.compile(rf"\b{prog}(?:['’]s)?\s*[\(\[]?\s*(?-i:SR)\s*(\d{{1,3}})\b", re.I),
+            lambda m: f"SR{int(m.group(1)):03d}",
+        ),
     )
 
     def find(sentence: str) -> str | None:
@@ -566,6 +785,7 @@ def _cohort_finder(prog: str):
                     continue
                 return cohort
         return None
+
     return find
 
 
@@ -577,29 +797,41 @@ _ACC_EXTRA = (
     r"(?:alumni|alums?|graduates)\s+of\s+(?:the\s+)?{prog}\b"
     r"|(?:\s+founded,?)?\s+(?:joins|enters|graduates from)\s+(?:the\s+)?{prog}\b"
 )
-_ACC_CLAIMS = tuple((name, _ProgramClaims(prog, _ACC_BATCH, _ACC_NOUNS, _ACC_EVENTS, _ACC_EXTRA.format(prog=prog),
-                                           strict=True),
-                     _cohort_finder(prog))
-                    for name, prog in ACCELERATORS)
+_ACC_CLAIMS = tuple(
+    (
+        name,
+        _ProgramClaims(
+            prog, _ACC_BATCH, _ACC_NOUNS, _ACC_EVENTS, _ACC_EXTRA.format(prog=prog), strict=True
+        ),
+        _cohort_finder(prog),
+    )
+    for name, prog in ACCELERATORS
+)
 # A logo wall: a "Backed by" / "Investors" label, then the program's logo
 # (alt text, aria-label, title or a link's text) in the same section: before
 # the next heading, and with no more than a few names' worth of text in
 # between. Customers' and partners' walls don't count.
 _WALL_LABEL_RE = re.compile(
     r"""(?:>|["'])\s*(?:(?:proudly\s+)?(?:backed|funded|supported)\s+by|(?:our\s+)?investors?"""
-    r"""(?:\s+(?:and|&)\s+partners?)?(?:\s+logos?)?)\s*:?\s*(?:<|["'])""", re.I)
+    r"""(?:\s+(?:and|&)\s+partners?)?(?:\s+logos?)?)\s*:?\s*(?:<|["'])""",
+    re.I,
+)
 _WALL_SPAN, _WALL_TEXT = 4000, 300
 _SECTION_END_RE = re.compile(r"(?i)<h[1-6]\b|</section>")
-_OTHER_WALL_RE = re.compile(r"(?i)\b(?:customers?|clients?|partners?|trusted by|used by|featured in|as seen)\b")
+_OTHER_WALL_RE = re.compile(
+    r"(?i)\b(?:customers?|clients?|partners?|trusted by|used by|featured in|as seen)\b"
+)
 
 
 def _on_logo_wall(html: str, prog: str) -> bool:
-    logo = re.compile(rf"""(?:\b(?:alt|aria-label|title)=["']|>)\s*{prog}\b[^"'<]{{0,30}}(?:["']|<)""", re.I)
+    logo = re.compile(
+        rf"""(?:\b(?:alt|aria-label|title)=["']|>)\s*{prog}\b[^"'<]{{0,30}}(?:["']|<)""", re.I
+    )
     for label in _WALL_LABEL_RE.finditer(html):
         end = label.end() + _WALL_SPAN
         stop = _SECTION_END_RE.search(html, label.end(), end)
         m = logo.search(html, label.end(), stop.start() if stop else end)
-        between = _text(html[label.end():m.start()]).strip() if m else ""
+        between = _text(html[label.end() : m.start()]).strip() if m else ""
         if m and len(between) <= _WALL_TEXT and not _OTHER_WALL_RE.search(between):
             return True
     return False
@@ -612,7 +844,7 @@ def accelerators(html: str, domain: str = "") -> list[tuple[str, str, float]]:
         return []
     out = []
     stripped = _strip_code(html)
-    for (name, claims, cohort), (_, prog) in zip(_ACC_CLAIMS, ACCELERATORS):
+    for (name, claims, cohort), (_, prog) in zip(_ACC_CLAIMS, ACCELERATORS, strict=True):
         found_in = claims.claims(html, domain, cohort)
         if found_in:
             stated = next((c for c in found_in if c), "")
@@ -630,33 +862,65 @@ def accelerators(html: str, domain: str = "") -> list[tuple[str, str, float]]:
 # matters as much as the round (an old raise is no reason to write now), so
 # it's taken from the sentence, else from the page's own publish date.
 # "seed" only as a round: "a $1M seed", "our seed round", not "our seed prices".
-_ROUND = (r"(pre[\s-]?seed|seed(?=[\s-]+(?:round|funding|financing|investment|extension|capital)\b"
-          r"|\s*(?:[,.;:)]|$|\s+(?:led|from|with|in|on|by|to|and)\b))"
-          r"|series\s+[a-h](?![\w-])|bridge(?=\s+round)|growth(?=\s+round))")
+_ROUND = (
+    r"(pre[\s-]?seed|seed(?=[\s-]+(?:round|funding|financing|investment|extension|capital)\b"
+    r"|\s*(?:[,.;:)]|$|\s+(?:led|from|with|in|on|by|to|and)\b))"
+    r"|series\s+[a-h](?![\w-])|bridge(?=\s+round)|growth(?=\s+round))"
+)
 _AMOUNT = r"([$€£])\s?(\d[\d,]*(?:\.\d+)?)\s?(k|mm|mn|mio|m|bn|b|million|billion|thousand)?(?!\w)"
 # "1,2 Mio Euro", "5 million dollars": the currency after the number.
-_AMOUNT_WORD = (r"(\d[\d,]*(?:\.\d+)?)\s?(k|mm|mn|mio|m|bn|b|million|billion|thousand)\s+"
-                r"(euros?|eur|usd|dollars?|gbp|pounds?)\b")
-_CURRENCY = {"eur": "€", "euro": "€", "euros": "€", "usd": "$", "dollar": "$", "dollars": "$",
-             "gbp": "£", "pound": "£", "pounds": "£"}
-_MULTIPLIER = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mm": 1e6, "mn": 1e6, "mio": 1e6, "million": 1e6,
-               "b": 1e9, "bn": 1e9, "billion": 1e9}
+_AMOUNT_WORD = (
+    r"(\d[\d,]*(?:\.\d+)?)\s?(k|mm|mn|mio|m|bn|b|million|billion|thousand)\s+"
+    r"(euros?|eur|usd|dollars?|gbp|pounds?)\b"
+)
+_CURRENCY = {
+    "eur": "€",
+    "euro": "€",
+    "euros": "€",
+    "usd": "$",
+    "dollar": "$",
+    "dollars": "$",
+    "gbp": "£",
+    "pound": "£",
+    "pounds": "£",
+}
+_MULTIPLIER = {
+    "k": 1e3,
+    "thousand": 1e3,
+    "m": 1e6,
+    "mm": 1e6,
+    "mn": 1e6,
+    "mio": 1e6,
+    "million": 1e6,
+    "b": 1e9,
+    "bn": 1e9,
+    "billion": 1e9,
+}
 _ROUND_RANK = {"Pre-seed": 1, "Seed": 2, "Bridge": 3}
-_CLAUSE = r"(?:[^.!?]|\.(?=\d))"     # the rest of the sentence; "$4.5M" isn't its end
-_RAISE_VERB = (r"(?P<verb>raised|raises|closed|closes|secured|secures|landed|lands|completed|completes"
-               r"|announced|announces)")
-_ANNOUNCE = (r"(?:(?:today,?\s+)?we(?:['’]re|\s+are)\s+(?:\w+\s+)?(?:excited|thrilled|proud|happy|delighted|pleased)"
-             r"\s+to\s+(?:announce|share)(?:\s+that)?\s+)")
-_LEAD_IN = (r"(?:(?:today|update|news|announcement)\s*[,:]?\s+"
-            r"|(?:in|on|back in)\s+(?:[A-Za-z]+\.?\s+)?(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?\d{4},?\s+)?")
+_CLAUSE = r"(?:[^.!?]|\.(?=\d))"  # the rest of the sentence; "$4.5M" isn't its end
+_RAISE_VERB = (
+    r"(?P<verb>raised|raises|closed|closes|secured|secures|landed|lands|completed|completes"
+    r"|announced|announces)"
+)
+_ANNOUNCE = (
+    r"(?:(?:today,?\s+)?we(?:['’]re|\s+are)\s+(?:\w+\s+)?(?:excited|thrilled|proud|happy|delighted|pleased)"
+    r"\s+to\s+(?:announce|share)(?:\s+that)?\s+)"
+)
+_LEAD_IN = (
+    r"(?:(?:today|update|news|announcement)\s*[,:]?\s+"
+    r"|(?:in|on|back in)\s+(?:[A-Za-z]+\.?\s+)?(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?\d{4},?\s+)?"
+)
 # Whose money it was: theirs, not their clients' or a fund's.
 _NOT_THEIR_RAISE = re.compile(
-    r"\b(?:for|on behalf of|across)\s+(?:our\s+|their\s+|its\s+)?(?:clients?|customers?|founders?|startups?"
+    r"\b(?:for|on behalf of|across)\s+(?:our\s+|their\s+|its\s+)?"
+    r"(?:clients?|customers?|founders?|startups?"
     r"|companies|portfolio|charity|charities|nonprofits?|members?|users?|causes?|families)\b"
     r"|(?<!\bto )\bfund\b(?!\s+(?:our|the|its|their)\b)|\bto invest\b|\bthe bar\b"
     # an investor's site: "our Series A investment in Acme", "a seed round for Acme"
     r"|\b(?:investment|round|funding|stake)\s+(?:in|into|for)\s+(?!our\b|us\b)(?-i:[A-Z])"
-    r"|\bportfolio compan", re.I)
+    r"|\bportfolio compan",
+    re.I,
+)
 # With no round named, money is a raise only when the sentence says so
 # (funding, investors, led by) or "we raised $XM" says it plainly; never
 # loans, verdicts, deals or donations (law firms, brokers and builders
@@ -665,28 +929,47 @@ _NOT_FUNDING_MONEY = re.compile(
     r"\b(?:arr|mrr|revenue|sales|bookings|pipeline|contracts?|deals?|orders?|savings|grants?|loans?|mortgages?"
     r"|verdicts?|settlements?|judgments?|transactions?|projects?|volume|worth|donations?|donated|charity"
     r"|charities|gala|auction|fundraiser|scholarships?|claims?|recover(?:ed|ies|y)|properties|homes|listings"
-    r"|awards?|for)\b", re.I)
+    r"|awards?|for)\b",
+    re.I,
+)
 _FUNDING_EVIDENCE = re.compile(
-    r"\b(?:funding|investment|financing|led by|co-led by|investors?|venture|backed by)\b", re.I)
+    r"\b(?:funding|investment|financing|led by|co-led by|investors?|venture|backed by)\b", re.I
+)
 # A date in another clause ("..., and in March 2025 we launched") isn't the raise's.
-_CLAUSE_END_RE = re.compile(r",\s+(?:and|but|while|then|before|after|since)\b|;|\s+and\s+(?:in|on|then|later)\b",
-                            re.I)
-_MONTHS = {m: i for i, m in enumerate(
-    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+_CLAUSE_END_RE = re.compile(
+    r",\s+(?:and|but|while|then|before|after|since)\b|;|\s+and\s+(?:in|on|then|later)\b", re.I
+)
+_MONTHS = {
+    m: i
+    for i, m in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1
+    )
+}
 _MONTH_DATE_RE = re.compile(
     r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?"
-    r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(20\d{2})\b", re.I)
+    r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(20\d{2})\b",
+    re.I,
+)
 _ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
 _YEAR_RE = re.compile(r"(?:\bin\s+|\(\s*)(20\d{2})\b")
 _JSONLD_DATE_RE = re.compile(r'"datePublished"\s*:\s*"(20\d{2}-\d{2}-\d{2})')
 _META_DATE_RES = (
-    re.compile(r"""<meta[^>]+(?:property|name)=["'](?:article:published_time|date|pubdate)["'][^>]*"""
-               r"""content=["'](20\d{2}-\d{2}-\d{2})""", re.I),
-    re.compile(r"""<meta[^>]+content=["'](20\d{2}-\d{2}-\d{2})[^"']*["'][^>]*"""
-               r"""(?:property|name)=["'](?:article:published_time|date|pubdate)["']""", re.I),
+    re.compile(
+        r"""<meta[^>]+(?:property|name)=["'](?:article:published_time|date|pubdate)["'][^>]*"""
+        r"""content=["'](20\d{2}-\d{2}-\d{2})""",
+        re.I,
+    ),
+    re.compile(
+        r"""<meta[^>]+content=["'](20\d{2}-\d{2}-\d{2})[^"']*["'][^>]*"""
+        r"""(?:property|name)=["'](?:article:published_time|date|pubdate)["']""",
+        re.I,
+    ),
 )
 _TIME_RE = re.compile(r"""<time\b[^>]*datetime=["'](20\d{2}-\d{2}-\d{2})""", re.I)
-_URL_DATE_RES = (re.compile(r"/(20\d{2})-(\d{2})-(\d{2})(?:[/-]|$)"), re.compile(r"/(20\d{2})/(\d{2})/"))
+_URL_DATE_RES = (
+    re.compile(r"/(20\d{2})-(\d{2})-(\d{2})(?:[/-]|$)"),
+    re.compile(r"/(20\d{2})/(\d{2})/"),
+)
 
 
 def _sentence_date(sentence: str) -> str:
@@ -703,14 +986,17 @@ def _sentence_date(sentence: str) -> str:
 
 
 _ARTICLE_PATH_RE = re.compile(
-    r"/(?:press|news|newsroom|blog|posts?|announc\w*|stories|updates|articles?|insights)(?:[/-]|$)", re.I)
+    r"/(?:press|news|newsroom|blog|posts?|announc\w*|stories|updates|articles?|insights)(?:[/-]|$)",
+    re.I,
+)
 _ARTICLE_TYPE_RE = re.compile(
-    r'"@type"\s*:\s*\[?\s*"(?:NewsArticle|BlogPosting|Article|PressRelease|ReportageNewsArticle|TechArticle)"')
+    r'"@type"\s*:\s*\[?\s*"(?:NewsArticle|BlogPosting|Article|PressRelease|ReportageNewsArticle|TechArticle)"'
+)
 
 
 def _not_future(when: str) -> str:
     """A date after today isn't when a raise happened ("to expand in 2027")."""
-    return "" if when and when > date.today().isoformat()[:len(when)] else when
+    return "" if when and when > date.today().isoformat()[: len(when)] else when
 
 
 def _page_date(html: str, url: str) -> str:
@@ -720,8 +1006,11 @@ def _page_date(html: str, url: str) -> str:
     news or blog URL, or an article type in its structured data. A homepage,
     About or careers page carries dates that aren't any raise's."""
     path = urlparse(url or "").path
-    if not (_ARTICLE_PATH_RE.search(path) or _ARTICLE_TYPE_RE.search(html)
-            or any(r.search(path) for r in _URL_DATE_RES)):
+    if not (
+        _ARTICLE_PATH_RE.search(path)
+        or _ARTICLE_TYPE_RE.search(html)
+        or any(r.search(path) for r in _URL_DATE_RES)
+    ):
         return ""
     m = _JSONLD_DATE_RE.search(html)
     if m:
@@ -739,10 +1028,10 @@ def _page_date(html: str, url: str) -> str:
 
 
 def _amount(symbol: str, number: str, suffix: str) -> str:
-    """"$2,500,000" → "$2.5M", "€8m" → "€8M", "€1,2M" → "€1.2M"."""
+    """ "$2,500,000" → "$2.5M", "€8m" → "€8M", "€1,2M" → "€1.2M"."""
     suffix = (suffix or "").lower()
     if suffix and re.fullmatch(r"\d{1,3},\d{1,2}", number):
-        number = number.replace(",", ".")       # a decimal comma before a unit
+        number = number.replace(",", ".")  # a decimal comma before a unit
     try:
         value = float(number.replace(",", "")) * _MULTIPLIER.get(suffix, 1)
     except ValueError:
@@ -778,36 +1067,52 @@ def funding_round(html: str, domain: str = "", url: str = "") -> dict | None:
         return None
     name = _alnum(_domain_name(domain)) if domain else ""
     spelled = r"[\s.-]?".join(re.escape(ch) for ch in name) if len(name) >= 3 else ""
-    spelled = spelled and rf"{spelled}(?:\.[a-z]{{2,6}})?"     # "Context.dev has raised"
-    subject = r"(?:we(?:['’]ve)?|the company|our company" + (rf"|{spelled}\b" if spelled else "") + r")"
+    spelled = spelled and rf"{spelled}(?:\.[a-z]{{2,6}})?"  # "Context.dev has raised"
+    subject = (
+        r"(?:we(?:['’]ve)?|the company|our company" + (rf"|{spelled}\b" if spelled else "") + r")"
+    )
     raised = re.compile(
         rf"^{_LEAD_IN}{_ANNOUNCE}?{subject},?(?:\s+(?:has|have|had|just|now|recently|officially|successfully"
-        rf"|today|also|finally))*\s+{_RAISE_VERB}\b(?P<rest>{_CLAUSE}{{0,160}})", re.I)
+        rf"|today|also|finally))*\s+{_RAISE_VERB}\b(?P<rest>{_CLAUSE}{{0,160}})",
+        re.I,
+    )
     owner = r"(?:our" + (rf"|{spelled}['’]s" if spelled else "") + r")"
     announced = re.compile(
         rf"^{_LEAD_IN}(?:(?:announcing|introducing|celebrating)\s+|{_ANNOUNCE})(?:that\s+)?{owner}\s+"
-        rf"(?P<rest>(?:{_AMOUNT}\s+)?{_ROUND}{_CLAUSE}{{0,160}})", re.I)
+        rf"(?P<rest>(?:{_AMOUNT}\s+)?{_ROUND}{_CLAUSE}{{0,160}})",
+        re.I,
+    )
     led = re.compile(
         rf"^{owner}\s+(?P<rest>(?:{_AMOUNT}\s+)?{_ROUND}(?:\s+(?:round|funding|financing))?"
-        rf"(?:\s+(?:was|is|has been))?\s+(?:led|co-led|closed|backed)\b{_CLAUSE}{{0,160}})", re.I)
-    claims = []
+        rf"(?:\s+(?:was|is|has been))?\s+(?:led|co-led|closed|backed)\b{_CLAUSE}{{0,160}})",
+        re.I,
+    )
+    claims: list[dict[str, str]] = []
     for sentence in _lines(html):
         m = raised.search(sentence) or announced.search(sentence) or led.search(sentence)
         if not m:
             continue
         rest = m.group("rest")
         end = _CLAUSE_END_RE.search(rest)
-        rest = rest[:end.start()] if end else rest
+        rest = rest[: end.start()] if end else rest
         if _NOT_THEIR_RAISE.search(rest):
             continue
         rnd = re.search(rf"\b{_ROUND}", rest, re.I)
         amount = _amount_in(rest)
         if not rnd:
-            plain = (m.groupdict().get("verb") or "").lower().startswith("rais") and amount[-1:] in ("M", "B")
-            if not amount or _NOT_FUNDING_MONEY.search(rest) or not (plain or _FUNDING_EVIDENCE.search(rest)):
+            plain = (m.groupdict().get("verb") or "").lower().startswith("rais") and amount[
+                -1:
+            ] in ("M", "B")
+            if (
+                not amount
+                or _NOT_FUNDING_MONEY.search(rest)
+                or not (plain or _FUNDING_EVIDENCE.search(rest))
+            ):
                 continue
-        when = _not_future(_sentence_date(sentence[:m.start("rest")] + rest))
-        claims.append({"round": _round_name(rnd.group(1)) if rnd else "", "amount": amount, "date": when})
+        when = _not_future(_sentence_date(sentence[: m.start("rest")] + rest))
+        claims.append(
+            {"round": _round_name(rnd.group(1)) if rnd else "", "amount": amount, "date": when}
+        )
     if not claims:
         return None
     # The page's own date belongs to what the page announces: its only raise,
@@ -818,24 +1123,32 @@ def funding_round(html: str, domain: str = "", url: str = "") -> dict | None:
         undated = [c for c in claims if not c["date"]]
         title = _page_title(html)
         for c in undated:
-            if (len({(u["round"], u["amount"]) for u in undated}) == 1
-                    or (c["round"] and c["round"].lower() in title)
-                    or (c["amount"] and _alnum(c["amount"]) in _alnum(title))):
+            if (
+                len({(u["round"], u["amount"]) for u in undated}) == 1
+                or (c["round"] and c["round"].lower() in title)
+                or (c["amount"] and _alnum(c["amount"]) in _alnum(title))
+            ):
                 c["date"] = page_date
-    for c in claims:
-        c["conf"] = 0.9 if c["date"] else 0.85
 
     def rank(c):
         r = c["round"]
-        return (c["date"], _ROUND_RANK.get(r, 10 + ord(r[-1]) if r.startswith("Series") else 0), bool(c["amount"]))
-    return max(claims, key=rank)
+        return (
+            c["date"],
+            _ROUND_RANK.get(r, 10 + ord(r[-1]) if r.startswith("Series") else 0),
+            bool(c["amount"]),
+        )
+
+    best = max(claims, key=rank)
+    return {**best, "conf": 0.9 if best["date"] else 0.85}
 
 
 def _page_title(html: str) -> str:
     """The page's <title>, og:title and first <h1>, lowercased, for telling
     which raise the page itself is about."""
     parts = re.findall(r"(?is)<title[^>]*>(.*?)</title>", html)[:1]
-    parts += re.findall(r"""(?i)<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']*)""", html)[:1]
+    parts += re.findall(
+        r"""(?i)<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']*)""", html
+    )[:1]
     parts += re.findall(r"(?is)<h1\b[^>]*>(.*?)</h1>", html)[:1]
     return html_unescape(re.sub(r"(?s)<[^>]+>", " ", " ".join(parts))).lower()
 
@@ -847,8 +1160,13 @@ class ProfileCollector:
     even if the data is sitting right there in the HTML.
     """
 
-    def __init__(self, state, confirmed: set[str] | None = None, timeout: float = 12.0,
-                 role_keywords: list[str] | None = None):
+    def __init__(
+        self,
+        state,
+        confirmed: set[str] | None = None,
+        timeout: float = 12.0,
+        role_keywords: list[str] | None = None,
+    ):
         self.state = state
         self.confirmed = confirmed if confirmed is not None else set()
         self.timeout = timeout
@@ -866,8 +1184,10 @@ class ProfileCollector:
     async def __aenter__(self):
         self._client = public_http_client(
             timeout=TIMEOUT,
-            headers={"User-Agent": random.choice(USER_AGENTS),
-                     "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+            headers={
+                "User-Agent": random.choice(USER_AGENTS),
+                "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            },
         )
         return self
 
@@ -875,14 +1195,22 @@ class ProfileCollector:
         if self._client:
             await self._client.aclose()
 
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """The HTTP client, open only inside ``async with``."""
+        if self._client is None:
+            raise RuntimeError("ProfileCollector used outside 'async with'")
+        return self._client
+
     async def _get(self, url: str) -> str:
         try:
-            resp = await self._client.get(url)
+            resp = await self.client.get(url)
         except (httpx.HTTPError, ValueError) as e:
             logger.debug(f"fetch failed {url}: {e}")
             return ""
         if resp.status_code in (200, 202, 403, 429, 503) and looks_like_challenge(
-                resp.text or "", resp.status_code):
+            resp.text or "", resp.status_code
+        ):
             self.challenged.add(urlparse(url).netloc.lower().removeprefix("www."))
             return ""
         if resp.status_code != 200:
@@ -900,14 +1228,16 @@ class ProfileCollector:
         because they never got a TLS cert, or only answer on www.
         """
         for base in (
-            f"https://{domain}", f"https://www.{domain}",
-            f"http://{domain}", f"http://www.{domain}",
+            f"https://{domain}",
+            f"https://www.{domain}",
+            f"http://{domain}",
+            f"http://www.{domain}",
         ):
             html = await self._get(base)
             if html:
                 return base, html
             if domain.lower().removeprefix("www.") in self.challenged:
-                break       # every variant lands on the same challenge
+                break  # every variant lands on the same challenge
         return "", ""
 
     async def _first_present(self, site: str, paths) -> tuple[str, str]:
@@ -922,19 +1252,23 @@ class ProfileCollector:
     async def _careers_page(self, site: str, home: str, domain: str) -> tuple[str, str]:
         """(url, html) of the careers page: the homepage's own link to it
         (same domain or a subdomain), else the first common path that exists."""
-        for link in re.finditer(r'(?is)<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>',
-                                _strip_code(home)):
+        for link in re.finditer(
+            r'(?is)<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', _strip_code(home)
+        ):
             url = urljoin(site + "/", link.group(1).strip())
             parsed = urlparse(url)
             host = (parsed.hostname or "").lower().removeprefix("www.")
             if parsed.scheme not in ("http", "https") or not (
-                    host == domain or host.endswith("." + domain)):
+                host == domain or host.endswith("." + domain)
+            ):
                 continue
             anchor = re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", link.group(2))).strip()
             segments = {seg.lower() for seg in parsed.path.split("/") if seg}
             if (segments or host != domain) and (
-                    _CAREERS_HOST.match(host) or segments & _CAREERS_SEGMENTS
-                    or _CAREERS_ANCHOR.match(html_unescape(anchor))):
+                _CAREERS_HOST.match(host)
+                or segments & _CAREERS_SEGMENTS
+                or _CAREERS_ANCHOR.match(html_unescape(anchor))
+            ):
                 html = await self._get(url)
                 if html and len(html) > 500:
                     return url, html
@@ -947,8 +1281,8 @@ class ProfileCollector:
         if board is None:
             curl, chtml = await self._careers_page(site, home, domain)
             board = detect_board(chtml, domain)
-        postings = await read_board(self._client, board) if board else None
-        if postings is not None:
+        postings = await read_board(self.client, board) if board else None
+        if board is not None and postings is not None:
             add("OPEN_ROLES", num=len(postings), text=board.label, url=board.page_url)
             keywords = getattr(self, "role_keywords", None) or []
             matched = matching_roles(postings, keywords)[:MAX_BOARD_ROLES]
@@ -962,20 +1296,25 @@ class ProfileCollector:
         if board and not chtml:
             curl, chtml = await self._careers_page(site, home, domain)
         if chtml and self.wants("HIRING_ROLE"):
-            roles = []
+            roles: list[str] = []
             for m in re.finditer(
                 r"(?is)<(h[2-5]|a|li)[^>]*>\s*([^<]{6,70})\s*</\1>", _strip_code(chtml)
             ):
                 t = re.sub(r"\s+", " ", m.group(2)).strip()
-                if re.search(r"\b(hiring|apply|position|opening|wanted|"
-                             r"technician|installer|sales|manager|foreman|"
-                             r"estimator|crew|representative)\b", t, re.I):
+                if re.search(
+                    r"\b(hiring|apply|position|opening|wanted|"
+                    r"technician|installer|sales|manager|foreman|"
+                    r"estimator|crew|representative)\b",
+                    t,
+                    re.I,
+                ):
                     if t.lower() not in [r.lower() for r in roles]:
                         roles.append(t)
                 if len(roles) >= 3:
                     break
             for r in roles:
                 add("HIRING_ROLE", text=r, url=curl)
+
     async def _search_hit(self, company_id: str, code: str) -> bool:
         """Is the latest reading a preset search's hit? (see state.search_hit)"""
         if getattr(self, "state", None) is None:
@@ -995,7 +1334,9 @@ class ProfileCollector:
         url = (getattr(company, "source_url", "") or "").strip()
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower().removeprefix("www.")
-        if parsed.scheme not in ("http", "https") or not (host == domain or host.endswith("." + domain)):
+        if parsed.scheme not in ("http", "https") or not (
+            host == domain or host.endswith("." + domain)
+        ):
             return ""
         if parsed.path.strip("/") == "" or url.rstrip("/") == site.rstrip("/"):
             return ""
@@ -1025,7 +1366,7 @@ class ProfileCollector:
 
             # Context = the ~120 chars before the link, where credits live.
             start = max(0, link.start() - 120)
-            context = re.sub(r"(?s)<[^>]+>", " ", region[start:link.start()])
+            context = re.sub(r"(?s)<[^>]+>", " ", region[start : link.start()])
             blob = f"{context} {anchor}"
 
             if STRONG_CREDIT.search(blob):
@@ -1059,14 +1400,18 @@ class ProfileCollector:
         customer quoted as "Founder at Quillnest") are rejected.
         """
         from sellbird.collectors.people import (
-            drop_quoted, people_from_lines, split_person_name, title_names_other_org,
+            drop_quoted,
+            people_from_lines,
+            split_person_name,
+            title_names_other_org,
         )
 
         text_html = _strip_code(drop_quoted(nfc(html)))
         # Matched with accents folded (same length), read from the original:
         # "Hélène Côté" passes the Firstname Lastname test as "Helene Cote".
         folded_html = fold_accents(text_html)
-        people, seen = [], set()
+        people: list[dict] = []
+        seen: set[tuple[str, str]] = set()
 
         def add(first, last, title, full_name=""):
             key = (first.lower(), last.lower())
@@ -1075,12 +1420,17 @@ class ProfileCollector:
             if title_names_other_org(title, domain, site_name):
                 return
             seen.add(key)
-            people.append({
-                "first_name": first, "last_name": last,
-                "full_name": full_name or f"{first} {last}",
-                "title": title[:80],
-                "is_decision_maker": any(t in fold_accents(title.lower()) for t in DECISION_MAKER_TITLES),
-            })
+            people.append(
+                {
+                    "first_name": first,
+                    "last_name": last,
+                    "full_name": full_name or f"{first} {last}",
+                    "title": title[:80],
+                    "is_decision_maker": any(
+                        t in fold_accents(title.lower()) for t in DECISION_MAKER_TITLES
+                    ),
+                }
+            )
 
         # Name in a heading, title in the nearby text.
         # Tag names match any case; the NAME must not — under a blanket (?i)
@@ -1089,20 +1439,20 @@ class ProfileCollector:
             r"(?s)<((?i:h[1-5]|strong|b))[^>]*>\s*((?:Dre?\.?\s+)?[A-Z][a-z'’\-]+(?:\s+[A-Z]\.?)?"
             r"(?:\s+(?:[A-Z][a-zA-Z'’\-]+|van|von|de|der|del|du|la|le|di|da)){1,3}"
             r"(?:,?\s+(?:DDS|DMD|MD|Esq\.?|CPA|Jr\.?|Sr\.?|II|III))?)\s*</(?i:\1)>(?=(.{0,220}))",
-            folded_html
+            folded_html,
         ):
             # NOTE the lookahead above: capturing the trailing context normally
             # would CONSUME it, so finditer would skip every person whose entry
             # fell inside the previous person's 220-char window.
-            name = re.sub(r"\s+", " ", text_html[m.start(2):m.end(2)]).strip()
+            name = re.sub(r"\s+", " ", text_html[m.start(2) : m.end(2)]).strip()
             # Bound the context at the NEXT heading, in raw HTML, before
             # stripping tags — otherwise one member's role bleeds into the
             # next member's entry.
-            raw_after = text_html[m.start(3):m.end(3)]
+            raw_after = text_html[m.start(3) : m.end(3)]
             nxt = re.search(r"(?i)<(h[1-5]|strong|b)\b", raw_after)
             if nxt:
                 raw_after = raw_after[: nxt.start()]
-            if name.lower() in seen or len(name) > 45:
+            if len(name) > 45:
                 continue
             # Reject obvious non-names
             if re.search(r"\d|@|\bthe\b|\bour\b|\bwe\b", name, re.I):
@@ -1118,8 +1468,7 @@ class ProfileCollector:
             # A real contact needs a title that reads like a role; a bare
             # heading with no role text is almost always navigation, and a
             # heading followed by a sentence is a feature list.
-            title = next((c for c in _title_chunks(raw_after)[:2]
-                          if _reads_like_title(c)), "")
+            title = next((c for c in _title_chunks(raw_after)[:2] if _reads_like_title(c)), "")
             if not title:
                 continue
             add(split[0], split[1], title, re.sub(r"(?i)^dre?\.?\s+", "", name))
@@ -1142,17 +1491,25 @@ class ProfileCollector:
         def add(code, *, num=None, text="", conf=1.0, url=""):
             if not self.wants(code):
                 return
-            obs.append({
-                "signal_code": code, "company_id": company_id, "collector": "profile",
-                "value_num": num, "value_text": text, "confidence": conf,
-                "evidence_url": url or site,
-            })
+            obs.append(
+                {
+                    "signal_code": code,
+                    "company_id": company_id,
+                    "collector": "profile",
+                    "value_num": num,
+                    "value_text": text,
+                    "confidence": conf,
+                    "evidence_url": url or site,
+                }
+            )
 
         site, home = await self._resolve_site(domain)
         if not home:
             # A failure IS an observation — silent failures look like clean results.
             if domain in self.challenged:
-                logger.info(f"profile: {domain} answered with a bot challenge (challenged, not unreachable)")
+                logger.info(
+                    f"profile: {domain} answered with a bot challenge (challenged, not unreachable)"
+                )
             else:
                 logger.info(f"profile: {domain} unreachable")
             return obs
@@ -1168,8 +1525,9 @@ class ProfileCollector:
             add("TECH_STACK", text=", ".join(tech))
 
         # Structured data gap
-        has_schema = bool(re.search(r'application/ld\+json', home, re.I)
-                          and re.search(r'"@type"', home))
+        has_schema = bool(
+            re.search(r"application/ld\+json", home, re.I) and re.search(r'"@type"', home)
+        )
         add("NO_SCHEMA_MARKUP", num=0 if has_schema else 1)
 
         # Booking gap
@@ -1197,8 +1555,13 @@ class ProfileCollector:
             # dropped claim doesn't last forever.
             searched = yc is None and await self._search_hit(company_id, "YC_BACKED")
             if yc is not None or not searched:
-                add("YC_BACKED", num=1 if yc else 0, text=yc[0] if yc else "",
-                    conf=yc[1] if yc else 1.0, url=where if yc else site)
+                add(
+                    "YC_BACKED",
+                    num=1 if yc else 0,
+                    text=yc[0] if yc else "",
+                    conf=yc[1] if yc else 1.0,
+                    url=where if yc else site,
+                )
 
         # Another accelerator, the same way. Unlike YC, a preset's search hit
         # doesn't outlast a profile that finds nothing: the search phrases
@@ -1210,10 +1573,13 @@ class ProfileCollector:
                 about_url, about_html = await about()
                 if about_html:
                     programs, where = accelerators(about_html, domain), about_url
-            add("ACCELERATOR", num=1 if programs else 0,
+            add(
+                "ACCELERATOR",
+                num=1 if programs else 0,
                 text="; ".join(f"{p} {c}".strip() for p, c, _ in programs),
                 conf=max(c for _, _, c in programs) if programs else 1.0,
-                url=where if programs else site)
+                url=where if programs else site,
+            )
 
         # A raise they announced: the homepage, the page a search found on
         # their own site (a funding-preset hit is usually the announcement),
@@ -1224,8 +1590,13 @@ class ProfileCollector:
             if hit:
                 pages.append((hit, await self._get(hit)))
             pages.append(await about())
-            found = [(f, url) for url, html in pages if html
-                     for f in [funding_round(html, domain, url)] if f]
+            found = [
+                (f, url)
+                for url, html in pages
+                if html
+                for f in [funding_round(html, domain, url)]
+                if f
+            ]
             if not found:
                 url, html = await self._first_present(site, FUNDING_PATHS)
                 f = funding_round(html, domain, url) if html else None
@@ -1245,12 +1616,10 @@ class ProfileCollector:
         if self.wants("BLOCKS_AI_CRAWLERS"):
             robots = (await self._get(f"{site}/robots.txt")).lower()
             blocked = any(
-                re.search(rf"user-agent:\s*{re.escape(bot)}[\s\S]{{0,200}}?disallow:\s*/",
-                          robots)
+                re.search(rf"user-agent:\s*{re.escape(bot)}[\s\S]{{0,200}}?disallow:\s*/", robots)
                 for bot in AI_CRAWLERS
             )
-            add("BLOCKS_AI_CRAWLERS", num=1 if blocked else 0,
-                url=f"{site}/robots.txt")
+            add("BLOCKS_AI_CRAWLERS", num=1 if blocked else 0, url=f"{site}/robots.txt")
 
         # sitemap.xml → size + content freshness
         if self.wants("SITE_PAGE_COUNT") or self.wants("BLOG_STALE"):
@@ -1264,10 +1633,16 @@ class ProfileCollector:
                     if dates:
                         newest = max(dates)
                         try:
-                            age = (datetime.now(timezone.utc).date()
-                                   - datetime.strptime(newest, "%Y-%m-%d").date()).days
-                            add("BLOG_STALE", num=age, text=f"newest content {newest}",
-                                url=f"{site}/sitemap.xml")
+                            age = (
+                                datetime.now(UTC).date()
+                                - datetime.strptime(newest, "%Y-%m-%d").date()
+                            ).days
+                            add(
+                                "BLOG_STALE",
+                                num=age,
+                                text=f"newest content {newest}",
+                                url=f"{site}/sitemap.xml",
+                            )
                         except ValueError:
                             pass
 
@@ -1294,15 +1669,17 @@ class ProfileCollector:
         if self.wants("CONTACT_FOUND") or self.wants("DECISION_MAKER_TITLE"):
             turl, thtml = await self._first_present(site, TEAM_PATHS)
             if thtml:
-                for person in self.detect_people(thtml, domain=domain,
-                                                 site_name=self.site_names.get(company_id, "")):
+                for person in self.detect_people(
+                    thtml, domain=domain, site_name=self.site_names.get(company_id, "")
+                ):
                     label = f"{person['first_name']} {person['last_name']}"
-                    add("CONTACT_FOUND",
+                    add(
+                        "CONTACT_FOUND",
                         text=f"{label} — {person['title']}" if person["title"] else label,
-                        url=turl)
+                        url=turl,
+                    )
                     if person["is_decision_maker"]:
-                        add("DECISION_MAKER_TITLE",
-                            text=f"{label} — {person['title']}", url=turl)
+                        add("DECISION_MAKER_TITLE", text=f"{label} — {person['title']}", url=turl)
 
         return obs
 
@@ -1314,8 +1691,11 @@ class ProfileCollector:
         better = self.site_names.pop(company["id"], "")
         current = company.get("name") or ""
         fallback = current == name_from_domain(domain)
-        if not better or better == current or (
-                name_matches_domain(current, domain) and not fallback):
+        if (
+            not better
+            or better == current
+            or (name_matches_domain(current, domain) and not fallback)
+        ):
             return
         try:
             await self.state.rename_company(company["id"], better)
@@ -1366,6 +1746,7 @@ async def profile_companies(state, companies: list[dict], config=None) -> tuple[
     still gives OPEN_ROLES, but no role is singled out.
     """
     from sellbird.signals import seed_signal_catalog
+
     await seed_signal_catalog(state)
     confirmed = await state.confirmed_signal_codes()
     if not confirmed:
@@ -1384,4 +1765,3 @@ async def profile_companies(state, companies: list[dict], config=None) -> tuple[
     except Exception as e:
         await state.finish_run(run_id, status="failed", error=str(e))
         raise
-

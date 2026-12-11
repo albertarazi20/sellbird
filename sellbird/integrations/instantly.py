@@ -45,7 +45,7 @@ class InstantlyClient:
                     return min(float(retry_after), BACKOFF_CAP) + random.uniform(0, 1)
                 except ValueError:
                     pass
-        base = min(BACKOFF_BASE * (2 ** attempt), BACKOFF_CAP)
+        base = min(BACKOFF_BASE * (2**attempt), BACKOFF_CAP)
         return base * random.uniform(0.5, 1.5)
 
     async def _request(
@@ -138,7 +138,7 @@ class InstantlyClient:
 
     @staticmethod
     def _extract_items(result: Any) -> list:
-        """Normalize list responses: API may return a bare list or {items: [...]}. """
+        """Normalize list responses: API may return a bare list or {items: [...]}."""
         if isinstance(result, list):
             return result
         if isinstance(result, dict):
@@ -153,8 +153,7 @@ class InstantlyClient:
         """Create a new campaign. Returns campaign data with id."""
         # stop_for_company: a reply from anyone at a company stops the
         # sequence to everyone there, as on Sellbird's own providers.
-        result = await self._request("POST", "/campaigns",
-                                     {"name": name, "stop_for_company": True})
+        result = await self._request("POST", "/campaigns", {"name": name, "stop_for_company": True})
         if isinstance(result, dict):
             logger.info(f"Created campaign: {name} (id={result.get('id')})")
             return result
@@ -176,9 +175,7 @@ class InstantlyClient:
         schedule: dict,
     ) -> dict | None:
         """Update campaign sending schedule."""
-        result = await self._request(
-            "PATCH", f"/campaigns/{campaign_id}", {"schedule": schedule}
-        )
+        result = await self._request("PATCH", f"/campaigns/{campaign_id}", {"schedule": schedule})
         return result if isinstance(result, dict) else None
 
     async def activate_campaign(self, campaign_id: str) -> dict | None:
@@ -254,9 +251,7 @@ class InstantlyClient:
 
     # ── Replies / Emails ──
 
-    async def get_campaign_emails_sent(
-        self, campaign_id: str, limit: int = 100
-    ) -> list:
+    async def get_campaign_emails_sent(self, campaign_id: str, limit: int = 100) -> list:
         """Get emails sent for a campaign."""
         result = await self._request(
             "GET", "/emails", params={"campaign_id": campaign_id, "limit": limit}

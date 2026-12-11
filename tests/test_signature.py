@@ -5,7 +5,7 @@ can't be used. Microsoft's Graph calls are tested in test_microsoft.py."""
 import email
 import email.policy
 import struct
-import zlib
+from email.message import EmailMessage
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -22,18 +22,7 @@ from sellbird.integrations.signature import (
     set_body,
     signature_problem,
 )
-from email.message import EmailMessage
-
-
-def png(width=2, height=1) -> bytes:
-    """A real (tiny, blank) PNG of the given size."""
-    def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data
-                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
-    rows = b"".join(b"\x00" + b"\xff\xff\xff" * width for _ in range(height))
-    return (b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+from tests.helpers.images import png
 
 
 def config(company="Acme", **settings):
@@ -57,7 +46,9 @@ def test_no_logo_means_no_signature():
     assert load_signature(config()) is None
     assert load_signature(None) is None
     # Configs from before the setting existed have no signature attribute.
-    assert load_signature(SimpleNamespace(channels=SimpleNamespace(email=SimpleNamespace()))) is None
+    assert (
+        load_signature(SimpleNamespace(channels=SimpleNamespace(email=SimpleNamespace()))) is None
+    )
     assert signature_problem(config()) == ""
 
 
@@ -66,7 +57,7 @@ def test_logo_is_read_with_its_size(logo):
 
     assert sig.mime == "image/png" and sig.data == logo.read_bytes()
     assert (sig.width, sig.height) == (120, 60)  # keeps the 2:1 shape
-    assert sig.alt == "Acme"                     # persona.company by default
+    assert sig.alt == "Acme"  # persona.company by default
     assert sig.content_id.startswith("logo-")
     assert sig.content_id == load_signature(config(logo=str(logo))).content_id
 
@@ -84,19 +75,29 @@ def test_jpeg_and_gif_sizes_are_read(tmp_path):
     gif.write_bytes(b"GIF89a" + struct.pack("<HH", 300, 100) + b"\x00" * 20)
     # SOI, an APP0 segment to skip, then a baseline frame header (SOF0).
     jpeg = tmp_path / "logo.jpg"
-    jpeg.write_bytes(b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 4) + b"\x00\x00"
-                     + b"\xff\xc0" + struct.pack(">HBHH", 11, 8, 50, 200) + b"\x00" * 12)
+    jpeg.write_bytes(
+        b"\xff\xd8"
+        + b"\xff\xe0"
+        + struct.pack(">H", 4)
+        + b"\x00\x00"
+        + b"\xff\xc0"
+        + struct.pack(">HBHH", 11, 8, 50, 200)
+        + b"\x00" * 12
+    )
 
     assert load_signature(config(logo=str(gif), width=150)).height == 50
     sig = load_signature(config(logo=str(jpeg), width=100))
     assert sig.mime == "image/jpeg" and sig.height == 25
 
 
-@pytest.mark.parametrize("make,why", [
-    (lambda p: None, "not found"),
-    (lambda p: p.write_text("not an image"), "isn't a PNG"),
-    (lambda p: p.write_bytes(png() + b"\x00" * MAX_LOGO_BYTES), "keep it under"),
-])
+@pytest.mark.parametrize(
+    "make,why",
+    [
+        (lambda p: None, "not found"),
+        (lambda p: p.write_text("not an image"), "isn't a PNG"),
+        (lambda p: p.write_bytes(png() + b"\x00" * MAX_LOGO_BYTES), "keep it under"),
+    ],
+)
 def test_unusable_logo_is_refused(tmp_path, make, why):
     path = tmp_path / "logo.png"
     make(path)
@@ -106,13 +107,16 @@ def test_unusable_logo_is_refused(tmp_path, make, why):
     assert why in signature_problem(config(logo=str(path)))
 
 
-@pytest.mark.parametrize("settings", [
-    {"direction": "sideways"},
-    {"width": 0},
-    {"width": 5000},
-    {"link": "javascript:alert(1)"},
-    {"link": "https://acme.example/a b"},
-])
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"direction": "sideways"},
+        {"width": 0},
+        {"width": 5000},
+        {"link": "javascript:alert(1)"},
+        {"link": "https://acme.example/a b"},
+    ],
+)
 def test_bad_settings_are_rejected(settings):
     with pytest.raises(ValidationError):
         SignatureConfig(**settings)
@@ -139,18 +143,24 @@ def test_html_makes_web_addresses_clickable(logo):
     body = "Book here: https://acme.example/book?a=1&b=2. (or https://acme.example/faq)"
     out = render_html(body, load_signature(config(logo=str(logo))))
 
-    assert '<a href="https://acme.example/book?a=1&amp;b=2">https://acme.example/book?a=1&amp;b=2</a>.' in out
+    assert (
+        '<a href="https://acme.example/book?a=1&amp;b=2">https://acme.example/book?a=1&amp;b=2</a>.'
+        in out
+    )
     assert '(or <a href="https://acme.example/faq">https://acme.example/faq</a>)' in out
 
 
 def test_html_logo_direction_and_link(logo):
-    sig = load_signature(config(logo=str(logo), direction="rtl", alt="Acme logo",
-                                link="https://acme.example"))
+    sig = load_signature(
+        config(logo=str(logo), direction="rtl", alt="Acme logo", link="https://acme.example")
+    )
     out = render_html("שלום", sig)
 
     assert 'dir="rtl" style="direction:rtl;text-align:right"' in out
-    assert (f'<a href="https://acme.example"><img src="cid:{sig.content_id}" width="120" '
-            f'height="60" alt="Acme logo"') in out
+    assert (
+        f'<a href="https://acme.example"><img src="cid:{sig.content_id}" width="120" '
+        f'height="60" alt="Acme logo"'
+    ) in out
     assert 'dir="auto"' in render_html("hi", load_signature(config(logo=str(logo))))
 
 
@@ -184,16 +194,25 @@ def test_mime_without_signature_is_plain_text():
 @pytest.mark.asyncio
 async def test_smtp_sends_the_signed_message(logo, monkeypatch):
     from sellbird.integrations import smtp_mail
+
     sent = []
+
     async def fake_send(msg, **kwargs):
         sent.append(msg)
+
     monkeypatch.setattr(smtp_mail.aiosmtplib, "send", fake_send)
     cfg = config(logo=str(logo))
     cfg.persona = SimpleNamespace(name="Sam", email="sam@sender.example", company="Acme")
-    env = SimpleNamespace(smtp_host="smtp.sender.example", smtp_port=587,
-                          smtp_username="sam@sender.example", smtp_password="x")
+    env = SimpleNamespace(
+        smtp_host="smtp.sender.example",
+        smtp_port=587,
+        smtp_username="sam@sender.example",
+        smtp_password="x",
+    )
 
-    result = await smtp_mail.SmtpImapProvider(cfg, env).send_email("jane@acme.example", "hi", "Hi Jane.")
+    result = await smtp_mail.SmtpImapProvider(cfg, env).send_email(
+        "jane@acme.example", "hi", "Hi Jane."
+    )
 
     assert result.ok and sent[0].get_content_type() == "multipart/alternative"
 
@@ -201,7 +220,9 @@ async def test_smtp_sends_the_signed_message(logo, monkeypatch):
 @pytest.mark.asyncio
 async def test_gmail_sends_the_signed_message(logo):
     import base64
+
     from sellbird.integrations import gmail
+
     cfg = config(logo=str(logo))
     cfg.persona = SimpleNamespace(name="Sam", email="sam@sender.example", company="Acme")
     p = gmail.GmailProvider(cfg, SimpleNamespace())
@@ -219,11 +240,14 @@ async def test_gmail_sends_the_signed_message(logo):
 @pytest.mark.parametrize("provider", ["smtp", "gmail"])
 async def test_unusable_logo_sends_nothing(tmp_path, provider, monkeypatch):
     from sellbird.integrations import gmail, smtp_mail
+
     cfg = config(logo=str(tmp_path / "missing.png"))
     cfg.persona = SimpleNamespace(name="Sam", email="sam@sender.example", company="Acme")
     monkeypatch.setattr(smtp_mail.aiosmtplib, "send", AsyncMock())
     if provider == "smtp":
-        p = smtp_mail.SmtpImapProvider(cfg, SimpleNamespace(smtp_host="h", smtp_username="u", smtp_password="x"))
+        p = smtp_mail.SmtpImapProvider(
+            cfg, SimpleNamespace(smtp_host="h", smtp_username="u", smtp_password="x")
+        )
     else:
         p = gmail.GmailProvider(cfg, SimpleNamespace())
         p._request = AsyncMock()
@@ -243,18 +267,29 @@ async def test_unusable_logo_sends_nothing(tmp_path, provider, monkeypatch):
 @pytest.mark.asyncio
 async def test_outbox_holds_while_the_logo_is_unusable(tmp_path, logo, monkeypatch):
     from sellbird.state import StateManager
-    from tests.test_outbox_native import Cfg, FakeProvider, _now_iso, make_sender, seed_prospect
+    from tests.helpers.outbox import Cfg, FakeProvider, make_sender, now_iso, seed_prospect
+
     state = StateManager(str(tmp_path / "state.db"))
     await state.init_db()
     pid = await seed_prospect(state)
     item = await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.com", subject="hello", body="Hi Jane.",
-        send_at=_now_iso(), status="approved", campaign_id="c1", step=1,
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="hello",
+        body="Hi Jane.",
+        send_at=now_iso(),
+        status="approved",
+        campaign_id="c1",
+        step=1,
     )
     provider = FakeProvider()
     sender = make_sender(state, provider)
-    monkeypatch.setattr(Cfg.channels.email, "signature",
-                        SignatureConfig(logo=str(tmp_path / "missing.png")), raising=False)
+    monkeypatch.setattr(
+        Cfg.channels.email,
+        "signature",
+        SignatureConfig(logo=str(tmp_path / "missing.png")),
+        raising=False,
+    )
 
     await sender._drain_due()
 
@@ -270,21 +305,31 @@ async def test_outbox_holds_while_the_logo_is_unusable(tmp_path, logo, monkeypat
 
 def test_an_unusable_logo_is_explained_on_today():
     from sellbird.sending_mode import held_message
+
     title, detail = held_message(
-        {"reason": "email signature: logo file not found: logo.png", "since": "2026-10-31T10:00:00"}, 2)
+        {
+            "reason": "email signature: logo file not found: logo.png",
+            "since": "2026-10-31T10:00:00",
+        },
+        2,
+    )
     assert "logo" in title and "inbox" not in title
     assert "logo file not found" in detail and "2 emails" in detail
 
 
 # ── Review follow-ups ──
 
-@pytest.mark.parametrize("data", [
-    b"\x89PNG\r\n\x1a\n",                                   # the signature and nothing else
-    b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", 0, 50),   # zero width
-    b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", 2, 2**32 - 1),  # absurd height
-    b"GIF89a",                                              # truncated
-    b"\xff\xd8\xff",                                        # truncated
-])
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\x89PNG\r\n\x1a\n",  # the signature and nothing else
+        b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", 0, 50),  # zero width
+        b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", 2, 2**32 - 1),  # absurd height
+        b"GIF89a",  # truncated
+        b"\xff\xd8\xff",  # truncated
+    ],
+)
 def test_a_corrupt_image_is_refused_not_sent_broken(tmp_path, data):
     path = tmp_path / "bad.img"
     path.write_bytes(data)
@@ -300,18 +345,26 @@ def test_a_path_that_cant_even_be_resolved_is_a_problem_not_a_crash(logo):
 async def test_a_logo_that_breaks_mid_drain_leaves_email_waiting_not_failed(tmp_path, monkeypatch):
     from sellbird.integrations.mail_provider import SendResult
     from sellbird.state import StateManager
-    from tests.test_outbox_native import FakeProvider, _now_iso, make_sender, seed_prospect
+    from tests.helpers.outbox import FakeProvider, make_sender, now_iso, seed_prospect
+
     state = StateManager(str(tmp_path / "state.db"))
     await state.init_db()
     pid = await seed_prospect(state)
     await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.com", subject="hello", body="Hi Jane.",
-        send_at=_now_iso(), status="approved", campaign_id="c1", step=1,
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="hello",
+        body="Hi Jane.",
+        send_at=now_iso(),
+        status="approved",
+        campaign_id="c1",
+        step=1,
     )
     provider = FakeProvider()
 
     async def broke(*a, **k):
         return SendResult(ok=False, error="signature: logo file not found: logo.png")
+
     provider.send_email = broke
     sender = make_sender(state, provider)
 

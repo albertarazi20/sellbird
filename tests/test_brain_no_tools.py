@@ -10,28 +10,17 @@ skills, plugins and settings must not load into the call either.
 import asyncio
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
-import pytest_asyncio
 
 import sellbird.brain as brain_mod
 from sellbird import claude_runtime
 from sellbird.brain import Brain
 from sellbird.paths import PROJECT_ROOT
-from sellbird.state import StateManager
 
 # The real probe, before conftest swaps in a stand-in for each test.
 _REAL_PROBE_HELP = claude_runtime._probe_help
-
-
-@pytest_asyncio.fixture
-async def state():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        sm = StateManager(os.path.join(tmpdir, "test.db"))
-        await sm.init_db()
-        yield sm
 
 
 class _FakeProcess:
@@ -98,9 +87,11 @@ async def test_claude_runs_in_a_fresh_empty_directory_outside_the_checkout(state
     cwd = Path(captured["kwargs"]["cwd"])
     assert cwd.is_absolute()
     assert captured["proc"].cwd_contents_during_call == []
-    assert PROJECT_ROOT.resolve() not in cwd.resolve().parents
-    assert cwd.resolve() != PROJECT_ROOT.resolve()
-    assert not cwd.exists()  # cleaned up
+    project = await asyncio.to_thread(PROJECT_ROOT.resolve)
+    resolved = await asyncio.to_thread(cwd.resolve)
+    assert project not in resolved.parents
+    assert resolved != project
+    assert not await asyncio.to_thread(cwd.exists)  # cleaned up
     assert captured["kwargs"]["env"]["PWD"] == str(cwd)
 
 
@@ -108,10 +99,14 @@ async def test_claude_runs_in_a_fresh_empty_directory_outside_the_checkout(state
 async def test_claude_env_drops_instruction_sources_but_keeps_login(state, monkeypatch):
     for key in claude_runtime.STRIPPED_ENV:
         monkeypatch.setenv(key, "/somewhere/else")
-    keep = {"HOME": "/home/op", "CLAUDE_CONFIG_DIR": "/home/op/.claude",
-            "CLAUDE_CODE_OAUTH_TOKEN": "fake-token-for-test",
-            "ANTHROPIC_BASE_URL": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:2",
-            "CLAUDE_CODE_USE_BEDROCK": "1"}
+    keep = {
+        "HOME": "/home/op",
+        "CLAUDE_CONFIG_DIR": "/home/op/.claude",
+        "CLAUDE_CODE_OAUTH_TOKEN": "fake-token-for-test",
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:1",
+        "HTTPS_PROXY": "http://127.0.0.1:2",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+    }
     for key, value in keep.items():
         monkeypatch.setenv(key, value)
     captured = _capture(monkeypatch)
@@ -134,15 +129,19 @@ async def test_prompt_never_appears_in_argv(state, monkeypatch):
     assert captured["kwargs"]["stdin"] == asyncio.subprocess.PIPE
 
 
-@pytest.mark.parametrize("help_text, missing", [
-    ("  --tools  --strict-mcp-config  --output-format", "--safe-mode"),
-    # A flag that merely contains the name doesn't count.
-    ("\n".join(f"  {f}-legacy" for f in claude_runtime.REQUIRED_FLAGS), "--safe-mode"),
-    ("", "--setting-sources"),
-])
+@pytest.mark.parametrize(
+    "help_text, missing",
+    [
+        ("  --tools  --strict-mcp-config  --output-format", "--safe-mode"),
+        # A flag that merely contains the name doesn't count.
+        ("\n".join(f"  {f}-legacy" for f in claude_runtime.REQUIRED_FLAGS), "--safe-mode"),
+        ("", "--setting-sources"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_old_cli_fails_closed_without_sending_the_prompt(
-        state, monkeypatch, help_text, missing):
+    state, monkeypatch, help_text, missing
+):
     monkeypatch.setattr(claude_runtime, "_probe_help", lambda exe: help_text)
 
     async def no_call(*a, **k):
@@ -197,12 +196,12 @@ async def test_updated_cli_resumes(state, monkeypatch):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stand-in")
 @pytest.mark.asyncio
 async def test_help_that_exits_nonzero_fails_closed_even_listing_every_flag(
-        state, monkeypatch, tmp_path):
+    state, monkeypatch, tmp_path
+):
     record = tmp_path / "calls.txt"
     exe = tmp_path / "claude"
     flags = " ".join(claude_runtime.REQUIRED_FLAGS)
-    exe.write_text(f"#!/bin/sh\necho \"$@\" >> '{record}'\n"
-                   f"echo 'Options: {flags}'\nexit 3\n")
+    exe.write_text(f"#!/bin/sh\necho \"$@\" >> '{record}'\necho 'Options: {flags}'\nexit 3\n")
     exe.chmod(0o755)
     assert claude_runtime.missing_flags(f"Options: {flags}") == []
     monkeypatch.setattr(claude_runtime, "find_claude", lambda env=None: str(exe))
@@ -235,16 +234,21 @@ class _Hanging:
         self.started.set()
         await asyncio.sleep(3600)
 
+    def _saw(self, event):
+        # Checked without awaiting: a pause here would let the Brain move on
+        # (and remove the directory) before the check, hiding the order.
+        self.events.append((event, os.path.isdir(self.cwd)))
+
     def kill(self):
-        self.events.append(("kill", os.path.isdir(self.cwd)))
+        self._saw("kill")
         if self._exits_on_kill:
             self.returncode = -9
             self._exited.set()
 
     async def wait(self):
-        self.events.append(("wait", os.path.isdir(self.cwd)))
+        self._saw("wait")
         await self._exited.wait()
-        self.events.append(("reaped", os.path.isdir(self.cwd)))
+        self._saw("reaped")
         return self.returncode
 
 
@@ -271,7 +275,7 @@ async def test_cancellation_kills_and_reaps_the_child_before_its_cwd_goes(state,
     assert events == [("kill", True), ("wait", True), ("reaped", True)]
     assert procs[0].returncode == -9
     # ...and only then was the directory removed.
-    assert not os.path.exists(procs[0].cwd)
+    assert not await asyncio.to_thread(os.path.exists, procs[0].cwd)
 
 
 @pytest.mark.asyncio
@@ -285,7 +289,7 @@ async def test_cancellation_reap_is_bounded_and_still_propagates(state, monkeypa
         await asyncio.wait_for(task, timeout=5)
     assert events[:2] == [("kill", True), ("wait", True)]
     assert ("reaped", True) not in events
-    assert not os.path.exists(procs[0].cwd)
+    assert not await asyncio.to_thread(os.path.exists, procs[0].cwd)
 
 
 def test_capability_check_is_cached_per_executable(monkeypatch, tmp_path):
@@ -293,8 +297,11 @@ def test_capability_check_is_cached_per_executable(monkeypatch, tmp_path):
     exe.write_text("v1")
     probes = []
     monkeypatch.setattr(claude_runtime, "find_claude", lambda env=None: str(exe))
-    monkeypatch.setattr(claude_runtime, "_probe_help",
-                        lambda e: probes.append(e) or "\n".join(claude_runtime.REQUIRED_FLAGS))
+    monkeypatch.setattr(
+        claude_runtime,
+        "_probe_help",
+        lambda e: probes.append(e) or "\n".join(claude_runtime.REQUIRED_FLAGS),
+    )
     assert claude_runtime.check_cli() == str(exe)
     assert claude_runtime.check_cli() == str(exe)
     assert len(probes) == 1

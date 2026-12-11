@@ -10,12 +10,13 @@ import sellbird.agents.scout as scout_mod
 import sellbird.integrations.email_finder as ef
 from sellbird.agents.scout import Scout
 from sellbird.collectors.profile import ProfileCollector
-from tests.test_people_finder import LANTERN, WHITLOCK
+from tests.helpers.pages import LANTERN, WHITLOCK
 
 OWNER_ICP = ["Owner", "Founder", "President", "CEO"]
 
 
 # ── Scout end to end, on a fake site ──
+
 
 class FakeState:
     def __init__(self):
@@ -55,7 +56,8 @@ def site_scout(pages, titles=OWNER_ICP, verdict=None, monkeypatch=None):
     """A real Scout whose network is a dict of url -> html (or a response)."""
     config = SimpleNamespace(
         icp=SimpleNamespace(titles=list(titles), industries=["Roofing"], geography=[]),
-        channels=SimpleNamespace(linkedin=SimpleNamespace(enabled=False)))
+        channels=SimpleNamespace(linkedin=SimpleNamespace(enabled=False)),
+    )
     scout = Scout(brain=None, state=FakeState(), config=config, env=SimpleNamespace())
     scout.fetched = []
 
@@ -82,8 +84,13 @@ def no_network(monkeypatch):
 
     monkeypatch.setattr(ef, "get_mx_host", mx)
     monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
-    for name in ("verify_reoon", "verify_zerobounce", "verify_hunter", "verify_email_smtp",
-                 "_hunter_domain_pattern"):
+    for name in (
+        "verify_reoon",
+        "verify_zerobounce",
+        "verify_hunter",
+        "verify_email_smtp",
+        "_hunter_domain_pattern",
+    ):
         monkeypatch.setattr(ef, name, boom)
 
     async def unverified(email, env=None):
@@ -95,7 +102,9 @@ def no_network(monkeypatch):
 @pytest.mark.asyncio
 async def test_scout_follows_the_menu_to_the_owner(no_network):
     pages = {
-        "https://whitlockheating.test": '<a href="/about-us/">About Us</a><a href="/contact-us/">Contact</a>',
+        "https://whitlockheating.test": (
+            '<a href="/about-us/">About Us</a><a href="/contact-us/">Contact</a>'
+        ),
         "https://whitlockheating.test/about-us/": WHITLOCK,
         "https://whitlockheating.test/contact-us/": "<p>Call us</p>",
     }
@@ -113,7 +122,9 @@ async def test_a_page_that_is_really_the_homepage_is_skipped(no_network):
     home = '<a href="/about/">About</a><h3>Pat Kim</h3><p>Owner</p>'
     pages = {
         "https://acme.com": home,
-        "https://acme.com/about/": SimpleNamespace(text=home, url="https://acme.com/", status_code=200),
+        "https://acme.com/about/": SimpleNamespace(
+            text=home, url="https://acme.com/", status_code=200
+        ),
     }
     scout = site_scout(pages)
     site = await scout._read_site("acme.com")
@@ -134,17 +145,25 @@ async def test_scout_reads_no_more_than_six_pages(no_network):
 @pytest.mark.asyncio
 async def test_published_first_name_addresses_set_the_owners_guess(no_network):
     pages = {
-        "https://lanternagency.test": '<a href="/about-us/">About</a><a href="/contact-us/">Contact</a>',
+        "https://lanternagency.test": (
+            '<a href="/about-us/">About</a><a href="/contact-us/">Contact</a>'
+        ),
         "https://lanternagency.test/about-us/": LANTERN,
-        "https://lanternagency.test/contact-us/":
-            '<a href="mailto:rafe@lanternagency.test">Rafe Sutton</a> <a href="mailto:cora@lanternagency.test">B</a>',
+        "https://lanternagency.test/contact-us/": (
+            '<a href="mailto:rafe@lanternagency.test">Rafe Sutton</a> <a '
+            'href="mailto:cora@lanternagency.test">B</a>'
+        ),
     }
     scout = site_scout(pages)
-    contacts = await scout._contacts_from_company("c1", "lanternagency.test", "Lantern Agency", "Marketing")
+    contacts = await scout._contacts_from_company(
+        "c1", "lanternagency.test", "Lantern Agency", "Marketing"
+    )
     named = [p for p in contacts if not p.is_company_inbox]
     assert [(p.first_name, p.email) for p in named][:2] == [
-        ("Nate", "nate@lanternagency.test"), ("Iris", "iris@lanternagency.test")]
-    assert all(p.email_status == "guess" for p in named)   # unverified: never sent
+        ("Nate", "nate@lanternagency.test"),
+        ("Iris", "iris@lanternagency.test"),
+    ]
+    assert all(p.email_status == "guess" for p in named)  # unverified: never sent
 
 
 @pytest.mark.asyncio
@@ -160,19 +179,23 @@ async def test_obfuscated_address_on_the_owners_card_is_theirs(no_network):
     scout = site_scout(pages, titles=["Owner", "Partner"])
     contacts = await scout._contacts_from_company("c1", "ashbykerr.test", "Ashby & Kerr", "Law")
     assert [(p.first_name, p.email) for p in contacts if not p.is_company_inbox] == [
-        ("Renata", "rashby@ashbykerr.test")]
+        ("Renata", "rashby@ashbykerr.test")
+    ]
 
 
 @pytest.mark.asyncio
 async def test_inbox_is_added_when_the_owners_address_is_only_a_guess(no_network):
     pages = {
         "https://whitlockheating.test": '<a href="/about-us/">About</a>',
-        "https://whitlockheating.test/about-us/": WHITLOCK + '<a href="mailto:office@whitlockheating.test">Email</a>',
+        "https://whitlockheating.test/about-us/": WHITLOCK
+        + '<a href="mailto:office@whitlockheating.test">Email</a>',
     }
     scout = site_scout(pages)
     contacts = await scout._contacts_from_company("c1", "whitlockheating.test", "Whitlock", "HVAC")
     assert [p.is_company_inbox for p in contacts] == [False, True]
-    assert contacts[0].email_status == "guess" and contacts[1].email == "office@whitlockheating.test"
+    assert (
+        contacts[0].email_status == "guess" and contacts[1].email == "office@whitlockheating.test"
+    )
 
 
 @pytest.mark.asyncio
@@ -192,11 +215,15 @@ async def test_no_inbox_when_the_owner_has_a_deliverable_address(no_network, mon
 @pytest.mark.asyncio
 async def test_inbox_deep_in_a_long_page_is_found(no_network):
     filler = "<p>We fix roofs.</p>" * 9000
-    pages = {"https://summitcrestroofingandsiding.test":
-             filler + '<a href="mailto:info@summitcrestroofingandsiding.test">Email</a>'}
+    pages = {
+        "https://summitcrestroofingandsiding.test": filler
+        + '<a href="mailto:info@summitcrestroofingandsiding.test">Email</a>'
+    }
     scout = site_scout(pages)
-    assert await scout._find_inbox_address("summitcrestroofingandsiding.test") == \
-        "info@summitcrestroofingandsiding.test"
+    assert (
+        await scout._find_inbox_address("summitcrestroofingandsiding.test")
+        == "info@summitcrestroofingandsiding.test"
+    )
 
 
 @pytest.mark.asyncio
@@ -205,8 +232,10 @@ async def test_inbox_on_the_businesses_other_domain_is_allowed(no_network):
         "https://prairieheritageroofing.test": '<a href="mailto:admin@phroofing.test">Email</a>',
         # phroofing.test is theirs: it lands on their own site
         "https://phroofing.test": SimpleNamespace(
-            text="<title>Prairie Heritage</title>", url="https://www.prairieheritageroofing.test/",
-            status_code=200),
+            text="<title>Prairie Heritage</title>",
+            url="https://www.prairieheritageroofing.test/",
+            status_code=200,
+        ),
     }
     scout = site_scout(pages)
     assert await scout._find_inbox_address("prairieheritageroofing.test") == "admin@phroofing.test"
@@ -249,23 +278,36 @@ async def test_css_cards_are_only_a_fallback_and_reject_common_words(no_network)
 
 # ── blocked or challenged, not unreachable ──
 
+
 def test_a_recaptcha_script_is_not_a_block():
-    page = ('<html><head><script src="https://www.google.com/recaptcha/api.js"></script></head>'
-            '<body>' + "<p>Real roofing content.</p>" * 50 + '<div class="g-recaptcha"></div></body></html>')
+    page = (
+        '<html><head><script src="https://www.google.com/recaptcha/api.js"></script></head>'
+        "<body>"
+        + "<p>Real roofing content.</p>" * 50
+        + '<div class="g-recaptcha"></div></body></html>'
+    )
     assert not Scout._looks_blocked(page)
 
 
-@pytest.mark.parametrize("page", [
-    "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>",
-    '<html><head><title>Access to this page has been denied</title><meta name="description" content="px-captcha"></head></html>',
-    "<html><body>Our systems have detected unusual traffic from your computer network.</body></html>",
-])
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><head><title>Just a moment...</title></head><body>Checking your "
+        "browser</body></html>",
+        '<html><head><title>Access to this page has been denied</title><meta name="description" '
+        'content="px-captcha"></head></html>',
+        "<html><body>Our systems have detected unusual traffic from your computer "
+        "network.</body></html>",
+    ],
+)
 def test_real_challenge_pages_are_blocks(page):
     assert Scout._looks_blocked(page)
 
 
-SG_CHALLENGE = ('<html><head><link rel="icon" href="data:;"><meta http-equiv="refresh" '
-                'content="0;/.well-known/sgcaptcha/?r=%2F&y=ipr:1.2.3.4:1.1"></meta></head></html>')
+SG_CHALLENGE = (
+    '<html><head><link rel="icon" href="data:;"><meta http-equiv="refresh" '
+    'content="0;/.well-known/sgcaptcha/?r=%2F&y=ipr:1.2.3.4:1.1"></meta></head></html>'
+)
 
 
 @pytest.mark.asyncio
@@ -290,11 +332,11 @@ async def test_siteground_challenge_is_reported_as_challenged_without_retrying(m
 
     monkeypatch.setattr(scout_mod.asyncio, "sleep", no_sleep)
     scout = site_scout({})
-    del scout._fetch                     # use the real one
+    del scout._fetch  # use the real one
     base, resp = await scout._resolve_base_url("challengedroofing.test", retries=3)
     assert (base, resp) == ("", None)
     assert scout.challenged("challengedroofing.test")
-    assert calls == ["https://challengedroofing.test"]   # one request, no retry loop
+    assert calls == ["https://challengedroofing.test"]  # one request, no retry loop
     assert await scout._scrape_team_page("challengedroofing.test") == []
 
 
@@ -305,7 +347,9 @@ async def test_profile_collector_reports_a_challenge_without_trying_every_varian
     class Client:
         async def get(self, url):
             calls.append(url)
-            return SimpleNamespace(status_code=202, text=SG_CHALLENGE, headers={"content-type": "text/html"})
+            return SimpleNamespace(
+                status_code=202, text=SG_CHALLENGE, headers={"content-type": "text/html"}
+            )
 
     collector = ProfileCollector(state=None)
     collector._client = Client()
@@ -346,8 +390,10 @@ async def test_a_local_business_listing_allows_the_first_name_default(no_network
 
 @pytest.mark.asyncio
 async def test_two_people_who_could_share_an_address_get_no_guess(no_network):
-    pages = {"https://acme.com": "<h3>John Smith</h3><p>Owner</p><h3>Jane Smith</h3><p>Owner</p>"
-                                 '<a href="mailto:jsmith@acme.com">Email</a>'}
+    pages = {
+        "https://acme.com": "<h3>John Smith</h3><p>Owner</p><h3>Jane Smith</h3><p>Owner</p>"
+        '<a href="mailto:jsmith@acme.com">Email</a>'
+    }
     scout = site_scout(pages)
     contacts = await scout._contacts_from_company("c1", "acme.com", "Acme", "Roofing")
     named = [p for p in contacts if not p.is_company_inbox]
@@ -359,7 +405,10 @@ async def test_a_menu_link_that_redirects_off_site_is_not_read(no_network):
     pages = {
         "https://acme.com": '<a href="/team/">Team</a><a href="/about/">About</a>',
         "https://acme.com/team/": SimpleNamespace(
-            text="<h3>Franchise Boss</h3><p>CEO</p>", url="https://bigfranchise.com/team/", status_code=200),
+            text="<h3>Franchise Boss</h3><p>CEO</p>",
+            url="https://bigfranchise.com/team/",
+            status_code=200,
+        ),
         "https://acme.com/about/": "<p>About us</p>",
     }
     scout = site_scout(pages)
@@ -370,16 +419,24 @@ async def test_a_menu_link_that_redirects_off_site_is_not_read(no_network):
 @pytest.mark.asyncio
 async def test_one_request_budget_covers_everything_scout_fetches_for_a_company(no_network):
     links = "".join(f'<a href="/team/m{i}/">Team {i}</a>' for i in range(10))
-    pages = {"https://acme.com": links + '<a href="mailto:info@other1.com">x</a><a href="mailto:office@other2.com">y</a>'}
+    pages = {
+        "https://acme.com": links
+        + '<a href="mailto:info@other1.com">x</a><a href="mailto:office@other2.com">y</a>'
+    }
     scout = site_scout(pages)
     await scout._contacts_from_company("c1", "acme.com", "Acme", "Roofing")
     assert len(scout.fetched) <= scout_mod.MAX_SITE_FETCHES
 
 
-@pytest.mark.parametrize("page", [
-    "<html><title>Contact</title><body><form></form><p>This site is protected by reCAPTCHA and the Google Privacy Policy.</p></body></html>",
-    "<html><title>Our Policies</title><body>Unauthorized access denied to staff area.</body></html>",
-])
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><title>Contact</title><body><form></form><p>This site is protected by reCAPTCHA and "
+        "the Google Privacy Policy.</p></body></html>",
+        "<html><title>Our Policies</title><body>Unauthorized access denied to staff "
+        "area.</body></html>",
+    ],
+)
 def test_ordinary_page_text_is_not_a_challenge(page):
     assert not Scout._looks_blocked(page)
 
@@ -387,6 +444,7 @@ def test_ordinary_page_text_is_not_a_challenge(page):
 @pytest.mark.asyncio
 async def test_scout_search_tinyfish():
     import json
+
     scout = site_scout({})
     payload = {
         "query": "Denver roofers",

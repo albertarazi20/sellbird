@@ -9,35 +9,52 @@ the same email domain, never a shared free-mail one.
 import pytest
 
 from sellbird.agents.sender import COLLEAGUE_REPLIED
+from sellbird.integrations.mail_provider import InboundMessage
 from sellbird.state import Company, Prospect
-from tests.test_outbox_native import (  # noqa: F401  (fixture)
-    FakeProvider, InboundMessage, _now_iso, make_handler, make_sender,
-    seed_campaign, state,
-)
+from tests.helpers.outbox import FakeProvider, make_handler, make_sender, now_iso, seed_campaign
 
 
 async def _person(state, email, company_id="", status="contacted"):
     first = email.split("@")[0].title()
-    return await state.add_prospect(Prospect(
-        first_name=first, last_name="Doe", title="VP", company="Acme",
-        company_id=company_id, email=email, email_status="verified",
-        email_verified=True, status=status,
-    ))
+    return await state.add_prospect(
+        Prospect(
+            first_name=first,
+            last_name="Doe",
+            title="VP",
+            company="Acme",
+            company_id=company_id,
+            email=email,
+            email_status="verified",
+            email_verified=True,
+            status=status,
+        )
+    )
 
 
 async def _queued(state, pid, email, kind="sequence", status="approved", step=2):
     return await state.add_outbox_item(
-        prospect_id=pid, to_email=email, subject="s", body="b",
-        send_at=_now_iso(), status=status, campaign_id="c1", step=step, kind=kind,
+        prospect_id=pid,
+        to_email=email,
+        subject="s",
+        body="b",
+        send_at=now_iso(),
+        status=status,
+        campaign_id="c1",
+        step=step,
+        kind=kind,
     )
 
 
 async def _reply(state, from_email, body="Who are you exactly?", intent="question"):
     provider = FakeProvider()
-    provider.inbound = [InboundMessage(
-        provider_id="in-" + from_email, from_email=from_email,
-        subject="Re: hi", body=body,
-    )]
+    provider.inbound = [
+        InboundMessage(
+            provider_id="in-" + from_email,
+            from_email=from_email,
+            subject="Re: hi",
+            body=body,
+        )
+    ]
     await make_handler(state, provider, intent=intent)._run_native()
 
 
@@ -54,12 +71,15 @@ async def _company(state, domain="acme.com"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body,intent", [
-    ("Who are you exactly?", "question"),
-    ("Not interested, thanks.", "not_interested"),
-    ("Please remove me from your list.", "question"),          # an opt-out
-    ("Sounds good, send times.", "interested"),
-])
+@pytest.mark.parametrize(
+    "body,intent",
+    [
+        ("Who are you exactly?", "question"),
+        ("Not interested, thanks.", "not_interested"),
+        ("Please remove me from your list.", "question"),  # an opt-out
+        ("Sounds good, send times.", "interested"),
+    ],
+)
 async def test_any_reply_stops_colleagues(state, body, intent):
     cid = await _company(state)
     ann = await _person(state, "ann@acme.com", cid)
@@ -82,7 +102,7 @@ async def test_other_companies_and_replies_to_colleagues_are_untouched(state):
     answer = await _queued(state, bob, "bob@acme.com", kind="reply", step=1)
     elsewhere = await _queued(state, cat, "cat@other.com")
     await _reply(state, "ann@acme.com")
-    assert (await _status(state, answer))[0] == "approved"     # Bob wrote to us himself
+    assert (await _status(state, answer))[0] == "approved"  # Bob wrote to us himself
     assert (await _status(state, elsewhere))[0] == "approved"
 
 
@@ -113,10 +133,16 @@ async def test_a_bounce_does_not_stop_colleagues(state):
     await state.update_outbox_item(sent, status="sent", message_id="<m1@x>")
     queued = await _queued(state, bob, "bob@acme.com")
     provider = FakeProvider()
-    provider.inbound = [InboundMessage(
-        provider_id="b1", from_email="mailer-daemon@acme.com", subject="Undeliverable",
-        body="Delivery failed", is_bounce=True, in_reply_to="<m1@x>",
-    )]
+    provider.inbound = [
+        InboundMessage(
+            provider_id="b1",
+            from_email="mailer-daemon@acme.com",
+            subject="Undeliverable",
+            body="Delivery failed",
+            is_bounce=True,
+            in_reply_to="<m1@x>",
+        )
+    ]
     await make_handler(state, provider)._run_native()
     assert (await _status(state, queued))[0] == "approved"
 
@@ -165,7 +191,9 @@ async def test_two_companies_on_one_mail_domain_are_not_colleagues(state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("domain", ["rr.com", "yahoo.co.uk", "earthlink.net", "btinternet.com", "shaw.ca", "pm.me"])
+@pytest.mark.parametrize(
+    "domain", ["rr.com", "yahoo.co.uk", "earthlink.net", "btinternet.com", "shaw.ca", "pm.me"]
+)
 async def test_isp_and_regional_mailboxes_are_not_a_company(state, domain):
     await _person(state, f"ann@{domain}")
     bob = await _person(state, f"bob@{domain}")
@@ -178,9 +206,9 @@ async def test_isp_and_regional_mailboxes_are_not_a_company(state, domain):
 async def test_one_side_without_a_company_matches_only_that_company_s_domain(state):
     acme = await _company(state, "acme.com")
     await _person(state, "ann@acme.com", acme)
-    bob = await _person(state, "bob@acme.com")                 # no company on file
+    bob = await _person(state, "bob@acme.com")  # no company on file
     queued = await _queued(state, bob, "bob@acme.com")
-    other = await _company(state, "agency.com")               # their mail isn't on their domain
+    other = await _company(state, "agency.com")  # their mail isn't on their domain
     cat = await _person(state, "cat@shared.net", other)
     dan = await _person(state, "dan@shared.net")
     dans = await _queued(state, dan, "dan@shared.net")
@@ -202,10 +230,13 @@ async def test_an_address_with_no_domain_matches_nobody(state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intent,body", [
-    ("ooo", "I'm out of the office until Monday."),
-    ("wrong_person", "Not me, talk to Bob."),
-])
+@pytest.mark.parametrize(
+    "intent,body",
+    [
+        ("ooo", "I'm out of the office until Monday."),
+        ("wrong_person", "Not me, talk to Bob."),
+    ],
+)
 async def test_an_out_of_office_or_a_referral_does_not_stop_the_company(state, intent, body):
     cid = await _company(state)
     await _person(state, "ann@acme.com", cid)
@@ -229,12 +260,14 @@ async def test_the_writer_skips_and_doesn_t_count_people_whose_company_answered(
 @pytest.mark.asyncio
 async def test_instantly_campaigns_stop_for_the_whole_company():
     from sellbird.integrations.instantly import InstantlyClient
+
     client = InstantlyClient.__new__(InstantlyClient)
     sent = {}
 
     async def fake_request(method, path, body=None, **kw):
         sent.update(body or {})
         return {"id": "c1"}
+
     client._request = fake_request
     await client.create_campaign("x")
     assert sent["stop_for_company"] is True

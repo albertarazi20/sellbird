@@ -7,24 +7,26 @@ earlier, so a forbidden company never becomes a row — but only the gate can
 stop a send, so neither check replaces the other.
 """
 
+from datetime import UTC
 from types import SimpleNamespace
 
 import pytest
 
 from sellbird.config import ComplianceConfig
 from sellbird.gate import (
-    do_not_contact_domain_match, do_not_contact_match, pre_send_check,
+    do_not_contact_domain_match,
+    do_not_contact_match,
+    pre_send_check,
 )
-from tests.test_outbox_native import (  # noqa: F401  (state is a fixture)
-    FakeProvider, make_sender, seed_prospect, state,
-)
+from tests.helpers.outbox import FakeProvider, make_sender, seed_prospect
 
 BODY = "A short, plain note. Question?"
 
 
 def _now_iso():
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    from datetime import datetime
+
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 def _prospect(email):
@@ -33,12 +35,17 @@ def _prospect(email):
 
 def _check(to_email, entries, kind="sequence"):
     return pre_send_check(
-        to_email, "hello there", BODY, prospect=_prospect(to_email),
-        kind=kind, do_not_contact=entries,
+        to_email,
+        "hello there",
+        BODY,
+        prospect=_prospect(to_email),
+        kind=kind,
+        do_not_contact=entries,
     )
 
 
 # ── Matching ──
+
 
 def test_a_domain_blocks_every_address_at_it():
     assert do_not_contact_match("jane@acme.example", ["acme.example"]) == "acme.example"
@@ -68,7 +75,9 @@ def test_an_empty_list_blocks_nothing():
 
 
 def test_entries_are_normalised_by_the_config():
-    cfg = ComplianceConfig(do_not_contact=[" @Acme.EXAMPLE ", "www.other.example", "", "acme.example"])
+    cfg = ComplianceConfig(
+        do_not_contact=[" @Acme.EXAMPLE ", "www.other.example", "", "acme.example"]
+    )
     # lowercased, @ and www. stripped, blanks and duplicates dropped
     assert cfg.do_not_contact == ["acme.example", "other.example"]
 
@@ -83,6 +92,7 @@ def test_a_hand_built_tuple_is_normalised_too():
 
 
 # ── The gate ──
+
 
 def test_the_gate_blocks_a_listed_recipient():
     result = _check("jane@acme.example", ["acme.example"])
@@ -105,13 +115,19 @@ def test_nothing_changes_when_the_list_is_empty():
 
 # ── End to end ──
 
+
 @pytest.mark.asyncio
 async def test_an_approved_email_to_a_listed_domain_never_leaves(state):
     """The point of putting this in the gate: approval does not override it."""
     pid = await seed_prospect(state, email="jane@acme.example")
     item_id = await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.example", subject="hello there",
-        body=BODY, send_at=_now_iso(), status="approved", kind="reply",
+        prospect_id=pid,
+        to_email="jane@acme.example",
+        subject="hello there",
+        body=BODY,
+        send_at=_now_iso(),
+        status="approved",
+        kind="reply",
     )
     provider = FakeProvider()
     sender = make_sender(state, provider)
@@ -130,8 +146,13 @@ async def test_an_unlisted_recipient_still_sends(state):
     """The guard must not cost everyone else their mail."""
     pid = await seed_prospect(state, email="jane@other.example")
     await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@other.example", subject="hello there",
-        body=BODY, send_at=_now_iso(), status="approved", kind="reply",
+        prospect_id=pid,
+        to_email="jane@other.example",
+        subject="hello there",
+        body=BODY,
+        send_at=_now_iso(),
+        status="approved",
+        kind="reply",
     )
     provider = FakeProvider()
     sender = make_sender(state, provider)
@@ -144,13 +165,17 @@ async def test_an_unlisted_recipient_still_sends(state):
 
 # ── Entries pasted the way people copy them ──
 
-@pytest.mark.parametrize("pasted", [
-    "https://acme.example/",
-    "http://www.acme.example/about",
-    "acme.example/contact",
-    "*.acme.example",
-    "acme.example:443",
-])
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        "https://acme.example/",
+        "http://www.acme.example/about",
+        "acme.example/contact",
+        "*.acme.example",
+        "acme.example:443",
+    ],
+)
 def test_a_pasted_url_or_wildcard_still_blocks_the_domain(pasted):
     """A URL copied from the browser bar must not silently match nothing."""
     cfg = ComplianceConfig(do_not_contact=[pasted])
@@ -165,11 +190,13 @@ def test_a_mailto_link_is_one_address():
 
 # ── Instantly has no Outbox, so the list is applied before anything leaves ──
 
+
 @pytest.mark.asyncio
 async def test_listed_leads_are_left_out_of_the_instantly_upload(state):
     from sellbird.agents.sender import Sender
     from sellbird.models.prospect import Prospect
-    from tests.test_outbox_native import Cfg, Env
+    from tests.helpers.outbox import Cfg, Env
+
     cfg = Cfg()
     cfg.compliance = ComplianceConfig(do_not_contact=["acme.example"])
     sender = Sender(brain=None, state=state, config=cfg, env=Env())
@@ -181,7 +208,8 @@ async def test_listed_leads_are_left_out_of_the_instantly_upload(state):
 @pytest.mark.asyncio
 async def test_an_instantly_reply_to_a_listed_address_goes_to_you(state):
     from sellbird.agents.handler import Handler
-    from tests.test_outbox_native import Cfg, Env
+    from tests.helpers.outbox import Cfg, Env
+
     cfg = Cfg()
     cfg.compliance = ComplianceConfig(do_not_contact=["acme.example"])
     handler = Handler(brain=None, state=state, config=cfg, env=Env())
@@ -190,6 +218,7 @@ async def test_an_instantly_reply_to_a_listed_address_goes_to_you(state):
 
 
 # ── Review round: the list must hold however it is written and whenever ──
+
 
 def test_a_comma_or_space_separated_string_is_several_entries():
     cfg = ComplianceConfig(do_not_contact="acme.example, other.example  third.example")
@@ -206,8 +235,7 @@ def test_a_wildcard_mailbox_is_the_domain():
 
 
 def test_invisible_characters_and_unicode_dots_are_cleaned():
-    cfg = ComplianceConfig(do_not_contact=["﻿acme.example​", "other．example",
-                                           "third。example"])
+    cfg = ComplianceConfig(do_not_contact=["﻿acme.example​", "other．example", "third。example"])
     assert cfg.do_not_contact == ["acme.example", "other.example", "third.example"]
 
 
@@ -226,20 +254,24 @@ def test_www_is_not_stripped_from_a_mailbox():
     assert not do_not_contact_match("www.jane@acme.example", ["jane@acme.example"])
 
 
-@pytest.mark.parametrize("bad", [5, True, [{"domain": "acme.example"}], ["not a domain"],
-                                 ["www.example"], ["example"]])
+@pytest.mark.parametrize(
+    "bad", [5, True, [{"domain": "acme.example"}], ["not a domain"], ["www.example"], ["example"]]
+)
 def test_an_entry_that_names_nothing_is_a_config_error(bad):
     """Silently matching nothing is the worst outcome: the user thinks the
     company is protected. A clear error at load time instead."""
     from pydantic import ValidationError
+
     with pytest.raises(ValidationError):
         ComplianceConfig(do_not_contact=bad)
 
 
 def test_a_running_sellbird_picks_up_an_edit_to_the_list(tmp_path):
     import shutil
+
     from sellbird.config import live_do_not_contact, load_config
     from sellbird.paths import PROJECT_ROOT
+
     path = tmp_path / "sellbird.yaml"
     shutil.copy(PROJECT_ROOT / "sellbird.yaml", path)
     config = load_config(str(path))
@@ -257,8 +289,13 @@ def test_a_running_sellbird_picks_up_an_edit_to_the_list(tmp_path):
 async def test_an_approved_cold_email_to_a_listed_domain_never_leaves(state):
     pid = await seed_prospect(state, email="jane@acme.example")
     item_id = await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.example", subject="hello there",
-        body=BODY, send_at=_now_iso(), status="approved", kind="sequence",
+        prospect_id=pid,
+        to_email="jane@acme.example",
+        subject="hello there",
+        body=BODY,
+        send_at=_now_iso(),
+        status="approved",
+        kind="sequence",
     )
     provider = FakeProvider()
     sender = make_sender(state, provider)
@@ -272,9 +309,13 @@ async def test_an_approved_cold_email_to_a_listed_domain_never_leaves(state):
 async def test_export_leaves_out_listed_prospects(state, monkeypatch):
     from sellbird import export
     from sellbird.models.prospect import Prospect
+
     for email in ("jane@acme.example", "al@other.example"):
-        await state.add_prospect(Prospect(first_name="A", last_name="B", company="Co",
-                                          email=email, email_status="verified"))
+        await state.add_prospect(
+            Prospect(
+                first_name="A", last_name="B", company="Co", email=email, email_status="verified"
+            )
+        )
     cfg = SimpleNamespace(compliance=ComplianceConfig(do_not_contact=["acme.example"]))
     rows = await export.collect_prospects(state, config=cfg)
     assert [r["email"] for r in rows] == ["al@other.example"]
@@ -285,7 +326,8 @@ async def test_a_reply_from_a_listed_address_goes_to_you_without_a_draft(state, 
     """Nothing can be sent to them, so spend no model call drafting, and make
     sure a human sees that they wrote."""
     from sellbird.agents.handler import Handler
-    from tests.test_outbox_native import Cfg, Env
+    from tests.helpers.outbox import Cfg, Env
+
     pid = await seed_prospect(state, email="jane@acme.example", status="contacted")
     cfg = Cfg()
     cfg.compliance = ComplianceConfig(do_not_contact=["acme.example"])
@@ -299,6 +341,7 @@ async def test_a_reply_from_a_listed_address_goes_to_you_without_a_draft(state, 
 
     async def _intent(*a, **k):
         return "question"
+
     monkeypatch.setattr(handler, "_generate_response", _gen)
     monkeypatch.setattr(handler, "_classify_intent", _intent)
     await handler._process_reply("jane@acme.example", "What does it cost?", "u1")
@@ -309,25 +352,37 @@ async def test_a_reply_from_a_listed_address_goes_to_you_without_a_draft(state, 
 # ── Discovery matches on the domain, because that is all it has ──
 
 
-@pytest.mark.parametrize("domain", [
-    "acme.example", "www.acme.example", "ACME.example", "  acme.example  ",
-    "mail.acme.example", "a.b.acme.example",
-])
+@pytest.mark.parametrize(
+    "domain",
+    [
+        "acme.example",
+        "www.acme.example",
+        "ACME.example",
+        "  acme.example  ",
+        "mail.acme.example",
+        "a.b.acme.example",
+    ],
+)
 def test_a_listed_domain_is_recognised_however_it_arrives(domain):
     assert do_not_contact_domain_match(domain, ["acme.example"]) == "acme.example"
 
 
-@pytest.mark.parametrize("domain", [
-    "notacme.example",          # the suffix test a blocklist usually gets wrong
-    "acme.example.evil.test",   # the listed name as a leading label
-    "other.example", "", "   ",
-])
+@pytest.mark.parametrize(
+    "domain",
+    [
+        "notacme.example",  # the suffix test a blocklist usually gets wrong
+        "acme.example.evil.test",  # the listed name as a leading label
+        "other.example",
+        "",
+        "   ",
+    ],
+)
 def test_a_lookalike_domain_is_left_alone(domain):
     assert do_not_contact_domain_match(domain, ["acme.example"]) == ""
 
 
 def test_an_address_entry_does_not_exclude_its_company():
-    """"jane@acme.example" bars one mailbox, not the company behind it. A
+    """ "jane@acme.example" bars one mailbox, not the company behind it. A
     colleague is still worth reaching, so the company stays discoverable and
     only the gate stops mail to Jane."""
     assert do_not_contact_domain_match("acme.example", ["jane@acme.example"]) == ""
@@ -340,8 +395,10 @@ def test_address_and_domain_entries_coexist():
 
 
 def test_an_entry_pasted_as_a_url_still_covers_the_domain():
-    assert do_not_contact_domain_match(
-        "acme.example", ["https://www.acme.example/about"]) == "acme.example"
+    assert (
+        do_not_contact_domain_match("acme.example", ["https://www.acme.example/about"])
+        == "acme.example"
+    )
 
 
 def test_an_empty_list_matches_nothing():

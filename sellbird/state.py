@@ -11,27 +11,27 @@ upgrade cleanly in place.
 
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime, date, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import aiosqlite
 
+from sellbird import deals, storage
+from sellbird.models.campaign import Campaign
+from sellbird.models.campaign import EmailStep as EmailStep  # re-exported
 from sellbird.models.company import Company
+from sellbird.models.conversation import Conversation
+from sellbird.models.conversation import Message as Message  # re-exported
 from sellbird.models.prospect import Prospect
-from sellbird.models.campaign import Campaign, EmailStep  # noqa: F401 (EmailStep re-exported)
-from sellbird.models.conversation import Conversation, Message  # noqa: F401
-
 from sellbird.paths import PROJECT_ROOT
 from sellbird.startups import parse_funding
 
-DB_PATH = PROJECT_ROOT / "data" / "sellbird.db"
-
 # How long (seconds) a connection waits on a locked database before failing.
-from sellbird import deals  # noqa: E402
-from sellbird import storage  # noqa: E402
-from sellbird.storage import BUSY_TIMEOUT_SECONDS  # noqa: E402,F401 (re-exported)
+from sellbird.storage import BUSY_TIMEOUT_SECONDS
+
+DB_PATH = PROJECT_ROOT / "data" / "sellbird.db"
 
 # Email statuses the Writer drafts for. Shared with the heartbeat so it only
 # chooses write_campaign when there is something the Writer will act on.
@@ -60,23 +60,87 @@ MEETING_BOOKED = "meeting booked"
 # An out-of-office or a "wrong person" doesn't set it.
 COMPANY_STOP_KEY = "company_stop:"
 # Shared mailbox providers: two people on one aren't colleagues.
-FREE_MAIL_DOMAINS = frozenset({
-    "gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "hotmail.com",
-    "outlook.com", "live.com", "msn.com", "aol.com", "icloud.com", "me.com",
-    "mac.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "web.de",
-    "mail.com", "zoho.com", "yandex.com", "yandex.ru", "qq.com", "163.com",
-    "comcast.net", "att.net", "verizon.net", "sbcglobal.net", "bellsouth.net",
-    "cox.net", "charter.net", "hey.com", "fastmail.com", "pm.me", "rr.com",
-    "earthlink.net", "frontier.com", "frontiernet.net", "windstream.net",
-    "centurylink.net", "optonline.net", "roadrunner.com", "juno.com",
-    "netzero.net", "mindspring.com", "embarqmail.com", "suddenlink.net",
-    "yahoo.co.uk", "yahoo.ca", "yahoo.com.au", "hotmail.co.uk", "hotmail.ca",
-    "live.co.uk", "live.ca", "btinternet.com", "sky.com", "virginmedia.com",
-    "talktalk.net", "ntlworld.com", "shaw.ca", "rogers.com", "sympatico.ca",
-    "telus.net", "bigpond.com", "optusnet.com.au", "orange.fr", "free.fr",
-    "wanadoo.fr", "laposte.net", "t-online.de", "libero.it", "mail.ru",
-    "naver.com", "seznam.cz", "wp.pl", "o2.pl", "tutanota.com", "tuta.io",
-})
+FREE_MAIL_DOMAINS = frozenset(
+    {
+        "gmail.com",
+        "googlemail.com",
+        "yahoo.com",
+        "ymail.com",
+        "hotmail.com",
+        "outlook.com",
+        "live.com",
+        "msn.com",
+        "aol.com",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "proton.me",
+        "protonmail.com",
+        "gmx.com",
+        "gmx.de",
+        "web.de",
+        "mail.com",
+        "zoho.com",
+        "yandex.com",
+        "yandex.ru",
+        "qq.com",
+        "163.com",
+        "comcast.net",
+        "att.net",
+        "verizon.net",
+        "sbcglobal.net",
+        "bellsouth.net",
+        "cox.net",
+        "charter.net",
+        "hey.com",
+        "fastmail.com",
+        "pm.me",
+        "rr.com",
+        "earthlink.net",
+        "frontier.com",
+        "frontiernet.net",
+        "windstream.net",
+        "centurylink.net",
+        "optonline.net",
+        "roadrunner.com",
+        "juno.com",
+        "netzero.net",
+        "mindspring.com",
+        "embarqmail.com",
+        "suddenlink.net",
+        "yahoo.co.uk",
+        "yahoo.ca",
+        "yahoo.com.au",
+        "hotmail.co.uk",
+        "hotmail.ca",
+        "live.co.uk",
+        "live.ca",
+        "btinternet.com",
+        "sky.com",
+        "virginmedia.com",
+        "talktalk.net",
+        "ntlworld.com",
+        "shaw.ca",
+        "rogers.com",
+        "sympatico.ca",
+        "telus.net",
+        "bigpond.com",
+        "optusnet.com.au",
+        "orange.fr",
+        "free.fr",
+        "wanadoo.fr",
+        "laposte.net",
+        "t-online.de",
+        "libero.it",
+        "mail.ru",
+        "naver.com",
+        "seznam.cz",
+        "wp.pl",
+        "o2.pl",
+        "tutanota.com",
+        "tuta.io",
+    }
+)
 
 
 def _email_domain(alias: str) -> str:
@@ -89,7 +153,7 @@ def _colleagues(p: str, c: str) -> str:
     and never one that isn't the known side's own company domain."""
     domain = _email_domain(p)
     free = ", ".join(f"'{d}'" for d in sorted(FREE_MAIL_DOMAINS))
-    own = ("(SELECT lower(co.domain) FROM companies co WHERE co.id = {x}.company_id)")
+    own = "(SELECT lower(co.domain) FROM companies co WHERE co.id = {x}.company_id)"
     return (
         f"{c}.id != {p}.id AND ("
         f"({p}.company_id != '' AND {c}.company_id = {p}.company_id) OR "
@@ -103,8 +167,12 @@ def _colleagues(p: str, c: str) -> str:
 
 def _company_answered(p: str) -> str:
     """SQL: someone at prospect ``p``'s company has replied."""
-    return (f"EXISTS (SELECT 1 FROM prospects c, settings s "
-            f"WHERE s.key = '{COMPANY_STOP_KEY}' || c.id AND {_colleagues(p, 'c')})")
+    return (
+        f"EXISTS (SELECT 1 FROM prospects c, settings s "
+        f"WHERE s.key = '{COMPANY_STOP_KEY}' || c.id AND {_colleagues(p, 'c')})"
+    )
+
+
 # Outbox error on what autopilot had approved when it was turned off.
 AUTOPILOT_OFF_REASON = "waiting for you: autopilot was turned off before it went out"
 # Outbox error on an approved cold email the compliance check couldn't answer
@@ -136,7 +204,7 @@ def _new_id() -> str:
 
 def _utcnow() -> datetime:
     """Naive UTC now (matches how timestamps are stored in the DB)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _norm(value: str | None) -> str:
@@ -474,7 +542,6 @@ MIGRATIONS: list[str] = [
     CREATE UNIQUE INDEX IF NOT EXISTS uq_companies_external
         ON companies(external_id) WHERE external_id != '';
     """,
-
     # ── v9: track prospect-backfill attempts on known companies ──
     """
     -- Without this, a company that gets scraped for contacts and comes up
@@ -483,7 +550,6 @@ MIGRATIONS: list[str] = [
     -- companies forever instead of rotating through the rest.
     ALTER TABLE companies ADD COLUMN prospects_checked_at TIMESTAMP DEFAULT NULL;
     """,
-
     # ── v10: same fix, for the profile collector ──
     """
     -- The profile collector only ever wrote an observation on a SUCCESSFUL
@@ -570,9 +636,11 @@ MIGRATIONS: list[str] = [
     ALTER TABLE prospects ADD COLUMN stage TEXT DEFAULT 'new';
     ALTER TABLE prospects ADD COLUMN stage_changed_at TIMESTAMP;
     ALTER TABLE prospects ADD COLUMN lead_source TEXT DEFAULT 'cold_email';
-    UPDATE prospects SET stage = 'talking' WHERE status IN ('replied', 'interested', 'accepted_offer');
+    UPDATE prospects SET stage = 'talking'
+      WHERE status IN ('replied', 'interested', 'accepted_offer');
     UPDATE prospects SET stage = 'meeting_booked' WHERE status = 'meeting';
-    UPDATE prospects SET stage = 'lost' WHERE status IN ('not_interested', 'opted_out', 'lost', 'bounced');
+    UPDATE prospects SET stage = 'lost'
+      WHERE status IN ('not_interested', 'opted_out', 'lost', 'bounced');
     CREATE INDEX IF NOT EXISTS idx_prospects_stage ON prospects(stage);
     CREATE TABLE IF NOT EXISTS stage_events (id TEXT PRIMARY KEY, prospect_id TEXT NOT NULL,
       from_stage TEXT DEFAULT '', to_stage TEXT NOT NULL, changed_by TEXT DEFAULT 'sellbird',
@@ -592,7 +660,8 @@ MIGRATIONS: list[str] = [
     CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
     CREATE TABLE IF NOT EXISTS event_deliveries (event_id TEXT NOT NULL, endpoint TEXT NOT NULL,
       status TEXT DEFAULT 'retrying', attempts INTEGER DEFAULT 0, response_status INTEGER DEFAULT 0,
-      error TEXT DEFAULT '', next_attempt_at TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      error TEXT DEFAULT '', next_attempt_at TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (event_id, endpoint));
     """,
     # ── v19: consent for calls and texts, and texts themselves ──
@@ -612,7 +681,8 @@ MIGRATIONS: list[str] = [
     CREATE TABLE IF NOT EXISTS texts (id TEXT PRIMARY KEY, prospect_id TEXT DEFAULT '',
       phone TEXT NOT NULL, direction TEXT NOT NULL, body TEXT DEFAULT '',
       status TEXT DEFAULT 'pending_review', error TEXT DEFAULT '', provider_sid TEXT DEFAULT '',
-      drafted_by TEXT DEFAULT '', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, sent_at TIMESTAMP);
+      drafted_by TEXT DEFAULT '', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      sent_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_texts_status ON texts(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_texts_phone ON texts(phone, created_at);
     """,
@@ -656,10 +726,12 @@ MIGRATIONS: list[str] = [
     CREATE TABLE IF NOT EXISTS mention_watches (id TEXT PRIMARY KEY, term TEXT NOT NULL,
       kind TEXT DEFAULT 'brand', active INTEGER DEFAULT 1, added_by TEXT DEFAULT 'you',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_mention_watches_term ON mention_watches(term COLLATE NOCASE);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_mention_watches_term
+      ON mention_watches(term COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS mentions (id TEXT PRIMARY KEY, watch_id TEXT DEFAULT '',
-      term TEXT DEFAULT '', watch_kind TEXT DEFAULT 'brand', source TEXT NOT NULL, url TEXT NOT NULL,
-      title TEXT DEFAULT '', body TEXT DEFAULT '', author TEXT DEFAULT '', posted_at TEXT DEFAULT '',
+      term TEXT DEFAULT '', watch_kind TEXT DEFAULT 'brand', source TEXT NOT NULL,
+      url TEXT NOT NULL, title TEXT DEFAULT '', body TEXT DEFAULT '', author TEXT DEFAULT '',
+      posted_at TEXT DEFAULT '',
       hint TEXT DEFAULT '', kind TEXT DEFAULT '', status TEXT DEFAULT 'new', reply TEXT DEFAULT '',
       reply_by TEXT DEFAULT '', note TEXT DEFAULT '', prospect_id TEXT DEFAULT '',
       found_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
@@ -675,7 +747,8 @@ MIGRATIONS: list[str] = [
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS social_posts (id TEXT PRIMARY KEY, playbook TEXT DEFAULT '',
       platform TEXT NOT NULL, body TEXT NOT NULL, media_note TEXT DEFAULT '',
-      status TEXT DEFAULT 'pending_review', drafted_by TEXT DEFAULT 'you', posted_url TEXT DEFAULT '',
+      status TEXT DEFAULT 'pending_review', drafted_by TEXT DEFAULT 'you',
+      posted_url TEXT DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
@@ -704,14 +777,28 @@ _LAST_PROFILED = (
 )
 
 # Column whitelists for dynamic UPDATEs (prevents SQL injection via kwargs).
-_CAMPAIGN_COLUMNS = frozenset({
-    "name", "channel", "instantly_campaign_id",
-    "sequence_json", "prospect_ids_json", "status",
-})
-_CONVERSATION_COLUMNS = frozenset({
-    "prospect_id", "campaign_id", "channel",
-    "thread_json", "intent", "stage", "status", "mailbox_id",
-})
+_CAMPAIGN_COLUMNS = frozenset(
+    {
+        "name",
+        "channel",
+        "instantly_campaign_id",
+        "sequence_json",
+        "prospect_ids_json",
+        "status",
+    }
+)
+_CONVERSATION_COLUMNS = frozenset(
+    {
+        "prospect_id",
+        "campaign_id",
+        "channel",
+        "thread_json",
+        "intent",
+        "stage",
+        "status",
+        "mailbox_id",
+    }
+)
 
 
 class StateManager:
@@ -720,6 +807,7 @@ class StateManager:
             # A bare StateManager() inside a home uses that home's database,
             # never the process default (a server's other workspaces).
             from sellbird.workspace_home import _HOME
+
             home = _HOME.get()
             db_path = str(home.db_path) if home is not None else str(DB_PATH)
         self.db_path = db_path
@@ -791,11 +879,21 @@ class StateManager:
                     created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    company.id, company.name, company.domain, company.website,
-                    company.description, company.industry, company.company_size,
-                    company.location, company.phone, company.source,
-                    company.source_url, company.external_id, company.notes,
-                    json.dumps(company.tech_stack), json.dumps(company.signals),
+                    company.id,
+                    company.name,
+                    company.domain,
+                    company.website,
+                    company.description,
+                    company.industry,
+                    company.company_size,
+                    company.location,
+                    company.phone,
+                    company.source,
+                    company.source_url,
+                    company.external_id,
+                    company.notes,
+                    json.dumps(company.tech_stack),
+                    json.dumps(company.signals),
                     company.created_at.isoformat(),
                     company.updated_at.isoformat(),
                 ),
@@ -803,8 +901,10 @@ class StateManager:
             await db.commit()
             if cursor.rowcount == 0:
                 # Uniqueness conflict: hand back the existing record's id.
-                for column, value in (("domain", company.domain),
-                                      ("external_id", company.external_id)):
+                for column, value in (
+                    ("domain", company.domain),
+                    ("external_id", company.external_id),
+                ):
                     if not value:
                         continue
                     async with db.execute(
@@ -820,7 +920,7 @@ class StateManager:
         self,
         company_id: str,
         tech_stack: list[str] | None = None,
-        new_signals: list[dict] | None = None,
+        new_signals: Sequence[object] | None = None,
     ):
         """Merge freshly-detected tech + signals into a company record.
 
@@ -862,17 +962,14 @@ class StateManager:
             await db.execute(
                 "UPDATE companies SET tech_stack_json = ?, signals_json = ?, "
                 "updated_at = ? WHERE id = ?",
-                (json.dumps(tech), json.dumps(signals),
-                 _utcnow().isoformat(), company_id),
+                (json.dumps(tech), json.dumps(signals), _utcnow().isoformat(), company_id),
             )
             await db.commit()
 
     async def get_company(self, company_id: str) -> Company | None:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT * FROM companies WHERE id = ?", (company_id,)
-            ) as cursor:
+            async with db.execute("SELECT * FROM companies WHERE id = ?", (company_id,)) as cursor:
                 row = await cursor.fetchone()
                 return self._company_from_row(row) if row else None
 
@@ -949,30 +1046,55 @@ class StateManager:
                     created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    prospect.id, prospect.company_id,
-                    prospect.first_name, prospect.last_name,
-                    prospect.email, int(prospect.email_verified),
+                    prospect.id,
+                    prospect.company_id,
+                    prospect.first_name,
+                    prospect.last_name,
+                    prospect.email,
+                    int(prospect.email_verified),
                     prospect.email_status,
-                    prospect.phone, int(prospect.phone_verified),
-                    prospect.linkedin_url, prospect.title,
-                    prospect.seniority, prospect.department,
-                    prospect.source, prospect.source_url,
-                    prospect.status, prospect.score,
+                    prospect.phone,
+                    int(prospect.phone_verified),
+                    prospect.linkedin_url,
+                    prospect.title,
+                    prospect.seniority,
+                    prospect.department,
+                    prospect.source,
+                    prospect.source_url,
+                    prospect.status,
+                    prospect.score,
                     prospect.personalization_notes,
-                    prospect.company, prospect.industry, prospect.company_size,
+                    prospect.company,
+                    prospect.industry,
+                    prospect.company_size,
                     prospect.created_at.isoformat(),
                     prospect.updated_at.isoformat(),
                 ),
             )
             if cursor.rowcount == 1:
                 if lead_source != deals.DEFAULT_SOURCE:
-                    await db.execute("UPDATE prospects SET lead_source = ? WHERE id = ?",
-                                     (lead_source, prospect.id))
-                await self._insert_event(db, "lead.created", {"person": {
-                    "id": prospect.id, "email": prospect.email,
-                    "name": " ".join(x for x in (prospect.first_name, prospect.last_name) if x),
-                    "title": prospect.title, "company": prospect.company, "stage": "new",
-                    "source": lead_source}, "found_via": prospect.source})
+                    await db.execute(
+                        "UPDATE prospects SET lead_source = ? WHERE id = ?",
+                        (lead_source, prospect.id),
+                    )
+                await self._insert_event(
+                    db,
+                    "lead.created",
+                    {
+                        "person": {
+                            "id": prospect.id,
+                            "email": prospect.email,
+                            "name": " ".join(
+                                x for x in (prospect.first_name, prospect.last_name) if x
+                            ),
+                            "title": prospect.title,
+                            "company": prospect.company,
+                            "stage": "new",
+                            "source": lead_source,
+                        },
+                        "found_via": prospect.source,
+                    },
+                )
             await db.commit()
             if cursor.rowcount == 0:
                 # Unique-constraint conflict: resolve to the existing record.
@@ -995,9 +1117,7 @@ class StateManager:
     async def get_prospect(self, prospect_id: str) -> Prospect | None:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT * FROM prospects WHERE id = ?", (prospect_id,)
-            ) as cursor:
+            async with db.execute("SELECT * FROM prospects WHERE id = ?", (prospect_id,)) as cursor:
                 row = await cursor.fetchone()
                 return self._prospect_from_row(row) if row else None
 
@@ -1015,9 +1135,7 @@ class StateManager:
         """Remember a recipient's time zone. Leaves updated_at alone: it
         isn't a change anyone made to the prospect."""
         async with self._connect() as db:
-            await db.execute(
-                "UPDATE prospects SET timezone = ? WHERE id = ?", (zone, prospect_id)
-            )
+            await db.execute("UPDATE prospects SET timezone = ? WHERE id = ?", (zone, prospect_id))
             await db.commit()
 
     async def update_prospect_status(self, prospect_id: str, status: str):
@@ -1028,7 +1146,8 @@ class StateManager:
                 "UPDATE prospects SET status = ?, updated_at = ? "
                 "WHERE id = ? AND status IS NOT 'opted_out' "
                 # A booked meeting outlives a later reply: they stay booked.
-                "AND NOT (status = 'meeting' AND ? IN ('new', 'queued', 'contacted', 'replied', 'interested'))",
+                "AND NOT (status = 'meeting' "
+                "AND ? IN ('new', 'queued', 'contacted', 'replied', 'interested'))",
                 (status, _utcnow().isoformat(), prospect_id, status),
             )
             await db.commit()
@@ -1039,15 +1158,34 @@ class StateManager:
 
     # ── Consent, the do-not-contact list for numbers, and texts ──
 
-    async def add_consent(self, *, phone: str, channel: str, status: str, prospect_id: str = "",
-                          source: str = "", evidence: str = "", recorded_by: str = "you") -> str:
+    async def add_consent(
+        self,
+        *,
+        phone: str,
+        channel: str,
+        status: str,
+        prospect_id: str = "",
+        source: str = "",
+        evidence: str = "",
+        recorded_by: str = "you",
+    ) -> str:
         consent_id = _new_id()
         async with self._connect() as db:
             await db.execute(
                 "INSERT INTO consents (id, prospect_id, phone, channel, status, source, evidence, "
                 "recorded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (consent_id, prospect_id or "", phone, channel, status, source[:60], evidence[:500],
-                 recorded_by, _utcnow().isoformat()))
+                (
+                    consent_id,
+                    prospect_id or "",
+                    phone,
+                    channel,
+                    status,
+                    source[:60],
+                    evidence[:500],
+                    recorded_by,
+                    _utcnow().isoformat(),
+                ),
+            )
             await db.commit()
         return consent_id
 
@@ -1056,8 +1194,10 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT * FROM consents WHERE phone = ? AND channel = ? "
-                    "ORDER BY created_at DESC, rowid DESC LIMIT 1", (phone, channel)) as cursor:
+                "SELECT * FROM consents WHERE phone = ? AND channel = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (phone, channel),
+            ) as cursor:
                 row = await cursor.fetchone()
         return dict(row) if row else None
 
@@ -1066,38 +1206,46 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT c.*, p.first_name, p.last_name, p.company FROM consents c "
-                    "LEFT JOIN prospects p ON p.id = c.prospect_id "
-                    "ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?", (limit,)) as cursor:
+                "SELECT c.*, p.first_name, p.last_name, p.company FROM consents c "
+                "LEFT JOIN prospects p ON p.id = c.prospect_id "
+                "ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?",
+                (limit,),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def block_phone(self, phone: str, reason: str = "manual", source: str = "") -> None:
         async with self._connect() as db:
             await db.execute(
                 "INSERT INTO phone_blocks (phone, reason, source, created_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(phone) DO NOTHING", (phone, reason, source[:120], _utcnow().isoformat()))
+                "ON CONFLICT(phone) DO NOTHING",
+                (phone, reason, source[:120], _utcnow().isoformat()),
+            )
             await db.commit()
 
     async def unblock_phone(self, phone: str) -> bool:
         """Take a number you added off the list. One that said STOP stays."""
         async with self._connect() as db:
             cursor = await db.execute(
-                "DELETE FROM phone_blocks WHERE phone = ? AND reason != 'opted_out'", (phone,))
+                "DELETE FROM phone_blocks WHERE phone = ? AND reason != 'opted_out'", (phone,)
+            )
             await db.commit()
             return cursor.rowcount == 1
 
     async def phone_blocked(self, phone: str) -> str:
         """Why this number may not be contacted ('opted_out', 'manual', ...), or ''."""
         async with self._connect() as db:
-            async with db.execute("SELECT reason FROM phone_blocks WHERE phone = ?", (phone,)) as cursor:
+            async with db.execute(
+                "SELECT reason FROM phone_blocks WHERE phone = ?", (phone,)
+            ) as cursor:
                 row = await cursor.fetchone()
         return (row[0] or "manual") if row else ""
 
     async def get_phone_blocks(self, limit: int = 200) -> list[dict]:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute("SELECT * FROM phone_blocks ORDER BY created_at DESC LIMIT ?",
-                                  (limit,)) as cursor:
+            async with db.execute(
+                "SELECT * FROM phone_blocks ORDER BY created_at DESC LIMIT ?", (limit,)
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def prospect_id_for_phone(self, phone: str) -> str:
@@ -1114,20 +1262,49 @@ class StateManager:
 
     # ── Leads that came to you (sellbird.leads) ──
 
-    async def add_lead(self, *, prospect_id: str = "", source: str = "form", via: str = "",
-                       form_name: str = "", email: str = "", phone: str = "", name: str = "",
-                       message: str = "", fields: dict | None = None, status: str = "new",
-                       note: str = "", mailbox_id: str = "", dedup_key: str = "") -> str | None:
+    async def add_lead(
+        self,
+        *,
+        prospect_id: str = "",
+        source: str = "form",
+        via: str = "",
+        form_name: str = "",
+        email: str = "",
+        phone: str = "",
+        name: str = "",
+        message: str = "",
+        fields: dict | None = None,
+        status: str = "new",
+        note: str = "",
+        mailbox_id: str = "",
+        dedup_key: str = "",
+    ) -> str | None:
         """Record one lead. None when this notification was already recorded."""
         lead_id = _new_id()
         async with self._connect() as db:
             cursor = await db.execute(
-                "INSERT OR IGNORE INTO leads (id, prospect_id, source, via, form_name, email, phone, "
+                "INSERT OR IGNORE INTO leads "
+                "(id, prospect_id, source, via, form_name, email, phone, "
                 "name, message, fields_json, status, note, mailbox_id, dedup_key, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (lead_id, prospect_id or "", source, via, form_name, _norm(email), phone, name, message,
-                 json.dumps(fields or {}), status, note, mailbox_id or "", dedup_key or "",
-                 _utcnow().isoformat()))
+                (
+                    lead_id,
+                    prospect_id or "",
+                    source,
+                    via,
+                    form_name,
+                    _norm(email),
+                    phone,
+                    name,
+                    message,
+                    json.dumps(fields or {}),
+                    status,
+                    note,
+                    mailbox_id or "",
+                    dedup_key or "",
+                    _utcnow().isoformat(),
+                ),
+            )
             await db.commit()
             return lead_id if cursor.rowcount == 1 else None
 
@@ -1146,11 +1323,13 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT l.*, p.first_name, p.last_name, p.company, p.stage, "
-                    "o.status AS answer_status, o.sent_at AS answer_sent_at, o.error AS answer_note "
-                    "FROM leads l LEFT JOIN prospects p ON p.id = l.prospect_id "
-                    "LEFT JOIN outbox o ON o.id = l.outbox_id "
-                    "ORDER BY l.created_at DESC, l.rowid DESC LIMIT ?", (limit,)) as cursor:
+                "SELECT l.*, p.first_name, p.last_name, p.company, p.stage, "
+                "o.status AS answer_status, o.sent_at AS answer_sent_at, o.error AS answer_note "
+                "FROM leads l LEFT JOIN prospects p ON p.id = l.prospect_id "
+                "LEFT JOIN outbox o ON o.id = l.outbox_id "
+                "ORDER BY l.created_at DESC, l.rowid DESC LIMIT ?",
+                (limit,),
+            ) as cursor:
                 return [self._lead_from_row(r) for r in await cursor.fetchall()]
 
     async def get_lead(self, lead_id: str) -> dict | None:
@@ -1166,8 +1345,10 @@ class StateManager:
         if not cols:
             return
         async with self._connect() as db:
-            await db.execute(f"UPDATE leads SET {', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
-                             (*[fields[c] for c in cols], lead_id))
+            await db.execute(
+                f"UPDATE leads SET {', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
+                (*[fields[c] for c in cols], lead_id),
+            )
             await db.commit()
 
     async def leads_waiting_for_a_draft(self, max_tries: int, limit: int = 20) -> list[dict]:
@@ -1175,37 +1356,42 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT * FROM leads WHERE status = 'new' AND outbox_id = '' AND prospect_id != '' "
-                    "AND email != '' AND draft_tries < ? ORDER BY created_at, rowid LIMIT ?",
-                    (max_tries, limit)) as cursor:
+                "SELECT * FROM leads WHERE status = 'new' AND outbox_id = '' AND prospect_id != '' "
+                "AND email != '' AND draft_tries < ? ORDER BY created_at, rowid LIMIT ?",
+                (max_tries, limit),
+            ) as cursor:
                 return [self._lead_from_row(r) for r in await cursor.fetchall()]
 
     async def count_lead_answers_since(self, since_iso: str) -> int:
         async with self._connect() as db:
             async with db.execute(
-                    "SELECT COUNT(*) FROM leads WHERE outbox_id != '' AND created_at >= ?",
-                    (since_iso,)) as cursor:
+                "SELECT COUNT(*) FROM leads WHERE outbox_id != '' AND created_at >= ?", (since_iso,)
+            ) as cursor:
                 return (await cursor.fetchone())[0]
 
     async def count_leads_needing_you(self) -> int:
         """Leads nobody has answered or set aside: no draft, or one Sellbird could not read."""
         async with self._connect() as db:
             async with db.execute(
-                    "SELECT COUNT(*) FROM leads WHERE status IN ('new', 'unreadable') "
-                    "AND outbox_id = ''") as cursor:
+                "SELECT COUNT(*) FROM leads WHERE status IN ('new', 'unreadable') "
+                "AND outbox_id = ''"
+            ) as cursor:
                 return (await cursor.fetchone())[0]
 
     # ── Brand mentions (sellbird.mentions) ──
 
-    async def add_mention_watch(self, term: str, kind: str = "brand", *, active: bool = True,
-                                added_by: str = "you") -> str | None:
+    async def add_mention_watch(
+        self, term: str, kind: str = "brand", *, active: bool = True, added_by: str = "you"
+    ) -> str | None:
         """Start watching a term. None when it is already watched."""
         watch_id = _new_id()
         async with self._connect() as db:
             cursor = await db.execute(
-                "INSERT OR IGNORE INTO mention_watches (id, term, kind, active, added_by, created_at) "
+                "INSERT OR IGNORE INTO mention_watches "
+                "(id, term, kind, active, added_by, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (watch_id, term, kind, int(active), added_by, _utcnow().isoformat()))
+                (watch_id, term, kind, int(active), added_by, _utcnow().isoformat()),
+            )
             await db.commit()
             return watch_id if cursor.rowcount == 1 else None
 
@@ -1214,14 +1400,16 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT w.*, (SELECT COUNT(*) FROM mentions m WHERE m.watch_id = w.id) AS found "
-                    f"FROM mention_watches w {where} ORDER BY w.created_at, w.rowid") as cursor:
+                "SELECT w.*, (SELECT COUNT(*) FROM mentions m WHERE m.watch_id = w.id) AS found "
+                f"FROM mention_watches w {where} ORDER BY w.created_at, w.rowid"
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def set_mention_watch_active(self, watch_id: str, active: bool) -> bool:
         async with self._connect() as db:
-            cursor = await db.execute("UPDATE mention_watches SET active = ? WHERE id = ?",
-                                      (int(active), watch_id))
+            cursor = await db.execute(
+                "UPDATE mention_watches SET active = ? WHERE id = ?", (int(active), watch_id)
+            )
             await db.commit()
             return cursor.rowcount == 1
 
@@ -1232,17 +1420,42 @@ class StateManager:
             await db.commit()
             return cursor.rowcount == 1
 
-    async def add_mention(self, *, watch_id: str, term: str, watch_kind: str, source: str, url: str,
-                          title: str = "", body: str = "", author: str = "", posted_at: str = "",
-                          hint: str = "") -> str | None:
+    async def add_mention(
+        self,
+        *,
+        watch_id: str,
+        term: str,
+        watch_kind: str,
+        source: str,
+        url: str,
+        title: str = "",
+        body: str = "",
+        author: str = "",
+        posted_at: str = "",
+        hint: str = "",
+    ) -> str | None:
         """Record one mention. None when that address was already recorded."""
         mention_id = _new_id()
         async with self._connect() as db:
             cursor = await db.execute(
-                "INSERT OR IGNORE INTO mentions (id, watch_id, term, watch_kind, source, url, title, body, "
+                "INSERT OR IGNORE INTO mentions "
+                "(id, watch_id, term, watch_kind, source, url, title, body, "
                 "author, posted_at, hint, found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (mention_id, watch_id, term, watch_kind, source, url, title, body, author, posted_at, hint,
-                 _utcnow().isoformat()))
+                (
+                    mention_id,
+                    watch_id,
+                    term,
+                    watch_kind,
+                    source,
+                    url,
+                    title,
+                    body,
+                    author,
+                    posted_at,
+                    hint,
+                    _utcnow().isoformat(),
+                ),
+            )
             await db.commit()
             return mention_id if cursor.rowcount == 1 else None
 
@@ -1251,8 +1464,9 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    f"SELECT * FROM mentions {where} ORDER BY found_at DESC, rowid DESC LIMIT ?",
-                    (*params, limit)) as cursor:
+                f"SELECT * FROM mentions {where} ORDER BY found_at DESC, rowid DESC LIMIT ?",
+                (*params, limit),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def get_mention(self, mention_id: str) -> dict | None:
@@ -1270,13 +1484,16 @@ class StateManager:
         async with self._connect() as db:
             cursor = await db.execute(
                 f"UPDATE mentions SET {', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
-                (*[fields[c] for c in cols], mention_id))
+                (*[fields[c] for c in cols], mention_id),
+            )
             await db.commit()
             return cursor.rowcount == 1
 
     async def count_mentions(self, status: str = "new") -> int:
         async with self._connect() as db:
-            async with db.execute("SELECT COUNT(*) FROM mentions WHERE status = ?", (status,)) as cursor:
+            async with db.execute(
+                "SELECT COUNT(*) FROM mentions WHERE status = ?", (status,)
+            ) as cursor:
                 return (await cursor.fetchone())[0]
 
     # ── Social playbooks and post drafts (sellbird.social) ──
@@ -1290,18 +1507,29 @@ class StateManager:
         async with self._connect() as db:
             await db.execute(
                 "INSERT INTO social_playbooks (key, active, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET active = excluded.active, updated_at = excluded.updated_at",
-                (key, int(active), _utcnow().isoformat()))
+                "ON CONFLICT(key) DO UPDATE SET active = excluded.active, "
+                "updated_at = excluded.updated_at",
+                (key, int(active), _utcnow().isoformat()),
+            )
             await db.commit()
 
-    async def add_social_post(self, *, playbook: str, platform: str, body: str, media_note: str = "",
-                              drafted_by: str = "you") -> str:
+    async def add_social_post(
+        self,
+        *,
+        playbook: str,
+        platform: str,
+        body: str,
+        media_note: str = "",
+        drafted_by: str = "you",
+    ) -> str:
         post_id = _new_id()
         async with self._connect() as db:
             await db.execute(
-                "INSERT INTO social_posts (id, playbook, platform, body, media_note, drafted_by, created_at) "
+                "INSERT INTO social_posts "
+                "(id, playbook, platform, body, media_note, drafted_by, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (post_id, playbook, platform, body, media_note, drafted_by, _utcnow().isoformat()))
+                (post_id, playbook, platform, body, media_note, drafted_by, _utcnow().isoformat()),
+            )
             await db.commit()
         return post_id
 
@@ -1310,8 +1538,9 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    f"SELECT * FROM social_posts {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                    (*params, limit)) as cursor:
+                f"SELECT * FROM social_posts {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (*params, limit),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def get_social_post(self, post_id: str) -> dict | None:
@@ -1321,8 +1550,9 @@ class StateManager:
                 row = await cursor.fetchone()
         return dict(row) if row else None
 
-    async def move_social_post(self, post_id: str, new: str, *, only_from: tuple[str, ...],
-                               **fields) -> bool:
+    async def move_social_post(
+        self, post_id: str, new: str, *, only_from: tuple[str, ...], **fields
+    ) -> bool:
         """Move one post between statuses, only when it is in one of
         ``only_from``, setting any of body, media_note, posted_url and the
         time stamps in the same write."""
@@ -1333,25 +1563,47 @@ class StateManager:
             cursor = await db.execute(
                 f"UPDATE social_posts SET status = ?{''.join(', ' + c + ' = ?' for c in cols)} "
                 f"WHERE id = ? AND status IN ({marks})",
-                (new, *[fields[c] for c in cols], post_id, *only_from))
+                (new, *[fields[c] for c in cols], post_id, *only_from),
+            )
             await db.commit()
             return cursor.rowcount == 1
 
     async def count_social_posts(self, status: str = "pending_review") -> int:
         async with self._connect() as db:
-            async with db.execute("SELECT COUNT(*) FROM social_posts WHERE status = ?", (status,)) as cursor:
+            async with db.execute(
+                "SELECT COUNT(*) FROM social_posts WHERE status = ?", (status,)
+            ) as cursor:
                 return (await cursor.fetchone())[0]
 
-    async def add_text(self, *, phone: str, direction: str, body: str, status: str,
-                       prospect_id: str = "", drafted_by: str = "", provider_sid: str = "",
-                       created_at: str | None = None) -> str:
+    async def add_text(
+        self,
+        *,
+        phone: str,
+        direction: str,
+        body: str,
+        status: str,
+        prospect_id: str = "",
+        drafted_by: str = "",
+        provider_sid: str = "",
+        created_at: str | None = None,
+    ) -> str:
         text_id = _new_id()
         async with self._connect() as db:
             await db.execute(
                 "INSERT INTO texts (id, prospect_id, phone, direction, body, status, drafted_by, "
                 "provider_sid, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (text_id, prospect_id or "", phone, direction, body, status, drafted_by, provider_sid,
-                 created_at or _utcnow().isoformat()))
+                (
+                    text_id,
+                    prospect_id or "",
+                    phone,
+                    direction,
+                    body,
+                    status,
+                    drafted_by,
+                    provider_sid,
+                    created_at or _utcnow().isoformat(),
+                ),
+            )
             await db.commit()
         return text_id
 
@@ -1363,9 +1615,10 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT t.*, p.first_name, p.last_name, p.company FROM texts t "
-                    f"LEFT JOIN prospects p ON p.id = t.prospect_id {where} ORDER BY {order} LIMIT ?",
-                    (*params, limit)) as cursor:
+                "SELECT t.*, p.first_name, p.last_name, p.company FROM texts t "
+                f"LEFT JOIN prospects p ON p.id = t.prospect_id {where} ORDER BY {order} LIMIT ?",
+                (*params, limit),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def get_text(self, text_id: str) -> dict | None:
@@ -1381,8 +1634,10 @@ class StateManager:
         if not cols:
             return
         async with self._connect() as db:
-            await db.execute(f"UPDATE texts SET {', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
-                             (*[fields[c] for c in cols], text_id))
+            await db.execute(
+                f"UPDATE texts SET {', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
+                (*[fields[c] for c in cols], text_id),
+            )
             await db.commit()
 
     async def set_text_status(self, text_id: str, new: str, *, only_from: tuple[str, ...]) -> bool:
@@ -1391,7 +1646,9 @@ class StateManager:
         async with self._connect() as db:
             cursor = await db.execute(
                 f"UPDATE texts SET status = ?, error = '' WHERE id = ? AND direction = 'out' "
-                f"AND status IN ({marks})", (new, text_id, *only_from))
+                f"AND status IN ({marks})",
+                (new, text_id, *only_from),
+            )
             await db.commit()
             return cursor.rowcount == 1
 
@@ -1402,21 +1659,27 @@ class StateManager:
     async def has_texted(self, phone: str) -> bool:
         async with self._connect() as db:
             async with db.execute(
-                    "SELECT 1 FROM texts WHERE phone = ? AND direction = 'out' AND status = 'sent' LIMIT 1",
-                    (phone,)) as cursor:
+                "SELECT 1 FROM texts "
+                "WHERE phone = ? AND direction = 'out' AND status = 'sent' LIMIT 1",
+                (phone,),
+            ) as cursor:
                 return await cursor.fetchone() is not None
 
     async def text_exists(self, provider_sid: str) -> bool:
         async with self._connect() as db:
-            async with db.execute("SELECT 1 FROM texts WHERE provider_sid = ? LIMIT 1",
-                                  (provider_sid,)) as cursor:
+            async with db.execute(
+                "SELECT 1 FROM texts WHERE provider_sid = ? LIMIT 1", (provider_sid,)
+            ) as cursor:
                 return await cursor.fetchone() is not None
 
     async def cancel_texts_for(self, phone: str, reason: str) -> int:
         async with self._connect() as db:
             cursor = await db.execute(
-                "UPDATE texts SET status = 'cancelled', error = ? WHERE phone = ? AND direction = 'out' "
-                "AND status IN ('pending_review', 'approved')", (reason, phone))
+                "UPDATE texts SET status = 'cancelled', error = ? "
+                "WHERE phone = ? AND direction = 'out' "
+                "AND status IN ('pending_review', 'approved')",
+                (reason, phone),
+            )
             await db.commit()
             return cursor.rowcount
 
@@ -1426,8 +1689,10 @@ class StateManager:
     async def _insert_event(db, event_type: str, data: dict) -> str:
         """Write one event on an open connection, inside the caller's transaction."""
         event_id = "evt_" + _new_id().replace("-", "")
-        await db.execute("INSERT INTO events (id, type, payload_json, created_at) VALUES (?, ?, ?, ?)",
-                         (event_id, event_type, json.dumps(data, default=str), _utcnow().isoformat()))
+        await db.execute(
+            "INSERT INTO events (id, type, payload_json, created_at) VALUES (?, ?, ?, ?)",
+            (event_id, event_type, json.dumps(data, default=str), _utcnow().isoformat()),
+        )
         return event_id
 
     async def record_event(self, event_type: str, data: dict) -> str:
@@ -1441,30 +1706,38 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT id, first_name, last_name, email, title, company, stage, lead_source "
-                    "FROM prospects WHERE id = ?", (prospect_id,)) as cursor:
+                "SELECT id, first_name, last_name, email, title, company, stage, lead_source "
+                "FROM prospects WHERE id = ?",
+                (prospect_id,),
+            ) as cursor:
                 row = await cursor.fetchone()
         if row is None:
             return {"id": prospect_id}
-        return {"id": row["id"], "email": row["email"],
-                "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
-                "title": row["title"], "company": row["company"],
-                "stage": deals.clean_stage(row["stage"]) or "new",
-                "source": row["lead_source"] or deals.DEFAULT_SOURCE}
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
+            "title": row["title"],
+            "company": row["company"],
+            "stage": deals.clean_stage(row["stage"]) or "new",
+            "source": row["lead_source"] or deals.DEFAULT_SOURCE,
+        }
 
     async def get_events(self, limit: int = 50) -> list[dict]:
         """Recent events, newest first, each with its deliveries."""
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute("SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                                  (limit,)) as cursor:
+            async with db.execute(
+                "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
+            ) as cursor:
                 events = [dict(r) for r in await cursor.fetchall()]
             if not events:
                 return []
             marks = ",".join("?" * len(events))
             async with db.execute(
-                    f"SELECT * FROM event_deliveries WHERE event_id IN ({marks})",
-                    [e["id"] for e in events]) as cursor:
+                f"SELECT * FROM event_deliveries WHERE event_id IN ({marks})",
+                [e["id"] for e in events],
+            ) as cursor:
                 deliveries = [dict(r) for r in await cursor.fetchall()]
         for e in events:
             try:
@@ -1483,40 +1756,69 @@ class StateManager:
             await self.set_setting(key, seen)
         return seen
 
-    async def events_due_for(self, endpoint: str, *, since: str = "", limit: int = 50) -> list[dict]:
+    async def events_due_for(
+        self, endpoint: str, *, since: str = "", limit: int = 50
+    ) -> list[dict]:
         """Events this endpoint has not had yet and is due to be sent, oldest first."""
         now = _utcnow()
         floor = max(since or "", (now - timedelta(hours=72)).isoformat())
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT e.*, COALESCE(d.attempts, 0) AS attempts FROM events e "
-                    "LEFT JOIN event_deliveries d ON d.event_id = e.id AND d.endpoint = ? "
-                    "WHERE e.created_at >= ? AND (d.event_id IS NULL OR "
-                    "  (d.status = 'retrying' AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?))) "
-                    "ORDER BY e.created_at, e.rowid LIMIT ?",
-                    (endpoint, floor, now.isoformat(), limit)) as cursor:
+                "SELECT e.*, COALESCE(d.attempts, 0) AS attempts FROM events e "
+                "LEFT JOIN event_deliveries d ON d.event_id = e.id AND d.endpoint = ? "
+                "WHERE e.created_at >= ? AND (d.event_id IS NULL OR "
+                "  (d.status = 'retrying' "
+                "AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?))) "
+                "ORDER BY e.created_at, e.rowid LIMIT ?",
+                (endpoint, floor, now.isoformat(), limit),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
-    async def record_delivery(self, event_id: str, endpoint: str, *, status: str, attempts: int,
-                              response_status: int = 0, error: str = "",
-                              next_attempt_at: str | None = None) -> None:
+    async def record_delivery(
+        self,
+        event_id: str,
+        endpoint: str,
+        *,
+        status: str,
+        attempts: int,
+        response_status: int = 0,
+        error: str = "",
+        next_attempt_at: str | None = None,
+    ) -> None:
         async with self._connect() as db:
             await db.execute(
-                "INSERT INTO event_deliveries (event_id, endpoint, status, attempts, response_status, "
+                "INSERT INTO event_deliveries "
+                "(event_id, endpoint, status, attempts, response_status, "
                 "error, next_attempt_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(event_id, endpoint) DO UPDATE SET status = excluded.status, "
                 "attempts = excluded.attempts, response_status = excluded.response_status, "
                 "error = excluded.error, next_attempt_at = excluded.next_attempt_at, "
                 "updated_at = excluded.updated_at",
-                (event_id, endpoint, status, attempts, response_status, error[:200],
-                 next_attempt_at, _utcnow().isoformat()))
+                (
+                    event_id,
+                    endpoint,
+                    status,
+                    attempts,
+                    response_status,
+                    error[:200],
+                    next_attempt_at,
+                    _utcnow().isoformat(),
+                ),
+            )
             await db.commit()
 
     # ── Stages and meetings (sellbird.deals) ──
 
-    async def set_stage(self, prospect_id: str, stage: str, *, by: str = "sellbird",
-                        reason: str = "", manual: bool = False) -> dict | None:
+    async def set_stage(
+        self,
+        prospect_id: str,
+        stage: str,
+        *,
+        by: str = "sellbird",
+        reason: str = "",
+        manual: bool = False,
+    ) -> dict | None:
         """Move one person to ``stage``. Returns the change, or None when
         nothing changed.
 
@@ -1528,8 +1830,10 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT stage, email, first_name, last_name, company, lead_source "
-                    "FROM prospects WHERE id = ?", (prospect_id,)) as cursor:
+                "SELECT stage, email, first_name, last_name, company, lead_source "
+                "FROM prospects WHERE id = ?",
+                (prospect_id,),
+            ) as cursor:
                 row = await cursor.fetchone()
             if row is None:
                 return None
@@ -1541,42 +1845,86 @@ class StateManager:
             now = _utcnow().isoformat()
             await db.execute(
                 "UPDATE prospects SET stage = ?, stage_changed_at = ?, updated_at = ? WHERE id = ?",
-                (stage, now, now, prospect_id))
+                (stage, now, now, prospect_id),
+            )
             await db.execute(
-                "INSERT INTO stage_events (id, prospect_id, from_stage, to_stage, changed_by, reason) "
+                "INSERT INTO stage_events "
+                "(id, prospect_id, from_stage, to_stage, changed_by, reason) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (_new_id(), prospect_id, current, stage, by, reason[:300]))
+                (_new_id(), prospect_id, current, stage, by, reason[:300]),
+            )
             await db.execute(
                 "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
-                (_new_id(), "stage_change", "user" if manual else "main", json.dumps({
-                    "prospect_id": prospect_id, "prospect_email": row["email"],
-                    "from": current, "to": stage, "by": by, "reason": reason[:300]})))
-            await self._insert_event(db, "stage.changed", {
-                "person": {"id": prospect_id, "email": row["email"],
-                           "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
-                           "company": row["company"], "stage": stage,
-                           "source": row["lead_source"] or deals.DEFAULT_SOURCE},
-                "from": current, "to": stage, "by": by, "reason": reason[:300]})
+                (
+                    _new_id(),
+                    "stage_change",
+                    "user" if manual else "main",
+                    json.dumps(
+                        {
+                            "prospect_id": prospect_id,
+                            "prospect_email": row["email"],
+                            "from": current,
+                            "to": stage,
+                            "by": by,
+                            "reason": reason[:300],
+                        }
+                    ),
+                ),
+            )
+            await self._insert_event(
+                db,
+                "stage.changed",
+                {
+                    "person": {
+                        "id": prospect_id,
+                        "email": row["email"],
+                        "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
+                        "company": row["company"],
+                        "stage": stage,
+                        "source": row["lead_source"] or deals.DEFAULT_SOURCE,
+                    },
+                    "from": current,
+                    "to": stage,
+                    "by": by,
+                    "reason": reason[:300],
+                },
+            )
             await db.commit()
-        return {"prospect_id": prospect_id, "email": row["email"],
-                "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
-                "company": row["company"], "source": row["lead_source"] or deals.DEFAULT_SOURCE,
-                "from": current, "to": stage, "by": by, "reason": reason}
+        return {
+            "prospect_id": prospect_id,
+            "email": row["email"],
+            "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
+            "company": row["company"],
+            "source": row["lead_source"] or deals.DEFAULT_SOURCE,
+            "from": current,
+            "to": stage,
+            "by": by,
+            "reason": reason,
+        }
 
     async def get_stage_events(self, prospect_id: str, limit: int = 50) -> list[dict]:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT * FROM stage_events WHERE prospect_id = ? "
-                    "ORDER BY created_at DESC, rowid DESC LIMIT ?", (prospect_id, limit)) as cursor:
+                "SELECT * FROM stage_events WHERE prospect_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (prospect_id, limit),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
-    async def set_deal(self, prospect_id: str, *, value: int | None = None,
-                       next_step: str | None = None, notes: str | None = None) -> dict | None:
+    async def set_deal(
+        self,
+        prospect_id: str,
+        *,
+        value: int | None = None,
+        next_step: str | None = None,
+        notes: str | None = None,
+    ) -> dict | None:
         """Change the deal on a person: what it is worth (whole units of the
         owner's currency), the next step and a note. Only the fields given
         change. Returns the three as they now stand, or None for nobody."""
-        sets, params = [], []
+        sets: list[str] = []
+        params: list[int | str] = []
         if value is not None:
             sets.append("deal_value = ?")
             params.append(max(0, min(int(value), DEAL_VALUE_MAX)))
@@ -1588,11 +1936,15 @@ class StateManager:
             params.append(str(notes).strip()[:DEAL_NOTES_MAX])
         async with self._connect() as db:
             if sets:
-                await db.execute(f"UPDATE prospects SET {', '.join(sets)}, updated_at = ? WHERE id = ?",
-                                 (*params, _utcnow().isoformat(), prospect_id))
+                await db.execute(
+                    f"UPDATE prospects SET {', '.join(sets)}, updated_at = ? WHERE id = ?",
+                    (*params, _utcnow().isoformat(), prospect_id),
+                )
                 await db.commit()
-            async with db.execute("SELECT deal_value, next_step, deal_notes FROM prospects WHERE id = ?",
-                                  (prospect_id,)) as cursor:
+            async with db.execute(
+                "SELECT deal_value, next_step, deal_notes FROM prospects WHERE id = ?",
+                (prospect_id,),
+            ) as cursor:
                 row = await cursor.fetchone()
         if row is None:
             return None
@@ -1614,66 +1966,94 @@ class StateManager:
                 return None
             person = found[0]
             emails = await rows(
-                "SELECT id, campaign_id, step, kind, subject, body, status, send_at, sent_at, created_at"
-                " FROM outbox WHERE prospect_id = ? ORDER BY COALESCE(sent_at, send_at, created_at)",
-                (prospect_id,))
+                "SELECT id, campaign_id, step, kind, subject, body, status, "
+                "send_at, sent_at, created_at"
+                " FROM outbox WHERE prospect_id = ?"
+                " ORDER BY COALESCE(sent_at, send_at, created_at)",
+                (prospect_id,),
+            )
             conversations = await rows(
                 "SELECT id, campaign_id, thread_json, intent, stage, status, updated_at"
-                " FROM conversations WHERE prospect_id = ? ORDER BY created_at", (prospect_id,))
+                " FROM conversations WHERE prospect_id = ? ORDER BY created_at",
+                (prospect_id,),
+            )
             phone = person.get("phone") or ""
             texts = await rows(
                 "SELECT id, direction, body, status, error, created_at, sent_at FROM texts"
                 " WHERE prospect_id = ? OR (phone != '' AND phone = ?) ORDER BY created_at, rowid",
-                (prospect_id, phone))
+                (prospect_id, phone),
+            )
             consents = await rows(
                 "SELECT channel, status, source, evidence, recorded_by, created_at FROM consents"
-                " WHERE prospect_id = ? OR (phone != '' AND phone = ?) ORDER BY created_at DESC, rowid DESC",
-                (prospect_id, phone))
+                " WHERE prospect_id = ? OR (phone != '' AND phone = ?)"
+                " ORDER BY created_at DESC, rowid DESC",
+                (prospect_id, phone),
+            )
             stages = await rows(
-                "SELECT * FROM stage_events WHERE prospect_id = ? ORDER BY created_at, rowid", (prospect_id,))
+                "SELECT * FROM stage_events WHERE prospect_id = ? ORDER BY created_at, rowid",
+                (prospect_id,),
+            )
             meetings = await rows(
-                "SELECT * FROM meetings WHERE prospect_id = ? ORDER BY created_at", (prospect_id,))
-            blocked = await rows("SELECT reason FROM phone_blocks WHERE phone = ? AND phone != ''", (phone,))
+                "SELECT * FROM meetings WHERE prospect_id = ? ORDER BY created_at", (prospect_id,)
+            )
+            blocked = await rows(
+                "SELECT reason FROM phone_blocks WHERE phone = ? AND phone != ''", (phone,)
+            )
         for c in conversations:
             try:
                 thread = json.loads(c.pop("thread_json") or "[]")
             except ValueError:
                 thread = []
             c["thread"] = thread if isinstance(thread, list) else []
-        return {"person": person, "emails": emails, "conversations": conversations, "texts": texts,
-                "consents": consents, "stage_events": stages, "meetings": meetings,
-                "phone_blocked": blocked[0]["reason"] if blocked else "",
-                "suppressed": await self.is_suppressed(person.get("email") or "") or ""}
+        return {
+            "person": person,
+            "emails": emails,
+            "conversations": conversations,
+            "texts": texts,
+            "consents": consents,
+            "stage_events": stages,
+            "meetings": meetings,
+            "phone_blocked": blocked[0]["reason"] if blocked else "",
+            "suppressed": await self.is_suppressed(person.get("email") or "") or "",
+        }
 
     async def log_agent_request(self, method: str, path: str, status: int) -> None:
         """One line for a call made with the agent's token. The oldest lines
         go once there are more than AGENT_LOG_KEEP."""
         async with self._connect() as db:
-            await db.execute("INSERT INTO agent_requests (method, path, status) VALUES (?, ?, ?)",
-                             (str(method)[:8], str(path)[:200], int(status)))
+            await db.execute(
+                "INSERT INTO agent_requests (method, path, status) VALUES (?, ?, ?)",
+                (str(method)[:8], str(path)[:200], int(status)),
+            )
             await db.execute(
                 "DELETE FROM agent_requests WHERE id <= (SELECT MAX(id) FROM agent_requests) - ?",
-                (AGENT_LOG_KEEP,))
+                (AGENT_LOG_KEEP,),
+            )
             await db.commit()
 
     async def get_agent_requests(self, limit: int = 100) -> list[dict]:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT method, path, status, created_at FROM agent_requests ORDER BY id DESC LIMIT ?",
-                    (int(limit),)) as cursor:
+                "SELECT method, path, status, created_at FROM agent_requests "
+                "ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def set_lead_source(self, prospect_id: str, source: str) -> str:
         source = deals.clean_source(source)
         async with self._connect() as db:
-            await db.execute("UPDATE prospects SET lead_source = ?, updated_at = ? WHERE id = ?",
-                             (source, _utcnow().isoformat(), prospect_id))
+            await db.execute(
+                "UPDATE prospects SET lead_source = ?, updated_at = ? WHERE id = ?",
+                (source, _utcnow().isoformat(), prospect_id),
+            )
             await db.commit()
         return source
 
-    async def record_booking(self, prospect_id: str, *, starts_at: str | None = None,
-                             note: str = "", by: str = "you") -> dict | None:
+    async def record_booking(
+        self, prospect_id: str, *, starts_at: str | None = None, note: str = "", by: str = "you"
+    ) -> dict | None:
         """A meeting was booked with this person. Their follow-ups stop, and
         so do the sequence emails queued for colleagues at their company;
         they move to "meeting booked".
@@ -1683,53 +2063,83 @@ class StateManager:
         is never overwritten)."""
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute("SELECT status FROM prospects WHERE id = ?",
-                                  (prospect_id,)) as cursor:
+            async with db.execute(
+                "SELECT status FROM prospects WHERE id = ?", (prospect_id,)
+            ) as cursor:
                 row = await cursor.fetchone()
         if row is None or row["status"] == "opted_out":
             return None
         meeting_id = _new_id()
         async with self._connect() as db:
             await db.execute(
-                "INSERT INTO meetings (id, prospect_id, starts_at, note, recorded_by) VALUES (?, ?, ?, ?, ?)",
-                (meeting_id, prospect_id, starts_at or None, note[:500], by))
+                "INSERT INTO meetings (id, prospect_id, starts_at, note, recorded_by) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (meeting_id, prospect_id, starts_at or None, note[:500], by),
+            )
             await db.commit()
-        cancelled = await self.cancel_pending_outbox_for_prospect(prospect_id, reason=MEETING_BOOKED)
+        cancelled = await self.cancel_pending_outbox_for_prospect(
+            prospect_id, reason=MEETING_BOOKED
+        )
         cancelled += await self.stop_company(prospect_id)
         async with self._connect() as db:
-            await db.execute("UPDATE prospects SET status = 'meeting', updated_at = ? WHERE id = ?",
-                             (_utcnow().isoformat(), prospect_id))
+            await db.execute(
+                "UPDATE prospects SET status = 'meeting', updated_at = ? WHERE id = ?",
+                (_utcnow().isoformat(), prospect_id),
+            )
             await db.commit()
-        change = await self.set_stage(prospect_id, "meeting_booked", by=by, reason="meeting booked",
-                                      manual=by != "sellbird")
-        await self.record_event("meeting.booked", {
-            "person": await self.person_for_event(prospect_id),
-            "meeting": {"id": meeting_id, "starts_at": starts_at or None, "note": note[:500]},
-            "by": by, "emails_cancelled": cancelled})
-        await self.log_action("meeting_booked", "user" if by != "sellbird" else "handler", {
-            "prospect_id": prospect_id, "meeting_id": meeting_id, "starts_at": starts_at or "",
-            "cancelled": cancelled, "by": by})
-        return {"id": meeting_id, "prospect_id": prospect_id, "starts_at": starts_at or "",
-                "note": note[:500], "by": by, "cancelled": cancelled, "stage_change": change}
+        change = await self.set_stage(
+            prospect_id, "meeting_booked", by=by, reason="meeting booked", manual=by != "sellbird"
+        )
+        await self.record_event(
+            "meeting.booked",
+            {
+                "person": await self.person_for_event(prospect_id),
+                "meeting": {"id": meeting_id, "starts_at": starts_at or None, "note": note[:500]},
+                "by": by,
+                "emails_cancelled": cancelled,
+            },
+        )
+        await self.log_action(
+            "meeting_booked",
+            "user" if by != "sellbird" else "handler",
+            {
+                "prospect_id": prospect_id,
+                "meeting_id": meeting_id,
+                "starts_at": starts_at or "",
+                "cancelled": cancelled,
+                "by": by,
+            },
+        )
+        return {
+            "id": meeting_id,
+            "prospect_id": prospect_id,
+            "starts_at": starts_at or "",
+            "note": note[:500],
+            "by": by,
+            "cancelled": cancelled,
+            "stage_change": change,
+        }
 
     async def get_meetings(self, limit: int = 100) -> list[dict]:
         """Booked meetings, newest first, with who they are with."""
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT m.*, p.first_name, p.last_name, p.email, p.title, p.company "
-                    "FROM meetings m JOIN prospects p ON p.id = m.prospect_id "
-                    "WHERE m.status = 'booked' ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
-                    (limit,)) as cursor:
+                "SELECT m.*, p.first_name, p.last_name, p.email, p.title, p.company "
+                "FROM meetings m JOIN prospects p ON p.id = m.prospect_id "
+                "WHERE m.status = 'booked' ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
+                (limit,),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def count_by_stage_and_source(self) -> dict:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                    "SELECT COALESCE(NULLIF(stage, ''), 'new') AS stage, "
-                    "COALESCE(NULLIF(lead_source, ''), 'cold_email') AS source, COUNT(*) AS n "
-                    "FROM prospects GROUP BY 1, 2") as cursor:
+                "SELECT COALESCE(NULLIF(stage, ''), 'new') AS stage, "
+                "COALESCE(NULLIF(lead_source, ''), 'cold_email') AS source, COUNT(*) AS n "
+                "FROM prospects GROUP BY 1, 2"
+            ) as cursor:
                 rows = await cursor.fetchall()
         stages = dict.fromkeys(deals.STAGES, 0)
         sources: dict[str, int] = {}
@@ -1758,13 +2168,16 @@ class StateManager:
             if cursor.rowcount != 1:
                 await db.rollback()
                 return False
-            async with db.execute("SELECT email FROM prospects WHERE id = ?",
-                                  (prospect_id,)) as cur:
+            async with db.execute(
+                "SELECT email FROM prospects WHERE id = ?", (prospect_id,)
+            ) as cur:
                 row = await cur.fetchone()
             if row and row[0]:
                 await db.execute(
                     "DELETE FROM suppressions WHERE kind = 'address' AND value = ? "
-                    "AND reason = 'opted_out'", (self.suppression_key("address", row[0]),))
+                    "AND reason = 'opted_out'",
+                    (self.suppression_key("address", row[0]),),
+                )
             await db.execute(
                 """INSERT INTO settings (key, value, updated_at)
                    VALUES (?, '1', CURRENT_TIMESTAMP)
@@ -1774,8 +2187,12 @@ class StateManager:
             )
             await db.execute(
                 "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
-                (_new_id(), "opt_out_undone", "dashboard",
-                 json.dumps({"prospect_id": prospect_id, **(details or {})})),
+                (
+                    _new_id(),
+                    "opt_out_undone",
+                    "dashboard",
+                    json.dumps({"prospect_id": prospect_id, **(details or {})}),
+                ),
             )
             await db.commit()
         # A person decided they are back in the conversation.
@@ -1818,15 +2235,11 @@ class StateManager:
             return None
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT * FROM prospects WHERE email = ?", (email,)
-            ) as cursor:
+            async with db.execute("SELECT * FROM prospects WHERE email = ?", (email,)) as cursor:
                 row = await cursor.fetchone()
                 return self._prospect_from_row(row) if row else None
 
-    async def update_prospect_email(
-        self, prospect_id: str, email: str, email_status: str
-    ):
+    async def update_prospect_email(self, prospect_id: str, email: str, email_status: str):
         """Set a prospect's email + honesty status (verified/risky/guess/invalid)."""
         async with self._connect() as db:
             await db.execute(
@@ -1834,9 +2247,11 @@ class StateManager:
                    SET email = ?, email_status = ?, email_verified = ?, updated_at = ?
                    WHERE id = ?""",
                 (
-                    _norm(email), email_status,
+                    _norm(email),
+                    email_status,
                     1 if email_status == "verified" else 0,
-                    _utcnow().isoformat(), prospect_id,
+                    _utcnow().isoformat(),
+                    prospect_id,
                 ),
             )
             await db.commit()
@@ -1889,7 +2304,11 @@ class StateManager:
                                            ELSE email_patterns.is_catch_all END,
                        updated_at = CURRENT_TIMESTAMP""",
                 (
-                    domain, pattern, source, float(confidence), mx_type,
+                    domain,
+                    pattern,
+                    source,
+                    float(confidence),
+                    mx_type,
                     -1 if is_catch_all is None else int(is_catch_all),
                 ),
             )
@@ -1929,13 +2348,27 @@ class StateManager:
                     thread_ref, in_reply_to, mailbox_id)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    item_id, campaign_id, prospect_id, conversation_id,
-                    int(step), kind, _norm(to_email), subject, body,
-                    status, send_at, provider, thread_ref, in_reply_to, mailbox_id or "",
+                    item_id,
+                    campaign_id,
+                    prospect_id,
+                    conversation_id,
+                    int(step),
+                    kind,
+                    _norm(to_email),
+                    subject,
+                    body,
+                    status,
+                    send_at,
+                    provider,
+                    thread_ref,
+                    in_reply_to,
+                    mailbox_id or "",
                 ),
             )
             if cursor.rowcount > 0 and approved_by:
-                await db.execute("UPDATE outbox SET approved_by = ? WHERE id = ?", (approved_by, item_id))
+                await db.execute(
+                    "UPDATE outbox SET approved_by = ? WHERE id = ?", (approved_by, item_id)
+                )
             await db.commit()
             return item_id if cursor.rowcount > 0 else None
 
@@ -1953,7 +2386,8 @@ class StateManager:
         previous step hasn't gone out yet, so they can't fill the page.
         kind: only that kind ("sequence" for cold email).
         follow_ups_only: only sequence emails after the first step."""
-        where, params = [], []
+        where: list[str] = []
+        params: list[int | str] = []
         if kind:
             where.append("kind = ?")
             params.append(kind)
@@ -1974,7 +2408,8 @@ class StateManager:
                 "SELECT 1 FROM outbox p WHERE p.prospect_id = o.prospect_id "
                 "AND p.campaign_id = o.campaign_id AND p.kind = 'sequence' "
                 "AND p.step = o.step - 1 "
-                "AND p.status IN ('pending_review', 'approved', 'sending')))")
+                "AND p.status IN ('pending_review', 'approved', 'sending')))"
+            )
         sql = "SELECT * FROM outbox o"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -1993,8 +2428,7 @@ class StateManager:
         texts: list[str] = []
         async with self._connect() as db:
             async with db.execute(
-                "SELECT body FROM outbox WHERE prospect_id = ? "
-                "ORDER BY created_at DESC LIMIT ?",
+                "SELECT body FROM outbox WHERE prospect_id = ? ORDER BY created_at DESC LIMIT ?",
                 (prospect_id, int(limit)),
             ) as cursor:
                 texts += [r[0] or "" for r in await cursor.fetchall()]
@@ -2008,8 +2442,11 @@ class StateManager:
             try:
                 if prospect_id not in json.loads(ids_json or "[]"):
                     continue
-                texts += [str(step.get("body") or "") for step in json.loads(sequence_json or "[]")
-                          if isinstance(step, dict)]
+                texts += [
+                    str(step.get("body") or "")
+                    for step in json.loads(sequence_json or "[]")
+                    if isinstance(step, dict)
+                ]
             except (json.JSONDecodeError, TypeError, AttributeError):
                 continue
         return texts
@@ -2037,25 +2474,29 @@ class StateManager:
         if moved_back_prefix:
             due = f"({due} OR substr(COALESCE(o.error, ''), 1, ?) = ?)"
             params += [len(moved_back_prefix), moved_back_prefix]
-        sql = ("SELECT COUNT(*) FROM outbox o WHERE o.status = 'approved' "
-               f"AND o.kind = 'sequence' AND {due} "
-               "AND NOT (o.step > 1 AND EXISTS ("
-               "SELECT 1 FROM outbox p WHERE p.prospect_id = o.prospect_id "
-               "AND p.campaign_id = o.campaign_id AND p.kind = 'sequence' "
-               "AND p.step = o.step - 1 "
-               "AND p.status IN ('pending_review', 'approved', 'sending')))")
+        sql = (
+            "SELECT COUNT(*) FROM outbox o WHERE o.status = 'approved' "
+            f"AND o.kind = 'sequence' AND {due} "
+            "AND NOT (o.step > 1 AND EXISTS ("
+            "SELECT 1 FROM outbox p WHERE p.prospect_id = o.prospect_id "
+            "AND p.campaign_id = o.campaign_id AND p.kind = 'sequence' "
+            "AND p.step = o.step - 1 "
+            "AND p.status IN ('pending_review', 'approved', 'sending')))"
+        )
         if stored_verdicts:
             # A verdict is stored as JSON under prefix + the lower-cased
             # address, with the facts it was decided on and when.
-            sql += (" AND NOT EXISTS (SELECT 1 FROM settings s "
-                    "WHERE s.key = ? || lower(trim(o.to_email)) "
-                    "AND CASE WHEN json_valid(s.value) "
-                    "THEN json_extract(s.value, '$.inputs') END = ? "
-                    "AND CASE WHEN json_valid(s.value) "
-                    "THEN json_extract(s.value, '$.verdict') END "
-                    "IN ('ok_to_email', 'consent_needed', 'blocked') "
-                    "AND CASE WHEN json_valid(s.value) "
-                    "THEN julianday(json_extract(s.value, '$.checked_at')) END >= julianday(?))")
+            sql += (
+                " AND NOT EXISTS (SELECT 1 FROM settings s "
+                "WHERE s.key = ? || lower(trim(o.to_email)) "
+                "AND CASE WHEN json_valid(s.value) "
+                "THEN json_extract(s.value, '$.inputs') END = ? "
+                "AND CASE WHEN json_valid(s.value) "
+                "THEN json_extract(s.value, '$.verdict') END "
+                "IN ('ok_to_email', 'consent_needed', 'blocked') "
+                "AND CASE WHEN json_valid(s.value) "
+                "THEN julianday(json_extract(s.value, '$.checked_at')) END >= julianday(?))"
+            )
             params += list(stored_verdicts)
         async with self._connect() as db:
             if has_cached_verdict is not None:
@@ -2076,16 +2517,24 @@ class StateManager:
     async def get_outbox_item(self, item_id: str) -> dict | None:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT * FROM outbox WHERE id = ?", (item_id,)
-            ) as cursor:
+            async with db.execute("SELECT * FROM outbox WHERE id = ?", (item_id,)) as cursor:
                 row = await cursor.fetchone()
                 return dict(row) if row else None
 
-    _OUTBOX_COLUMNS = frozenset({
-        "status", "error", "message_id", "thread_ref", "sent_at",
-        "subject", "body", "send_at", "provider", "mailbox_id",
-    })
+    _OUTBOX_COLUMNS = frozenset(
+        {
+            "status",
+            "error",
+            "message_id",
+            "thread_ref",
+            "sent_at",
+            "subject",
+            "body",
+            "send_at",
+            "provider",
+            "mailbox_id",
+        }
+    )
 
     async def update_outbox_item(self, item_id: str, **kwargs):
         fields = {k: v for k, v in kwargs.items() if k in self._OUTBOX_COLUMNS}
@@ -2104,7 +2553,8 @@ class StateManager:
 
         False when it is no longer approved and due (cancelled by a reply,
         bounce or hand send, rejected, rescheduled, or taken by another
-        sender), so it must not go out now. Cancels never touch a claimed item: it is already on its way.
+        sender), so it must not go out now. Cancels never touch a claimed
+        item: it is already on its way.
         """
         now = _utcnow().isoformat()
         async with self._connect() as db:
@@ -2117,9 +2567,7 @@ class StateManager:
             await db.commit()
             return cursor.rowcount == 1
 
-    async def fail_stale_sending_outbox(
-        self, older_than: timedelta = STALE_SENDING_AFTER
-    ) -> int:
+    async def fail_stale_sending_outbox(self, older_than: timedelta = STALE_SENDING_AFTER) -> int:
         """Items claimed long ago and never finished (Sellbird stopped mid-send).
 
         Whether they went out is unknown, so they are never retried: they
@@ -2176,6 +2624,7 @@ class StateManager:
                     return datetime.fromisoformat(str(value))
                 except (TypeError, ValueError):
                     return now
+
             first = _at(rows[0]["send_at"])
             for r in rows:
                 send_at = now + max(timedelta(0), _at(r["send_at"]) - first)
@@ -2197,8 +2646,14 @@ class StateManager:
                 "error = CASE WHEN substr(COALESCE(error, ''), 1, ?) = ? "
                 "OR substr(COALESCE(error, ''), 1, ?) = ? THEN '' ELSE error END "
                 "WHERE id = ? AND status IN ('pending_review', 'approved')",
-                (_utcnow().isoformat(), len(RECHECK_PREFIX), RECHECK_PREFIX,
-                 len(UNKNOWN_HOLD_PREFIX), UNKNOWN_HOLD_PREFIX, item_id),
+                (
+                    _utcnow().isoformat(),
+                    len(RECHECK_PREFIX),
+                    RECHECK_PREFIX,
+                    len(UNKNOWN_HOLD_PREFIX),
+                    UNKNOWN_HOLD_PREFIX,
+                    item_id,
+                ),
             )
             await db.commit()
             return cursor.rowcount
@@ -2233,8 +2688,10 @@ class StateManager:
         now = _utcnow().isoformat()
         # A hold that went stale (Sellbird stopped) doesn't date a new one.
         since = ((await self.current_sends_held()) or {}).get("since") or now
-        await self.set_setting(SENDS_HELD_KEY, json.dumps(
-            {"since": since, "last_seen": now, "reason": str(reason)[:500]}))
+        await self.set_setting(
+            SENDS_HELD_KEY,
+            json.dumps({"since": since, "last_seen": now, "reason": str(reason)[:500]}),
+        )
 
     async def clear_sends_held(self):
         if await self.get_setting(SENDS_HELD_KEY):
@@ -2327,7 +2784,8 @@ class StateManager:
         """The stored value: a lower-cased address, or a bare lower-cased domain."""
         value = _norm(value)
         if kind == "domain":
-            # "https://www.Example.org/contact", "pat@example.org" and "example.org." all mean example.org.
+            # "https://www.Example.org/contact", "pat@example.org" and
+            # "example.org." all mean example.org.
             value = value.split("@")[-1]
             for prefix in ("https://", "http://"):
                 value = value.removeprefix(prefix)
@@ -2337,8 +2795,9 @@ class StateManager:
                 return ""
         return value
 
-    async def add_suppression(self, kind: str, value: str, reason: str = "manual",
-                              source: str = "") -> bool:
+    async def add_suppression(
+        self, kind: str, value: str, reason: str = "manual", source: str = ""
+    ) -> bool:
         """Suppress an address or a domain. True if it is new; adding twice is harmless."""
         if kind not in self.SUPPRESSION_KINDS:
             raise ValueError("kind must be address or domain")
@@ -2349,13 +2808,16 @@ class StateManager:
             raise ValueError("not an address or domain")  # also a domain that normalises to nothing
         async with self._connect() as db:
             cursor = await db.execute(
-                "INSERT OR IGNORE INTO suppressions (id, kind, value, reason, source) VALUES (?, ?, ?, ?, ?)",
-                (uuid.uuid4().hex, kind, key, reason, source[:200]))
+                "INSERT OR IGNORE INTO suppressions (id, kind, value, reason, source) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, kind, key, reason, source[:200]),
+            )
             await db.commit()
             return cursor.rowcount > 0
 
     async def suppressed_among(self, emails) -> dict[str, str]:
-        """{email: reason} for each address that is suppressed, itself or by its domain. One query."""
+        """{email: reason} for each address that is suppressed, itself or by
+        its domain. One query."""
         wanted = {_norm(e) for e in emails if _norm(e)}
         if not wanted:
             return {}
@@ -2365,22 +2827,26 @@ class StateManager:
             domain covers its subdomains."""
             labels = domain.split(".")
             return [".".join(labels[i:]) for i in range(len(labels) - 1)]
+
         domains = {d for e in wanted for d in parents(e.split("@")[-1])}
         keys = [("address", e) for e in wanted] + [("domain", d) for d in domains]
         found: dict[tuple[str, str], str] = {}
         async with self._connect() as db:
             for start in range(0, len(keys), 500):
-                chunk = keys[start:start + 500]
+                chunk = keys[start : start + 500]
                 where = " OR ".join("(kind = ? AND value = ?)" for _ in chunk)
                 params = [x for pair in chunk for x in pair]
-                async with db.execute(f"SELECT kind, value, reason FROM suppressions WHERE {where}",
-                                      params) as cursor:
+                async with db.execute(
+                    f"SELECT kind, value, reason FROM suppressions WHERE {where}", params
+                ) as cursor:
                     for kind, value, reason in await cursor.fetchall():
                         found[(kind, value)] = reason
         out = {}
         for e in wanted:
             reason = found.get(("address", e)) or next(
-                (found[("domain", d)] for d in parents(e.split("@")[-1]) if ("domain", d) in found), None)
+                (found[("domain", d)] for d in parents(e.split("@")[-1]) if ("domain", d) in found),
+                None,
+            )
             if reason:
                 out[e] = reason
         return out
@@ -2394,7 +2860,9 @@ class StateManager:
             db.row_factory = aiosqlite.Row
             async with db.execute(
                 "SELECT id, kind, value, reason, source, created_at FROM suppressions"
-                " ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (int(limit), int(offset))) as cursor:
+                " ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
+                (int(limit), int(offset)),
+            ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def remove_suppression(self, suppression_id: str) -> bool:
@@ -2402,7 +2870,6 @@ class StateManager:
             cursor = await db.execute("DELETE FROM suppressions WHERE id = ?", (suppression_id,))
             await db.commit()
             return cursor.rowcount > 0
-
 
     async def colleague_who_replied(self, prospect_id: str) -> str | None:
         """The name of someone at this prospect's company who has replied,
@@ -2419,14 +2886,12 @@ class StateManager:
 
     async def count_outbox_sent(self) -> int:
         async with self._connect() as db:
-            async with db.execute(
-                "SELECT COUNT(*) FROM outbox WHERE status = 'sent'"
-            ) as cursor:
+            async with db.execute("SELECT COUNT(*) FROM outbox WHERE status = 'sent'") as cursor:
                 return (await cursor.fetchone())[0]
 
-    async def count_outbox_sent_today(self, kind: str | None = None,
-                                      since: str | None = None,
-                                      mailbox_id: str | None = None) -> int:
+    async def count_outbox_sent_today(
+        self, kind: str | None = None, since: str | None = None, mailbox_id: str | None = None
+    ) -> int:
         """Emails sent today (the UTC day, or since `since`, a naive UTC
         ISO time); only one kind ("sequence", "reply") if given, and only
         from one inbox if `mailbox_id` is given ('' = the main mailbox)."""
@@ -2434,8 +2899,9 @@ class StateManager:
             sql = "SELECT COUNT(*) FROM outbox WHERE status = 'sent' AND sent_at >= ?"
             params: tuple = (since,)
         else:
-            sql = ("SELECT COUNT(*) FROM outbox WHERE status = 'sent' "
-                   "AND date(sent_at) = date('now')")
+            sql = (
+                "SELECT COUNT(*) FROM outbox WHERE status = 'sent' AND date(sent_at) = date('now')"
+            )
             params = ()
         if kind:
             sql += " AND kind = ?"
@@ -2521,8 +2987,18 @@ class StateManager:
                        confidence_floor = excluded.confidence_floor,
                        status = COALESCE(?, signal_codes.status),
                        updated_at = CURRENT_TIMESTAMP""",
-                (code, label, description, category, value_type, collector,
-                 cost_note, float(confidence_floor), status, status),
+                (
+                    code,
+                    label,
+                    description,
+                    category,
+                    value_type,
+                    collector,
+                    cost_note,
+                    float(confidence_floor),
+                    status,
+                    status,
+                ),
             )
             await db.commit()
 
@@ -2545,8 +3021,7 @@ class StateManager:
             raise ValueError(f"invalid signal status: {status}")
         async with self._connect() as db:
             cursor = await db.execute(
-                "UPDATE signal_codes SET status = ?, updated_at = CURRENT_TIMESTAMP "
-                "WHERE code = ?",
+                "UPDATE signal_codes SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE code = ?",
                 (status, code),
             )
             await db.commit()
@@ -2582,9 +3057,19 @@ class StateManager:
                         observed_at, run_id)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
                            COALESCE(?, CURRENT_TIMESTAMP), ?)""",
-                (obs_id, company_id, prospect_id, signal_code, collector,
-                 value_num, value_text, float(confidence), evidence_url,
-                 observed_at, run_id),
+                (
+                    obs_id,
+                    company_id,
+                    prospect_id,
+                    signal_code,
+                    collector,
+                    value_num,
+                    value_text,
+                    float(confidence),
+                    evidence_url,
+                    observed_at,
+                    run_id,
+                ),
             )
             await db.commit()
         return obs_id
@@ -2596,10 +3081,16 @@ class StateManager:
             return 0
         payload = [
             (
-                _new_id(), r.get("company_id", ""), r.get("prospect_id", ""),
-                r["signal_code"], r.get("collector", ""), r.get("value_num"),
-                r.get("value_text", ""), float(r.get("confidence", 1.0)),
-                r.get("evidence_url", ""), r.get("observed_at"),
+                _new_id(),
+                r.get("company_id", ""),
+                r.get("prospect_id", ""),
+                r["signal_code"],
+                r.get("collector", ""),
+                r.get("value_num"),
+                r.get("value_text", ""),
+                float(r.get("confidence", 1.0)),
+                r.get("evidence_url", ""),
+                r.get("observed_at"),
                 r.get("run_id", run_id),
             )
             for r in rows
@@ -2624,8 +3115,9 @@ class StateManager:
         search hit, but does over its own earlier "yes"."""
         if not company_id:
             return None
-        rows = await self.get_observations(company_id=company_id, signal_code="YC_BACKED",
-                                           latest_only=True, limit=1)
+        rows = await self.get_observations(
+            company_id=company_id, signal_code="YC_BACKED", latest_only=True, limit=1
+        )
         if rows and rows[0].get("value_num") == 1:
             return rows[0].get("value_text") or ""
         return None
@@ -2639,15 +3131,19 @@ class StateManager:
         """Is the company's latest reading of ``signal_code`` a preset
         search's hit (collector "discover")? Profiling doesn't write "not
         stated" over one."""
-        rows = await self.get_observations(company_id=company_id, signal_code=signal_code,
-                                           latest_only=True, limit=1)
-        return bool(rows and rows[0].get("collector") == "discover" and rows[0].get("value_num") == 1)
+        rows = await self.get_observations(
+            company_id=company_id, signal_code=signal_code, latest_only=True, limit=1
+        )
+        return bool(
+            rows and rows[0].get("collector") == "discover" and rows[0].get("value_num") == 1
+        )
 
     async def _latest_yes(self, company_id: str, signal_code: str) -> dict | None:
         if not company_id:
             return None
-        rows = await self.get_observations(company_id=company_id, signal_code=signal_code,
-                                           latest_only=True, limit=1)
+        rows = await self.get_observations(
+            company_id=company_id, signal_code=signal_code, latest_only=True, limit=1
+        )
         return rows[0] if rows and rows[0].get("value_num") == 1 else None
 
     async def accelerator(self, company_id: str) -> str | None:
@@ -2670,7 +3166,8 @@ class StateManager:
         latest_only: bool = False,
         limit: int = 500,
     ) -> list[dict]:
-        where, params = [], []
+        where: list[str] = []
+        params: list[int | str] = []
         if company_id:
             where.append("company_id = ?")
             params.append(company_id)
@@ -2751,7 +3248,8 @@ class StateManager:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                self._CURRENT_CTE + """
+                self._CURRENT_CTE
+                + """
                 SELECT p.signal_code,
                        COALESCE(sc.label, p.signal_code) AS label,
                        sc.status AS status,
@@ -2810,9 +3308,14 @@ class StateManager:
             ) as cursor:
                 return {row[0] for row in await cursor.fetchall()}
 
-    async def cohort_companies(self, require: list[str], exclude: list[str],
-                               offset: int = 0, limit: int | None = None,
-                               ranges: list[dict] | None = None) -> tuple[int, list[dict]]:
+    async def cohort_companies(
+        self,
+        require: list[str],
+        exclude: list[str],
+        offset: int = 0,
+        limit: int | None = None,
+        ranges: list[dict] | None = None,
+    ) -> tuple[int, list[dict]]:
         """Count all matches and page company details in one read snapshot.
 
         ``ranges`` are numeric filters, ``[{"code", "min", "max"}]`` with
@@ -2831,16 +3334,21 @@ class StateManager:
                 "id IN (SELECT company_id FROM positive WHERE company_id != '' AND "
                 f"signal_code IN ({','.join('?' for _ in require)}) "
                 "AND confidence >= 0 GROUP BY company_id "
-                "HAVING COUNT(DISTINCT signal_code) = ?)")
+                "HAVING COUNT(DISTINCT signal_code) = ?)"
+            )
             params += [*require, len(require)]
         if exclude:
-            where.append("id NOT IN (SELECT company_id FROM positive "
-                         f"WHERE signal_code IN ({','.join('?' for _ in exclude)}))")
+            where.append(
+                "id NOT IN (SELECT company_id FROM positive "
+                f"WHERE signal_code IN ({','.join('?' for _ in exclude)}))"
+            )
             params.extend(exclude)
         for r in ranges:
             # The same current, positive, confidence >= 0 view require uses.
-            sub = ("id IN (SELECT company_id FROM positive WHERE signal_code = ? "
-                   "AND value_num IS NOT NULL AND confidence >= 0")
+            sub = (
+                "id IN (SELECT company_id FROM positive WHERE signal_code = ? "
+                "AND value_num IS NOT NULL AND confidence >= 0"
+            )
             params.append(r["code"])
             if r.get("min") is not None:
                 sub += " AND value_num >= ?"
@@ -2849,8 +3357,7 @@ class StateManager:
                 sub += " AND value_num <= ?"
                 params.append(float(r["max"]))
             where.append(sub + ")")
-        base = (self._CURRENT_CTE +
-                " SELECT {columns} FROM companies WHERE " + " AND ".join(where))
+        base = self._CURRENT_CTE + " SELECT {columns} FROM companies WHERE " + " AND ".join(where)
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             await db.execute("BEGIN")
@@ -2865,9 +3372,7 @@ class StateManager:
             async with db.execute(sql, page_params) as cursor:
                 return size, [dict(row) for row in await cursor.fetchall()]
 
-    async def companies_needing_profile(
-        self, limit: int = 100, stale_days: int = 90
-    ) -> list[dict]:
+    async def companies_needing_profile(self, limit: int = 100, stale_days: int = 90) -> list[dict]:
         """Companies a profile run should visit next.
 
         Never checked, or last checked longer ago than ``stale_days`` —
@@ -2980,9 +3485,7 @@ class StateManager:
 
     # ── Run log (what ran, when, what it produced and cost) ──
 
-    async def start_run(
-        self, stage: str, provider: str = "", params: dict | None = None
-    ) -> str:
+    async def start_run(self, stage: str, provider: str = "", params: dict | None = None) -> str:
         run_id = _new_id()
         async with self._connect() as db:
             await db.execute(
@@ -3036,7 +3539,7 @@ class StateManager:
     async def remember_footer_lines(self, lines) -> None:
         """Keep every footer line Sellbird has sent under a cold email, so a
         reply quoting an old one (since reworded) is still known as ours."""
-        lines = [l.strip() for l in lines if l and l.strip()]
+        lines = [line.strip() for line in lines if line and line.strip()]
         if not lines:
             return
         try:
@@ -3045,8 +3548,8 @@ class StateManager:
             known = []
         if not isinstance(known, list):
             known = []
-        merged = [l for l in known if isinstance(l, str)]
-        merged += [l for l in lines if l not in merged]
+        merged = [line for line in known if isinstance(line, str)]
+        merged += [line for line in lines if line not in merged]
         if merged != known:
             await self.set_setting(self.FOOTER_HISTORY_KEY, json.dumps(merged[-50:]))
 
@@ -3055,13 +3558,11 @@ class StateManager:
             known = json.loads(await self.get_setting(self.FOOTER_HISTORY_KEY) or "[]")
         except (json.JSONDecodeError, TypeError):
             return []
-        return [l for l in known if isinstance(l, str)] if isinstance(known, list) else []
+        return [line for line in known if isinstance(line, str)] if isinstance(known, list) else []
 
     async def get_setting(self, key: str, default: str = "") -> str:
         async with self._connect() as db:
-            async with db.execute(
-                "SELECT value FROM settings WHERE key = ?", (key,)
-            ) as cursor:
+            async with db.execute("SELECT value FROM settings WHERE key = ?", (key,)) as cursor:
                 row = await cursor.fetchone()
                 return row[0] if row else default
 
@@ -3069,8 +3570,7 @@ class StateManager:
         """Give every 'write_failed' prospect another try. Returns how many."""
         async with self._connect() as db:
             cursor = await db.execute(
-                "UPDATE prospects SET status = 'new', updated_at = ? "
-                "WHERE status = 'write_failed'",
+                "UPDATE prospects SET status = 'new', updated_at = ? WHERE status = 'write_failed'",
                 (_utcnow().isoformat(),),
             )
             await db.commit()
@@ -3113,8 +3613,12 @@ class StateManager:
         return value
 
     async def prospect_exists(
-        self, email: str = "", linkedin_url: str = "",
-        first_name: str = "", last_name: str = "", company: str = "",
+        self,
+        email: str = "",
+        linkedin_url: str = "",
+        first_name: str = "",
+        last_name: str = "",
+        company: str = "",
     ) -> bool:
         async with self._connect() as db:
             if email:
@@ -3149,7 +3653,7 @@ class StateManager:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects p
                     WHERE status = 'new' AND email != ''
-                      AND email_status IN ({marks}) AND NOT {_company_answered('p')}""",
+                      AND email_status IN ({marks}) AND NOT {_company_answered("p")}""",
                 WRITABLE_EMAIL_STATUSES,
             ) as cursor:
                 return (await cursor.fetchone())[0]
@@ -3179,9 +3683,7 @@ class StateManager:
 
     # ── Feedback ──
 
-    async def add_feedback(
-        self, entity_type: str, entity_id: str, comment: str
-    ) -> str:
+    async def add_feedback(self, entity_type: str, entity_id: str, comment: str) -> str:
         feedback_id = _new_id()
         async with self._connect() as db:
             await db.execute(
@@ -3192,9 +3694,7 @@ class StateManager:
             await db.commit()
         return feedback_id
 
-    async def get_feedback(
-        self, entity_type: str, entity_id: str
-    ) -> list[dict]:
+    async def get_feedback(self, entity_type: str, entity_id: str) -> list[dict]:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
@@ -3235,8 +3735,9 @@ class StateManager:
             ) as cursor:
                 for r in await cursor.fetchall():
                     about = f"campaign '{r['name']}'" if r["name"] else "a past campaign"
-                    out.append({"about": about, "comment": r["comment"],
-                                "created_at": r["created_at"]})
+                    out.append(
+                        {"about": about, "comment": r["comment"], "created_at": r["created_at"]}
+                    )
             ids = [i for i in prospect_ids if i][:50]
             if ids:
                 marks = ",".join("?" * len(ids))
@@ -3250,8 +3751,13 @@ class StateManager:
                 ) as cursor:
                     for r in await cursor.fetchall():
                         name = " ".join(x for x in (r["first_name"], r["last_name"]) if x)
-                        out.append({"about": name or "this contact", "comment": r["comment"],
-                                    "created_at": r["created_at"]})
+                        out.append(
+                            {
+                                "about": name or "this contact",
+                                "comment": r["comment"],
+                                "created_at": r["created_at"],
+                            }
+                        )
         out.sort(key=lambda n: str(n.get("created_at") or ""), reverse=True)  # newest first
         return out
 
@@ -3290,9 +3796,13 @@ class StateManager:
                     prospect_ids_json, status, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    campaign.id, campaign.name, campaign.channel,
-                    campaign.instantly_campaign_id, campaign.sequence_json(),
-                    json.dumps(campaign.prospect_ids), campaign.status,
+                    campaign.id,
+                    campaign.name,
+                    campaign.channel,
+                    campaign.instantly_campaign_id,
+                    campaign.sequence_json(),
+                    json.dumps(campaign.prospect_ids),
+                    campaign.status,
                     campaign.created_at.isoformat(),
                 ),
             )
@@ -3302,9 +3812,7 @@ class StateManager:
     async def get_campaigns_by_status(self, status: str) -> list[Campaign]:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT * FROM campaigns WHERE status = ?", (status,)
-            ) as cursor:
+            async with db.execute("SELECT * FROM campaigns WHERE status = ?", (status,)) as cursor:
                 rows = await cursor.fetchall()
                 campaigns = []
                 for r in rows:
@@ -3341,9 +3849,15 @@ class StateManager:
                     intent, stage, status, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    convo.id, convo.prospect_id, convo.campaign_id,
-                    convo.channel, convo.thread_json(), convo.intent,
-                    convo.stage, convo.status, convo.created_at.isoformat(),
+                    convo.id,
+                    convo.prospect_id,
+                    convo.campaign_id,
+                    convo.channel,
+                    convo.thread_json(),
+                    convo.intent,
+                    convo.stage,
+                    convo.status,
+                    convo.created_at.isoformat(),
                     convo.updated_at.isoformat(),
                 ),
             )
@@ -3411,9 +3925,12 @@ class StateManager:
             async with db.execute(
                 """SELECT c.id, c.name, c.status, c.prospect_ids_json,
                           COUNT(v.id) as reply_count,
-                          SUM(CASE WHEN v.intent = 'interested' THEN 1 ELSE 0 END) as interested_count,
-                          SUM(CASE WHEN v.intent = 'objection' THEN 1 ELSE 0 END) as objection_count,
-                          SUM(CASE WHEN v.intent = 'not_interested' THEN 1 ELSE 0 END) as not_interested_count
+                          SUM(CASE WHEN v.intent = 'interested' THEN 1 ELSE 0 END)
+                            as interested_count,
+                          SUM(CASE WHEN v.intent = 'objection' THEN 1 ELSE 0 END)
+                            as objection_count,
+                          SUM(CASE WHEN v.intent = 'not_interested' THEN 1 ELSE 0 END)
+                            as not_interested_count
                    FROM campaigns c
                    LEFT JOIN conversations v ON v.campaign_id = c.id
                    WHERE c.status IN ('active', 'completed')
@@ -3429,8 +3946,7 @@ class StateManager:
                     prospect_ids = json.loads(d.get("prospect_ids_json") or "[]")
                     d["leads_count"] = len(prospect_ids)
                     d["reply_rate"] = (
-                        round(d["reply_count"] / len(prospect_ids) * 100, 1)
-                        if prospect_ids else 0
+                        round(d["reply_count"] / len(prospect_ids) * 100, 1) if prospect_ids else 0
                     )
                     stats.append(d)
                 return stats
@@ -3517,11 +4033,23 @@ class StateManager:
                    VALUES (?, COALESCE(?, CURRENT_TIMESTAMP), ?, ?, ?, ?, ?,
                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    _new_id(), created_at, agent, task, session_id, request_key,
-                    model, int(input_tokens or 0), int(output_tokens or 0),
-                    int(cache_read_tokens or 0), int(cache_creation_tokens or 0),
-                    float(cost_usd or 0.0), int(duration_ms or 0),
-                    int(num_turns or 0), 1 if is_error else 0, source, provider,
+                    _new_id(),
+                    created_at,
+                    agent,
+                    task,
+                    session_id,
+                    request_key,
+                    model,
+                    int(input_tokens or 0),
+                    int(output_tokens or 0),
+                    int(cache_read_tokens or 0),
+                    int(cache_creation_tokens or 0),
+                    float(cost_usd or 0.0),
+                    int(duration_ms or 0),
+                    int(num_turns or 0),
+                    1 if is_error else 0,
+                    source,
+                    provider,
                 ),
             )
             await db.commit()
@@ -3660,4 +4188,3 @@ class StateManager:
             # Claude budget the rest of the loop is rationing.
             "unprofiled": await self.count_companies_needing_profile(),
         }
-

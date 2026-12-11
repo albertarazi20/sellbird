@@ -22,6 +22,7 @@ FAKE_KEY = "pc_live_example_not_a_real_key"
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     """Fail any test that would ask Precleared for a real key."""
+
     def refuse(*args, **kwargs):
         raise AssertionError("setup tried to reach Precleared")
 
@@ -126,8 +127,13 @@ def test_yes_saves_the_settings_and_a_free_key(files, monkeypatch, capsys):
 
     # The saved config loads and switches the check on.
     client = PreclearedClient.from_config(
-        load_config(str(files.config)), SimpleNamespace(precleared_api_key=FAKE_KEY))
-    assert (client.sender_country, client.prospect_country, client.api_key) == ("GB", "US", FAKE_KEY)
+        load_config(str(files.config)), SimpleNamespace(precleared_api_key=FAKE_KEY)
+    )
+    assert (client.sender_country, client.prospect_country, client.api_key) == (
+        "GB",
+        "US",
+        FAKE_KEY,
+    )
 
 
 def test_rerunning_setup_keeps_a_check_that_is_on(files, monkeypatch):
@@ -173,9 +179,16 @@ def test_sender_country_must_be_one_precleared_covers_and_blank_skips(files, mon
     assert saved(files.config)["enabled"] is False
 
 
-@pytest.mark.parametrize("typed, code", [
-    ("de", "DE"), ("CA", "CA"), ("uae", "AE"), ("qa", "QA"), ("ie", "IE"),
-])
+@pytest.mark.parametrize(
+    "typed, code",
+    [
+        ("de", "DE"),
+        ("CA", "CA"),
+        ("uae", "AE"),
+        ("qa", "QA"),
+        ("ie", "IE"),
+    ],
+)
 def test_any_of_precleared_s_fourteen_sender_countries_is_accepted(files, monkeypatch, typed, code):
     asked = script(monkeypatch, yes_no=[True, False], answers=[typed, "", ""])
     wizard = setup.SetupWizard()
@@ -188,7 +201,8 @@ def test_any_of_precleared_s_fourteen_sender_countries_is_accepted(files, monkey
     assert saved(files.config)["sender_country"] == code
     # The saved config loads: the config model takes the same fourteen.
     client = PreclearedClient.from_config(
-        load_config(str(files.config)), SimpleNamespace(precleared_api_key=""))
+        load_config(str(files.config)), SimpleNamespace(precleared_api_key="")
+    )
     assert client.sender_country == code
 
 
@@ -290,8 +304,10 @@ def test_turning_it_on_without_a_key_leaves_a_placeholder(files, monkeypatch, ca
     finish(wizard)
 
     assert "Enter to skip" in asked.questions[-1].prompt  # an empty value is no key
-    assert any(line in ("PRECLEARED_API_KEY=", 'PRECLEARED_API_KEY=""')
-               for line in files.env.read_text().splitlines())
+    assert any(
+        line in ("PRECLEARED_API_KEY=", 'PRECLEARED_API_KEY=""')
+        for line in files.env.read_text().splitlines()
+    )
     assert "10 checks a day" in capsys.readouterr().out
     assert saved(files.config)["enabled"] is True
 
@@ -323,24 +339,40 @@ async def test_setup_asks_about_the_check_before_writing_anything(monkeypatch, c
 
         return async_step if is_async else step
 
-    for name in ("_check_prerequisites", "_setup_email_platform", "_setup_product",
-                 "_print_summary"):
+    for name in (
+        "_check_prerequisites",
+        "_setup_email_platform",
+        "_setup_product",
+        "_print_summary",
+    ):
         monkeypatch.setattr(wizard, name, record(name, is_async=True))
-    for name in ("_setup_linkedin", "_setup_cloudflare", "_setup_behavior",
-                 "_setup_compliance", "_write_env", "_write_config"):
+    for name in (
+        "_setup_linkedin",
+        "_setup_cloudflare",
+        "_setup_behavior",
+        "_setup_compliance",
+        "_write_env",
+        "_write_config",
+    ):
         monkeypatch.setattr(wizard, name, record(name))
 
     await wizard.run()
 
-    assert calls.index("_setup_behavior") < calls.index("_setup_compliance") < calls.index("_write_env")
+    assert (
+        calls.index("_setup_behavior")
+        < calls.index("_setup_compliance")
+        < calls.index("_write_env")
+    )
     assert "Step 7/7: Cold-Email Check (Optional)" in capsys.readouterr().out
 
 
 def test_saving_the_key_keeps_other_env_lines_and_stays_private(files, monkeypatch, capsys, caplog):
-    other = ('SMTP_PASSWORD=a=b=c\n'
-             'GMAIL_CLIENT_SECRET="quoted # not a comment"\n'
-             "HUNTER_API_KEY='single'\n"
-             'SERPER_API_KEY=abc#def')  # no trailing newline
+    other = (
+        "SMTP_PASSWORD=a=b=c\n"
+        'GMAIL_CLIENT_SECRET="quoted # not a comment"\n'
+        "HUNTER_API_KEY='single'\n"
+        "SERPER_API_KEY=abc#def"
+    )  # no trailing newline
     files.env.write_text(other)
     script(monkeypatch, yes_no=[True, False], answers=["US", "", FAKE_KEY])
     wizard = setup.SetupWizard()
@@ -352,7 +384,7 @@ def test_saving_the_key_keeps_other_env_lines_and_stays_private(files, monkeypat
     for line in other.splitlines():
         assert line in lines
     assert f"PRECLEARED_API_KEY={FAKE_KEY}" in lines
-    if os.name != "nt":   # Windows uses the folder's ACLs, not POSIX modes
+    if os.name != "nt":  # Windows uses the folder's ACLs, not POSIX modes
         assert files.env.stat().st_mode & 0o777 == 0o600
     assert FAKE_KEY not in capsys.readouterr().out
     assert FAKE_KEY not in caplog.text
@@ -402,10 +434,14 @@ def test_a_key_precleared_cannot_make_falls_back_to_pasting_one(files, monkeypat
 
 
 def test_a_mistyped_address_is_asked_for_again(files, monkeypatch, capsys):
-    calls = free_key(monkeypatch,
-                     NewKey(error="that doesn't look like an email address", bad_email=True),
-                     NewKey(key=FAKE_KEY))
-    script(monkeypatch, yes_no=[True, True], answers=["GB", "", "jo-at-example.com", "jo@example.com"])
+    calls = free_key(
+        monkeypatch,
+        NewKey(error="that doesn't look like an email address", bad_email=True),
+        NewKey(key=FAKE_KEY),
+    )
+    script(
+        monkeypatch, yes_no=[True, True], answers=["GB", "", "jo-at-example.com", "jo@example.com"]
+    )
     wizard = setup.SetupWizard()
     wizard._setup_compliance()
     finish(wizard)
@@ -428,6 +464,7 @@ def test_a_blank_address_skips_to_pasting_a_key(files, monkeypatch, capsys):
 
 
 # ── setup saves to the file Sellbird reads, and says when it couldn't ──
+
 
 @pytest.fixture
 def trained(files):

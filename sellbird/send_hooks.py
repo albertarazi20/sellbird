@@ -33,10 +33,11 @@ logger = logging.getLogger("sellbird.send_hooks")
 @dataclass(frozen=True)
 class SendCheck:
     """One email about to go out, as a send rule sees it."""
-    item: dict          # the outbox row: to_email, subject, body, kind, step, ...
-    prospect: Any       # the recipient's Prospect
+
+    item: dict  # the outbox row: to_email, subject, body, kind, step, ...
+    prospect: Any  # the recipient's Prospect
     config: Any
-    state: Any          # a StateManager
+    state: Any  # a StateManager
 
     @property
     def cold(self) -> bool:
@@ -46,12 +47,14 @@ class SendCheck:
 @dataclass(frozen=True)
 class Hold:
     """Not now: the email stays approved and is tried again next cycle."""
+
     reason: str
 
 
 @dataclass(frozen=True)
 class Cancel:
     """Never: the email is cancelled."""
+
     reason: str
 
 
@@ -59,11 +62,25 @@ SendRule = Callable[[SendCheck], Awaitable["Hold | Cancel | None"]]
 HeaderHook = Callable[[dict], Iterable[tuple[str, str]]]
 
 # Headers the provider and the sender own: a hook adding one is a bug.
-RESERVED_HEADERS = frozenset({
-    "from", "to", "cc", "bcc", "subject", "date", "message-id", "in-reply-to",
-    "references", "reply-to", "sender", "return-path", "mime-version",
-    "content-type", "content-transfer-encoding",
-})
+RESERVED_HEADERS = frozenset(
+    {
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "date",
+        "message-id",
+        "in-reply-to",
+        "references",
+        "reply-to",
+        "sender",
+        "return-path",
+        "mime-version",
+        "content-type",
+        "content-transfer-encoding",
+    }
+)
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,76}$")
 NO_HEADERS_HOLD = "this inbox can't carry the headers this email needs"
 
@@ -78,7 +95,8 @@ async def first_verdict(rules: dict[str, SendRule], check: SendCheck) -> tuple[s
     an extension's bug must never be what lets an email out."""
     for name, rule in rules.items():
         try:
-            verdict = await rule(check)
+            # Typed as anything: an extension's rule may return what it shouldn't.
+            verdict: object = await rule(check)
         except Exception as e:
             logger.error(f"Send rule {name!r} failed; holding the email: {e}", exc_info=True)
             return "approved", f"held: {name} couldn't check it"

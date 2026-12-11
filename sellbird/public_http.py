@@ -30,14 +30,32 @@ def _public_address(value: str) -> str:
     if "%" in value:
         raise ValueError("Scoped addresses are not public website targets")
     address = ipaddress.ip_address(value)
-    if (not address.is_global or address.is_multicast or address.is_reserved
-            or address.is_unspecified):
+    if (
+        not address.is_global
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    ):
         raise ValueError("Address is not public")
     if isinstance(address, ipaddress.IPv6Address):
-        if (address.is_site_local or address.ipv4_mapped or address.sixtofour or address.teredo
-                or any(address in network for network in _TRANSLATION_NETWORKS)):
+        if (
+            address.is_site_local
+            or address.ipv4_mapped
+            or address.sixtofour
+            or address.teredo
+            or any(address in network for network in _TRANSLATION_NETWORKS)
+        ):
             raise ValueError("Translated IPv6 addresses are not supported")
     return str(address)
+
+
+def _sockaddr_ip(sockaddr: tuple[object, ...]) -> str:
+    """The IP of a getaddrinfo answer. Only IPv4 and IPv6 answers carry one as
+    text; any other kind is not a website address (ValueError)."""
+    ip = sockaddr[0]
+    if not isinstance(ip, str):
+        raise ValueError("DNS returned an address that is not an IP")
+    return ip
 
 
 class PublicHTTPTransport(httpx.AsyncBaseTransport):
@@ -45,16 +63,22 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
         # Different domains may resolve to the same IP. Do not reuse a TLS
         # connection checked for one domain for a different domain's request.
         self._transport = httpx.AsyncHTTPTransport(
-            trust_env=False, limits=httpx.Limits(max_keepalive_connections=0),
+            trust_env=False,
+            limits=httpx.Limits(max_keepalive_connections=0),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
         host = url.raw_host.decode("ascii")
-        if (url.scheme not in {"http", "https"} or not host
-                or url.username or url.password or "%" in host
-                or host.rstrip(".").lower() == "localhost"
-                or host.rstrip(".").lower().endswith(".localhost")):
+        if (
+            url.scheme not in {"http", "https"}
+            or not host
+            or url.username
+            or url.password
+            or "%" in host
+            or host.rstrip(".").lower() == "localhost"
+            or host.rstrip(".").lower().endswith(".localhost")
+        ):
             raise UnsafeURLError("Only public HTTP(S) websites are allowed", request=request)
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
         if not 1 <= port <= 65535:
@@ -77,15 +101,19 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
                     asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM),
                     timeout=connect_budget,
                 )
-                addresses = list(dict.fromkeys(_public_address(row[4][0]) for row in answers))
+                addresses = list(
+                    dict.fromkeys(_public_address(_sockaddr_ip(row[4])) for row in answers)
+                )
                 if not addresses:
                     raise ValueError("DNS returned no addresses")
                 # Many operator machines have no IPv6 route even when DNS
                 # publishes AAAA first. Prefer a validated IPv4 answer.
                 addresses.sort(key=lambda value: ipaddress.ip_address(value).version)
         except ValueError as exc:
-            raise UnsafeURLError("Website resolves to a non-public destination", request=request) from exc
-        except asyncio.TimeoutError as exc:
+            raise UnsafeURLError(
+                "Website resolves to a non-public destination", request=request
+            ) from exc
+        except TimeoutError as exc:
             raise httpx.ConnectTimeout("Website DNS resolution timed out", request=request) from exc
         except OSError as exc:
             raise httpx.ConnectError("Website DNS resolution failed", request=request) from exc
@@ -97,12 +125,16 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
             if remaining <= 0:
                 raise httpx.ConnectTimeout("Website connection budget exhausted", request=request)
             extensions = {
-                **request.extensions, "sni_hostname": host,
+                **request.extensions,
+                "sni_hostname": host,
                 "timeout": {**request.extensions.get("timeout", {}), "connect": remaining},
             }
             pinned = httpx.Request(
-                method=request.method, url=url.copy_with(host=address),
-                headers=headers, stream=request.stream, extensions=extensions,
+                method=request.method,
+                url=url.copy_with(host=address),
+                headers=headers,
+                stream=request.stream,
+                extensions=extensions,
             )
             try:
                 return await self._transport.handle_async_request(pinned)
@@ -112,16 +144,24 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
                 # an API operation. Every candidate was validated above.
                 if index == len(addresses) - 1:
                     raise
+        # Not reached: there is always an address, and the last one returns or raises.
+        raise httpx.ConnectError("Website has no address to connect to", request=request)
 
     async def aclose(self) -> None:
         await self._transport.aclose()
 
 
 def public_http_client(
-    *, timeout: float | httpx.Timeout = 15.0, headers: dict[str, str] | None = None,
+    *,
+    timeout: float | httpx.Timeout = 15.0,
+    headers: dict[str, str] | None = None,
 ) -> httpx.AsyncClient:
     """A client whose every connection, redirect and TLS identity is checked."""
     return httpx.AsyncClient(
-        transport=PublicHTTPTransport(), trust_env=False,
-        timeout=timeout, headers=headers, follow_redirects=True, max_redirects=10,
+        transport=PublicHTTPTransport(),
+        trust_env=False,
+        timeout=timeout,
+        headers=headers,
+        follow_redirects=True,
+        max_redirects=10,
     )

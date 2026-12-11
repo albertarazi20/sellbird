@@ -10,13 +10,15 @@ import json
 import logging
 import random
 from datetime import date
-from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
 
-logger = logging.getLogger("sellbird.linkedin")
-
 from sellbird.paths import PROJECT_ROOT
+
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext, ElementHandle, Page, Playwright
+
+logger = logging.getLogger("sellbird.linkedin")
 
 DATA_DIR = PROJECT_ROOT / "data"
 COOKIES_PATH = DATA_DIR / "linkedin_cookies.json"
@@ -39,10 +41,10 @@ class LinkedInAutomation:
     def __init__(self, email: str, password: str):
         self.email = email
         self.password = password
-        self.browser = None
-        self.context = None
-        self.page = None
-        self._pw = None
+        self.browser: Browser | None = None
+        self.context: BrowserContext | None = None
+        self.page: Page | None = None
+        self._pw: Playwright | None = None
         self._activity = self._load_activity()
 
     # ── Daily activity caps ──
@@ -114,6 +116,8 @@ class LinkedInAutomation:
 
     async def _wait_settled(self, timeout: int = 15000):
         """Wait for network idle without crashing on busy pages."""
+        if self.page is None:
+            return
         try:
             await self.page.wait_for_load_state("networkidle", timeout=timeout)
         except Exception:
@@ -122,31 +126,36 @@ class LinkedInAutomation:
 
     # ── Lifecycle ──
 
-    async def start(self):
-        """Launch browser and set up context."""
+    async def start(self) -> "Page":
+        """Launch browser and set up context. Returns the new page."""
         from playwright.async_api import async_playwright
 
-        self._pw = await async_playwright().start()
-        self.browser = await self._pw.chromium.launch(headless=True)
+        pw = await async_playwright().start()
+        self._pw = pw
+        browser = await pw.chromium.launch(headless=True)
+        self.browser = browser
 
         # Always use the same fingerprint (viewport + UA), whether or not
         # we have saved cookies — a changing fingerprint is a red flag.
-        self.context = await self.browser.new_context(
+        context = await browser.new_context(
             viewport={"width": 1280, "height": 800},
             user_agent=USER_AGENT,
         )
+        self.context = context
 
         # Load cookies if we have them (avoids re-login)
         if COOKIES_PATH.exists():
             try:
                 cookies = json.loads(COOKIES_PATH.read_text(encoding="utf-8"))
                 if isinstance(cookies, list):
-                    await self.context.add_cookies(cookies)
+                    await context.add_cookies(cookies)
                     logger.info("Loaded saved LinkedIn cookies.")
             except Exception as e:
                 logger.warning(f"Could not load saved LinkedIn cookies: {e}")
 
-        self.page = await self.context.new_page()
+        page = await context.new_page()
+        self.page = page
+        return page
 
     def _save_cookies_sync(self, cookies: list):
         try:
@@ -189,17 +198,14 @@ class LinkedInAutomation:
 
     async def login(self) -> bool:
         """Log into LinkedIn."""
-        if not self.page:
-            await self.start()
+        page = self.page or await self.start()
 
         if not self.email or not self.password:
             logger.warning("LinkedIn credentials not configured; cannot log in.")
             return False
 
         try:
-            await self.page.goto(
-                "https://www.linkedin.com/login", timeout=30000
-            )
+            await page.goto("https://www.linkedin.com/login", timeout=30000)
             await self._wait_settled()
         except Exception as e:
             logger.error(f"Could not load LinkedIn login page: {e}")
@@ -208,34 +214,34 @@ class LinkedInAutomation:
         await self._random_delay(1, 3)
 
         # Check if already logged in (cookie session redirected us)
-        if "feed" in self.page.url or "mynetwork" in self.page.url:
+        if "feed" in page.url or "mynetwork" in page.url:
             logger.info("Already logged into LinkedIn.")
             return True
 
         try:
-            await self.page.fill("#username", self.email)
+            await page.fill("#username", self.email)
             await self._random_delay(0.5, 1.5)
-            await self.page.fill("#password", self.password)
+            await page.fill("#password", self.password)
             await self._random_delay(0.5, 1.5)
-            await self.page.click('button[type="submit"]')
+            await page.click('button[type="submit"]')
             await self._wait_settled()
 
-            if "feed" in self.page.url or "mynetwork" in self.page.url:
+            if "feed" in page.url or "mynetwork" in page.url:
                 logger.info("Successfully logged into LinkedIn.")
                 # Save cookies for future sessions
-                cookies = await self.context.cookies()
+                cookies = await page.context.cookies()
                 self._save_cookies_sync(cookies)
                 return True
 
             # Check for security challenge
-            if "checkpoint" in self.page.url or "challenge" in self.page.url:
+            if "checkpoint" in page.url or "challenge" in page.url:
                 logger.warning(
                     "LinkedIn security checkpoint detected. "
                     "Please log in manually and save cookies."
                 )
                 return False
 
-            logger.warning(f"Login may have failed. Current URL: {self.page.url}")
+            logger.warning(f"Login may have failed. Current URL: {page.url}")
             return False
 
         except Exception as e:
@@ -258,8 +264,9 @@ class LinkedInAutomation:
 
         Returns list of dicts with: name, title, company, linkedin_url, location
         """
-        if not self.page:
-            await self.start()
+        page = self.page
+        if page is None:
+            page = await self.start()
             if not await self.login():
                 return []
 
@@ -269,12 +276,9 @@ class LinkedInAutomation:
             logger.warning("search_people called with no criteria; skipping.")
             return []
 
-        search_url = (
-            "https://www.linkedin.com/search/results/people/"
-            f"?keywords={quote_plus(terms)}"
-        )
+        search_url = f"https://www.linkedin.com/search/results/people/?keywords={quote_plus(terms)}"
 
-        results = []
+        results: list[dict] = []
         page_num = 1
 
         while len(results) < max_results:
@@ -283,7 +287,7 @@ class LinkedInAutomation:
 
             url = f"{search_url}&page={page_num}"
             try:
-                await self.page.goto(url, timeout=30000)
+                await page.goto(url, timeout=30000)
             except Exception as e:
                 logger.warning(f"Failed to load search page {page_num}: {e}")
                 break
@@ -294,13 +298,11 @@ class LinkedInAutomation:
             await self._humanlike_scroll()
 
             # Extract search result cards
-            cards = await self.page.query_selector_all("div.entity-result__item")
+            cards = await page.query_selector_all("div.entity-result__item")
 
             if not cards:
                 # Try alternate selector
-                cards = await self.page.query_selector_all(
-                    "li.reusable-search__result-container"
-                )
+                cards = await page.query_selector_all("li.reusable-search__result-container")
 
             if not cards:
                 logger.info(f"No results found on page {page_num}.")
@@ -328,7 +330,7 @@ class LinkedInAutomation:
         logger.info(f"Found {len(results)} LinkedIn profiles.")
         return results
 
-    async def _extract_search_card(self, card) -> Optional[dict]:
+    async def _extract_search_card(self, card: "ElementHandle") -> dict | None:
         """Extract person info from a LinkedIn search result card."""
         # Get profile link
         link_el = await card.query_selector("a.app-aware-link")
@@ -362,9 +364,7 @@ class LinkedInAutomation:
         # Try to extract company from title (often "Title at Company")
         company = ""
         if " at " in title_text:
-            title_text, company = (
-                s.strip() for s in title_text.split(" at ", 1)
-            )
+            title_text, company = (s.strip() for s in title_text.split(" at ", 1))
 
         return {
             "first_name": first_name,
@@ -377,10 +377,11 @@ class LinkedInAutomation:
 
     # ── Profiles ──
 
-    async def extract_profile(self, linkedin_url: str) -> Optional[dict]:
+    async def extract_profile(self, linkedin_url: str) -> dict | None:
         """Scrape a LinkedIn profile page for detailed info."""
-        if not self.page:
-            await self.start()
+        page = self.page
+        if page is None:
+            page = await self.start()
             if not await self.login():
                 return None
 
@@ -388,7 +389,7 @@ class LinkedInAutomation:
             return None
 
         try:
-            await self.page.goto(linkedin_url, timeout=30000)
+            await page.goto(linkedin_url, timeout=30000)
         except Exception as e:
             logger.warning(f"Failed to load profile {linkedin_url}: {e}")
             return None
@@ -400,19 +401,19 @@ class LinkedInAutomation:
 
         try:
             # Name
-            name_el = await self.page.query_selector("h1")
+            name_el = await page.query_selector("h1")
             name = await name_el.inner_text() if name_el else ""
 
             # Headline
-            headline_el = await self.page.query_selector("div.text-body-medium")
+            headline_el = await page.query_selector("div.text-body-medium")
             headline = await headline_el.inner_text() if headline_el else ""
 
             # Location
-            loc_el = await self.page.query_selector("span.text-body-small.inline")
+            loc_el = await page.query_selector("span.text-body-small.inline")
             location = await loc_el.inner_text() if loc_el else ""
 
             # About section
-            about_el = await self.page.query_selector(
+            about_el = await page.query_selector(
                 "section.pv-about-section div.inline-show-more-text"
             )
             about = await about_el.inner_text() if about_el else ""

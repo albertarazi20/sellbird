@@ -51,7 +51,7 @@ def load_skill(path: Path | None = None) -> str:
     if text.startswith("---"):
         end = text.find("\n---", 3)
         if end != -1:
-            text = text[end + 4:]
+            text = text[end + 4 :]
     return text.strip()
 
 
@@ -75,8 +75,11 @@ def _acceptable(original: dict, rewrite) -> bool:
 
 
 async def humanize(
-    brain, drafts: list[dict], agent: str,
-    path: Path | None = None, enabled: bool = False,
+    brain,
+    drafts: list[dict],
+    agent: str,
+    path: Path | None = None,
+    enabled: bool = False,
 ) -> list[dict]:
     """Return ``drafts`` ({"subject", "body"} dicts) rewritten by the skill.
 
@@ -93,7 +96,7 @@ async def humanize(
         return drafts
 
     out = [await _humanize_one(brain, skill, draft, agent) for draft in drafts]
-    kept = sum(1 for a, b in zip(drafts, out) if a is b)
+    kept = sum(1 for a, b in zip(drafts, out, strict=True) if a is b)
     if kept:
         logger.info(f"Humanizer: kept {kept} of {len(drafts)} draft(s) unchanged after checks.")
     return out
@@ -124,7 +127,10 @@ Return ONLY a JSON object: {{"subject": "...", "body": "..."}}"""
 
     try:
         rewrite = await brain.think_json(
-            prompt, session_id="sellbird-humanizer", agent=agent, task="humanize",
+            prompt,
+            session_id="sellbird-humanizer",
+            agent=agent,
+            task="humanize",
         )
     except Exception as e:
         logger.warning(f"Humanizer pass failed, keeping draft: {e}")

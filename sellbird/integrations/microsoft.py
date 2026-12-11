@@ -32,12 +32,10 @@ import socket
 import time
 import webbrowser
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from sellbird.paths import PROJECT_ROOT
-from sellbird.workspace_home import current_home
 from sellbird.integrations.mail_provider import (
     InboundMessage,
     MailIdentity,
@@ -50,6 +48,8 @@ from sellbird.integrations.mail_provider import (
     save_if_signed_in_as,
 )
 from sellbird.integrations.signature import SignatureError, load_signature, render_html
+from sellbird.paths import PROJECT_ROOT
+from sellbird.workspace_home import current_home
 
 logger = logging.getLogger("sellbird.microsoft")
 
@@ -79,10 +79,18 @@ MAX_RETRY_AFTER_SECONDS = 10
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
 
-_SELECT = ",".join((
-    "id", "subject", "from", "body", "internetMessageId", "conversationId",
-    "receivedDateTime", "internetMessageHeaders",
-))
+_SELECT = ",".join(
+    (
+        "id",
+        "subject",
+        "from",
+        "body",
+        "internetMessageId",
+        "conversationId",
+        "receivedDateTime",
+        "internetMessageHeaders",
+    )
+)
 
 
 class GraphError(RuntimeError):
@@ -124,9 +132,15 @@ def _token_url(tenant: str) -> str:
 class MicrosoftProvider(MailProvider):
     name = "microsoft"
 
-    def __init__(self, config, env, transport=None, *,
-                 identity: MailIdentity | None = None,
-                 tokens: TokenSource | None = None):
+    def __init__(
+        self,
+        config,
+        env,
+        transport=None,
+        *,
+        identity: MailIdentity | None = None,
+        tokens: TokenSource | None = None,
+    ):
         self.config = config
         self.client_id = getattr(env, "m365_client_id", "")
         self.tenant = getattr(env, "m365_tenant_id", "") or "organizations"
@@ -160,28 +174,36 @@ class MicrosoftProvider(MailProvider):
             return self._access_token
         stored = self._load()
         if not stored:
-            raise GraphError(missing_token_text(
-                self._tokens, "not authorized. Run 'sellbird microsoft auth'."))
+            raise GraphError(
+                missing_token_text(self._tokens, "not authorized. Run 'sellbird microsoft auth'.")
+            )
         try:
             async with self._client() as client:
-                resp = await client.post(_token_url(self.tenant), data={
-                    "client_id": self.client_id,
-                    "grant_type": "refresh_token",
-                    "refresh_token": stored["refresh_token"],
-                    "scope": SCOPE,
-                })
+                resp = await client.post(
+                    _token_url(self.tenant),
+                    data={
+                        "client_id": self.client_id,
+                        "grant_type": "refresh_token",
+                        "refresh_token": stored["refresh_token"],
+                        "scope": SCOPE,
+                    },
+                )
         except httpx.HTTPError as e:
             raise GraphError(f"token refresh failed: {e}") from e
         if resp.status_code != 200:
             raise GraphError(
                 f"token refresh rejected ({resp.status_code}): {resp.text[:200]}. "
-                + ("Connect this inbox again." if self._tokens
-                   else "Re-run 'sellbird microsoft auth'.")
+                + (
+                    "Connect this inbox again."
+                    if self._tokens
+                    else "Re-run 'sellbird microsoft auth'."
+                )
             )
         data = resp.json()
         if data.get("refresh_token"):
-            self._save({**stored, "refresh_token": data["refresh_token"],
-                        "refreshed_at": int(time.time())})
+            self._save(
+                {**stored, "refresh_token": data["refresh_token"], "refreshed_at": int(time.time())}
+            )
         self._access_token = data.get("access_token", "")
         self._access_expires = time.time() + float(data.get("expires_in", 3600))
         if not self._access_token:
@@ -191,9 +213,16 @@ class MicrosoftProvider(MailProvider):
     async def _request(self, method: str, path: str, **kwargs) -> dict:
         return await self._request_url(method, f"{GRAPH}{path}", **kwargs)
 
-    async def _request_url(self, method: str, url: str, *, headers=None,
-                           retry_503: bool = True, any_2xx_ok: bool = False,
-                           **kwargs) -> dict:
+    async def _request_url(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers=None,
+        retry_503: bool = True,
+        any_2xx_ok: bool = False,
+        **kwargs,
+    ) -> dict:
         """One Graph call. Raises GraphError on failure; retries once when
         Graph asks to slow down (429/503 with a short Retry-After). The
         result is always a JSON object; only 202/204 may be empty (send,
@@ -201,20 +230,19 @@ class MicrosoftProvider(MailProvider):
         (a 503 may already have been processed, so repeating it could email
         twice; a 429 never was) and any_2xx_ok=True (any 2xx means Graph
         accepted the message, whatever the body)."""
-        path = url[len(GRAPH):] if url.startswith(GRAPH) else url
+        path = url[len(GRAPH) :] if url.startswith(GRAPH) else url
         token = await self._token()
         all_headers = {"Authorization": f"Bearer {token}", **(headers or {})}
         for attempt in (1, 2):
             try:
                 async with self._client() as client:
-                    resp = await client.request(
-                        method, url, headers=all_headers, **kwargs
-                    )
+                    resp = await client.request(method, url, headers=all_headers, **kwargs)
             except httpx.HTTPError as e:
                 never_left = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
-                raise GraphError(f"{method} {path} failed: {e}",
-                                 uncertain=not never_left) from e
-            if attempt == 1 and (resp.status_code == 429 or (resp.status_code == 503 and retry_503)):
+                raise GraphError(f"{method} {path} failed: {e}", uncertain=not never_left) from e
+            if attempt == 1 and (
+                resp.status_code == 429 or (resp.status_code == 503 and retry_503)
+            ):
                 try:
                     wait = float(resp.headers.get("Retry-After", "5"))
                 except ValueError:
@@ -224,8 +252,10 @@ class MicrosoftProvider(MailProvider):
                     continue
             break
         if resp.status_code >= 400:
-            raise GraphError(f"Graph {resp.status_code} on {method} {path}: {resp.text[:200]}",
-                             uncertain=resp.status_code >= 500)
+            raise GraphError(
+                f"Graph {resp.status_code} on {method} {path}: {resp.text[:200]}",
+                uncertain=resp.status_code >= 500,
+            )
         if any_2xx_ok:
             return {}
         if not resp.content:
@@ -288,8 +318,11 @@ class MicrosoftProvider(MailProvider):
             return SendResult(ok=False, error=f"signature: {e}"[:300])
         content = {
             "subject": subject,
-            "body": ({"contentType": "HTML", "content": render_html(body, sig)} if sig
-                     else {"contentType": "Text", "content": body}),
+            "body": (
+                {"contentType": "HTML", "content": render_html(body, sig)}
+                if sig
+                else {"contentType": "Text", "content": body}
+            ),
             "toRecipients": [{"emailAddress": {"address": to_email}}],
         }
         draft = None
@@ -297,9 +330,7 @@ class MicrosoftProvider(MailProvider):
             await self._check_identity()
             if thread_ref:
                 try:
-                    draft = await self._request(
-                        "POST", f"/me/messages/{thread_ref}/createReply"
-                    )
+                    draft = await self._request("POST", f"/me/messages/{thread_ref}/createReply")
                     await self._request("PATCH", f"/me/messages/{draft['id']}", json=content)
                 except GraphError as e:
                     # Their message is gone (deleted/moved): send unthreaded.
@@ -310,17 +341,22 @@ class MicrosoftProvider(MailProvider):
             if draft is None:
                 draft = await self._request("POST", "/me/messages", json=content)
             if sig:
-                await self._request("POST", f"/me/messages/{draft['id']}/attachments", json={
-                    "@odata.type": "#microsoft.graph.fileAttachment",
-                    "name": sig.filename,
-                    "contentType": sig.mime,
-                    "contentBytes": base64.b64encode(sig.data).decode(),
-                    "isInline": True,
-                    "contentId": sig.content_id,
-                })
+                await self._request(
+                    "POST",
+                    f"/me/messages/{draft['id']}/attachments",
+                    json={
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "name": sig.filename,
+                        "contentType": sig.mime,
+                        "contentBytes": base64.b64encode(sig.data).decode(),
+                        "isInline": True,
+                        "contentId": sig.content_id,
+                    },
+                )
             try:
-                await self._request("POST", f"/me/messages/{draft['id']}/send",
-                                        retry_503=False, any_2xx_ok=True)
+                await self._request(
+                    "POST", f"/me/messages/{draft['id']}/send", retry_503=False, any_2xx_ok=True
+                )
             except GraphError as e:
                 if e.uncertain:
                     # The send may have gone through: keep the draft so the
@@ -352,19 +388,26 @@ class MicrosoftProvider(MailProvider):
         later page: the heartbeat then holds sends, because an unread reply
         can't have stopped its follow-ups. Never returns a partial inbox."""
         me = await self._check_identity()
-        since = (datetime.now(timezone.utc) - timedelta(days=REPLY_WINDOW_DAYS))
-        url = str(httpx.URL(f"{GRAPH}{INBOX_MESSAGES}", params={
-            "$filter": f"receivedDateTime ge {since.strftime('%Y-%m-%dT%H:%M:%SZ')}",
-            "$orderby": "receivedDateTime desc",
-            "$top": str(max(1, int(limit))),
-            "$select": _SELECT,
-        }))
+        since = datetime.now(UTC) - timedelta(days=REPLY_WINDOW_DAYS)
+        url = str(
+            httpx.URL(
+                f"{GRAPH}{INBOX_MESSAGES}",
+                params={
+                    "$filter": f"receivedDateTime ge {since.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+                    "$orderby": "receivedDateTime desc",
+                    "$top": str(max(1, int(limit))),
+                    "$select": _SELECT,
+                },
+            )
+        )
         seen_urls = {url}
         seen_ids = set()
         out = []
         for page in range(1, MAX_INBOX_PAGES + 1):
             data = await self._request_url(
-                "GET", url, headers={"Prefer": 'outlook.body-content-type="text"'},
+                "GET",
+                url,
+                headers={"Prefer": 'outlook.body-content-type="text"'},
             )
             items = data.get("value")
             if not isinstance(items, list):
@@ -382,14 +425,13 @@ class MicrosoftProvider(MailProvider):
             if url in seen_urls:
                 raise GraphError(f"inbox page {page}: @odata.nextLink repeats an earlier page")
             seen_urls.add(url)
-        raise GraphError(
-            f"inbox has more than {MAX_INBOX_PAGES} pages; refusing a partial read"
-        )
+        raise GraphError(f"inbox has more than {MAX_INBOX_PAGES} pages; refusing a partial read")
 
     @staticmethod
     def _parse_message(item) -> InboundMessage | None:
         """One Graph message. A message with no sender address is skipped;
         one with fields of the wrong shape raises GraphError."""
+
         def obj(value, what) -> dict:
             if value is None:
                 return {}
@@ -421,7 +463,8 @@ class MicrosoftProvider(MailProvider):
         for h in raw_headers:
             h = obj(h, "header")
             headers[text(h.get("name"), "header name").lower()] = text(
-                h.get("value"), "header value")
+                h.get("value"), "header value"
+            )
         body = text(obj(item.get("body"), "body").get("content"), "body content")
         return InboundMessage(
             provider_id=msg_id,
@@ -442,11 +485,13 @@ class MicrosoftProvider(MailProvider):
             return False, "M365_CLIENT_ID missing from .env"
         if not self._load():
             return False, missing_token_text(
-                self._tokens, "Not authorized yet — run 'sellbird microsoft auth'")
+                self._tokens, "Not authorized yet — run 'sellbird microsoft auth'"
+            )
         try:
             me = await self._check_identity()
             await self._request(
-                "GET", "/me/mailFolders/inbox/messages",
+                "GET",
+                "/me/mailFolders/inbox/messages",
                 params={"$top": "1", "$select": "id"},
             )
         except GraphError as e:
@@ -483,9 +528,9 @@ def _checked_next_link(link) -> str:
 
 def _pkce_pair() -> tuple[str, str]:
     verifier = secrets.token_urlsafe(64)[:96]
-    challenge = base64.urlsafe_b64encode(
-        hashlib.sha256(verifier.encode()).digest()
-    ).decode().rstrip("=")
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    )
     return verifier, challenge
 
 
@@ -500,25 +545,40 @@ class _LoopbackServerV6(_LoopbackServer):
 def authorized_address(access_token: str, transport=None) -> str:
     """The address a fresh access token belongs to (Graph /me), lowercased."""
     with httpx.Client(timeout=TIMEOUT, transport=transport) as client:
-        resp = client.get(f"{GRAPH}/me", params={"$select": "mail,userPrincipalName"},
-                          headers={"Authorization": f"Bearer {access_token}"})
+        resp = client.get(
+            f"{GRAPH}/me",
+            params={"$select": "mail,userPrincipalName"},
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
     resp.raise_for_status()
     me = resp.json()
     return (me.get("mail") or me.get("userPrincipalName") or "").strip().lower()
 
 
-def _store_authorized(record: dict, access_token: str, *,
-                      save: Callable[[dict], None] | None,
-                      expected_address: str | None, transport=None) -> bool:
+def _store_authorized(
+    record: dict,
+    access_token: str,
+    *,
+    save: Callable[[dict], None] | None,
+    expected_address: str | None,
+    transport=None,
+) -> bool:
     return save_if_signed_in_as(
-        record, expected_address,
-        lambda: authorized_address(access_token, transport), save or _save_token)
+        record,
+        expected_address,
+        lambda: authorized_address(access_token, transport),
+        save or _save_token,
+    )
 
 
-def run_auth_flow(client_id: str, tenant: str = "", *,
-                  save: Callable[[dict], None] | None = None,
-                  expected_address: str | None = None,
-                  scope: str | None = None) -> bool:
+def run_auth_flow(
+    client_id: str,
+    tenant: str = "",
+    *,
+    save: Callable[[dict], None] | None = None,
+    expected_address: str | None = None,
+    scope: str | None = None,
+) -> bool:
     """One-time sign-in (authorization code + PKCE, loopback redirect).
     Blocks until the browser round-trip completes.
 
@@ -538,17 +598,19 @@ def run_auth_flow(client_id: str, tenant: str = "", *,
     state = secrets.token_urlsafe(16)
     verifier, challenge = _pkce_pair()
     redirect_uri = f"http://localhost:{LOOPBACK_PORT}"
-    auth_url = f"{LOGIN}/{tenant}/oauth2/v2.0/authorize?" + urllib.parse.urlencode({
-        "client_id": client_id,
-        "response_type": "code",
-        "redirect_uri": redirect_uri,
-        "response_mode": "query",
-        "scope": scope,
-        "state": state,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-        "prompt": "select_account",
-    })
+    auth_url = f"{LOGIN}/{tenant}/oauth2/v2.0/authorize?" + urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "response_mode": "query",
+            "scope": scope,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "prompt": "select_account",
+        }
+    )
 
     result: dict = {}
     done = threading.Event()
@@ -557,7 +619,8 @@ def run_auth_flow(client_id: str, tenant: str = "", *,
         def do_GET(self):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if query.get("state", [""])[0] != state:
-                self.send_response(400); self.end_headers()
+                self.send_response(400)
+                self.end_headers()
                 return
             result["code"] = query.get("code", [""])[0]
             result["error"] = (query.get("error_description") or query.get("error") or [""])[0]
@@ -565,7 +628,8 @@ def run_auth_flow(client_id: str, tenant: str = "", *,
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             self.wfile.write(
-                b"<h2>Sellbird is connected to Microsoft 365.</h2>You can close this tab.")
+                b"<h2>Sellbird is connected to Microsoft 365.</h2>You can close this tab."
+            )
             done.set()
 
         def log_message(self, *args):
@@ -596,14 +660,18 @@ def run_auth_flow(client_id: str, tenant: str = "", *,
         print(f"  Authorization failed: {result.get('error') or 'no code returned'}")
         return False
 
-    resp = httpx.post(_token_url(tenant), data={
-        "client_id": client_id,
-        "grant_type": "authorization_code",
-        "code": result["code"],
-        "redirect_uri": redirect_uri,
-        "code_verifier": verifier,
-        "scope": scope,
-    }, timeout=30)
+    resp = httpx.post(
+        _token_url(tenant),
+        data={
+            "client_id": client_id,
+            "grant_type": "authorization_code",
+            "code": result["code"],
+            "redirect_uri": redirect_uri,
+            "code_verifier": verifier,
+            "scope": scope,
+        },
+        timeout=30,
+    )
     if resp.status_code != 200:
         print(f"  Token exchange failed ({resp.status_code}): {resp.text[:300]}")
         return False
@@ -617,9 +685,13 @@ def run_auth_flow(client_id: str, tenant: str = "", *,
         "scope": data.get("scope", scope),
         "obtained_at": int(time.time()),
     }
-    if not _store_authorized(record, data.get("access_token", ""), save=save,
-                             expected_address=expected_address):
+    if not _store_authorized(
+        record, data.get("access_token", ""), save=save, expected_address=expected_address
+    ):
         return False
-    print("  ✓ Microsoft 365 authorized." if save else
-          f"  ✓ Microsoft 365 authorized. Token stored at {current_home().m365_token_file}")
+    print(
+        "  ✓ Microsoft 365 authorized."
+        if save
+        else f"  ✓ Microsoft 365 authorized. Token stored at {current_home().m365_token_file}"
+    )
     return True

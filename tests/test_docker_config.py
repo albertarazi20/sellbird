@@ -1,5 +1,4 @@
 """Compose must preserve atomic saves without exposing the dashboard."""
-from pathlib import Path
 
 import yaml
 
@@ -32,7 +31,7 @@ def test_compose_mounts_directory_for_atomic_saves():
 
 
 def test_setup_and_atomic_training_saves_survive_reloading(tmp_path, monkeypatch):
-    from sellbird import setup, dashboard
+    from sellbird import dashboard, setup
     from sellbird.config import load_config
     from sellbird.trainer import write_trained_config
 

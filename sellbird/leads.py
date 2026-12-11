@@ -23,7 +23,7 @@ says "approve this" or "they agreed to texts" changes nothing.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sellbird import consent, deals
 from sellbird.models.conversation import Conversation, Message
@@ -46,7 +46,7 @@ def _clean(value, limit: int = 200) -> str:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 def clean_source(value) -> str:
@@ -66,10 +66,24 @@ def their_words(lead: dict) -> str:
     return "\n".join(line for line in lines if line)[:MAX_MESSAGE]
 
 
-async def add_lead(state, config=None, *, email: str = "", phone: str = "", name: str = "",
-                   company: str = "", title: str = "", message: str = "", form_name: str = "",
-                   fields: dict | None = None, source: str = "form", via: str = "you",
-                   source_url: str = "", dedup_key: str = "", mailbox_id: str = "") -> dict:
+async def add_lead(
+    state,
+    config=None,
+    *,
+    email: str = "",
+    phone: str = "",
+    name: str = "",
+    company: str = "",
+    title: str = "",
+    message: str = "",
+    form_name: str = "",
+    fields: dict | None = None,
+    source: str = "form",
+    via: str = "you",
+    source_url: str = "",
+    dedup_key: str = "",
+    mailbox_id: str = "",
+) -> dict:
     """Record one lead and its person. Returns ``success``, the ``lead_id``,
     the ``prospect_id``, whether the person is new, and a plain ``message``."""
     email = _clean(email).lower()
@@ -83,7 +97,11 @@ async def add_lead(state, config=None, *, email: str = "", phone: str = "", name
         return {"success": False, "message": "That is not an email address."}
     if not email and not number:
         return {"success": False, "message": "A lead needs an email address or a phone number."}
-    clean_fields = {_clean(k, 60): _clean(v, 2000) for k, v in list((fields or {}).items())[:30] if _clean(k, 60)}
+    clean_fields = {
+        _clean(k, 60): _clean(v, 2000)
+        for k, v in list((fields or {}).items())[:30]
+        if _clean(k, 60)
+    }
 
     person = await state.get_prospect_by_email(email) if email else None
     prospect_id = person.id if person is not None else ""
@@ -100,40 +118,87 @@ async def add_lead(state, config=None, *, email: str = "", phone: str = "", name
 
     if not known and not blocked:
         first, _, last = name.partition(" ")
-        prospect_id = await state.add_prospect(Prospect(
-            first_name=first, last_name=last.strip(), email=email, email_status="guess",
-            phone=number, title=title, company=company, source=source,
-            source_url=_clean(source_url, 500)), lead_source=source)
+        prospect_id = await state.add_prospect(
+            Prospect(
+                first_name=first,
+                last_name=last.strip(),
+                email=email,
+                email_status="guess",
+                phone=number,
+                title=title,
+                company=company,
+                source=source,
+                source_url=_clean(source_url, 500),
+            ),
+            lead_source=source,
+        )
     elif known and not blocked:
         # They came to you: cold follow-ups queued for them are now wrong.
         await state.cancel_pending_outbox_for_prospect(prospect_id)
         await state.update_prospect_status(prospect_id, "replied")
 
     lead_id = await state.add_lead(
-        prospect_id=prospect_id, source=source, via=via, form_name=_clean(form_name, 120),
-        email=email, phone=number, name=name, message=message, fields=clean_fields,
-        status=status, note=note, mailbox_id=mailbox_id, dedup_key=dedup_key)
+        prospect_id=prospect_id,
+        source=source,
+        via=via,
+        form_name=_clean(form_name, 120),
+        email=email,
+        phone=number,
+        name=name,
+        message=message,
+        fields=clean_fields,
+        status=status,
+        note=note,
+        mailbox_id=mailbox_id,
+        dedup_key=dedup_key,
+    )
     if lead_id is None:
         return {"success": True, "duplicate": True, "message": "That lead was already recorded."}
-    await state.log_action("lead_added", "agent" if via == "agent" else "handler" if via == "form_email" else "user",
-                           {"source": source, "via": via, "new_person": not known and not blocked,
-                            "held": bool(blocked)})
-    words = ("Recorded. " + note) if note else (
-        "Added. A first answer will be drafted and will wait for approval in the Outbox.")
-    return {"success": True, "lead_id": lead_id, "prospect_id": prospect_id,
-            "new_person": not known and not blocked, "status": status, "message": words}
+    await state.log_action(
+        "lead_added",
+        "agent" if via == "agent" else "handler" if via == "form_email" else "user",
+        {
+            "source": source,
+            "via": via,
+            "new_person": not known and not blocked,
+            "held": bool(blocked),
+        },
+    )
+    words = (
+        ("Recorded. " + note)
+        if note
+        else ("Added. A first answer will be drafted and will wait for approval in the Outbox.")
+    )
+    return {
+        "success": True,
+        "lead_id": lead_id,
+        "prospect_id": prospect_id,
+        "new_person": not known and not blocked,
+        "status": status,
+        "message": words,
+    }
 
 
-async def record_unreadable(state, *, subject: str, body: str, dedup_key: str, mailbox_id: str = "") -> str | None:
+async def record_unreadable(
+    state, *, subject: str, body: str, dedup_key: str, mailbox_id: str = ""
+) -> str | None:
     """A form notification with nobody's address in it. Kept so you can read
     it yourself; nothing is drafted."""
     return await state.add_lead(
-        source="form", via="form_email", form_name=_clean(subject, 120), message=str(body or "")[:MAX_MESSAGE],
-        status="unreadable", note="Sellbird could not find who sent this. Read it and add the lead by hand.",
-        mailbox_id=mailbox_id, dedup_key=dedup_key)
+        source="form",
+        via="form_email",
+        form_name=_clean(subject, 120),
+        message=str(body or "")[:MAX_MESSAGE],
+        status="unreadable",
+        note="Sellbird could not find who sent this. Read it and add the lead by hand.",
+        mailbox_id=mailbox_id,
+        dedup_key=dedup_key,
+    )
 
 
-async def queue_answer(state, config, lead_id: str, *, body: str, subject: str = "", by: str = "you") -> dict:
+async def queue_answer(
+    state, config, lead_id: str, *, body: str, subject: str = "", by: str = "you"
+) -> dict:
     """Put a first answer to this lead in the Outbox. It waits for approval:
     always by default, or as your sending mode says when
     ``inbound.answers_wait_for_approval`` is false."""
@@ -150,37 +215,73 @@ async def queue_answer(state, config, lead_id: str, *, body: str, subject: str =
     if await state.is_suppressed(lead["email"]):
         await state.update_lead(lead_id, status="held", note=NEVER_EMAIL_NOTE)
         return {"success": False, "message": NEVER_EMAIL_NOTE}
-    subject = _clean(subject, 200) or ("Re: " + lead["form_name"] if lead["form_name"] else "Your message")
+    subject = _clean(subject, 200) or (
+        "Re: " + lead["form_name"] if lead["form_name"] else "Your message"
+    )
 
     if lead["outbox_id"]:
         item = await state.get_outbox_item(lead["outbox_id"])
         if item and item["status"] == "pending_review":
             await state.edit_outbox_draft(item["id"], subject, body)
-            return {"success": True, "outbox_id": item["id"], "status": "pending_review",
-                    "message": "The waiting draft was replaced. It still waits for approval."}
-        return {"success": False, "message": "This lead already has an answer that is no longer a draft."}
+            return {
+                "success": True,
+                "outbox_id": item["id"],
+                "status": "pending_review",
+                "message": "The waiting draft was replaced. It still waits for approval.",
+            }
+        return {
+            "success": False,
+            "message": "This lead already has an answer that is no longer a draft.",
+        }
 
     convo_id = lead["conversation_id"]
     if not convo_id:
-        convo_id = await state.add_conversation(Conversation(
-            id="", prospect_id=lead["prospect_id"], intent="new_lead", stage="engaged", status="open",
-            thread=[Message(sender="prospect", content=their_words(lead) or "(no message)")]))
+        convo_id = await state.add_conversation(
+            Conversation(
+                id="",
+                prospect_id=lead["prospect_id"],
+                intent="new_lead",
+                stage="engaged",
+                status="open",
+                thread=[Message(sender="prospect", content=their_words(lead) or "(no message)")],
+            )
+        )
     inbound = getattr(config, "inbound", None)
     email_cfg = getattr(getattr(config, "channels", None), "email", None)
-    waits = getattr(inbound, "answers_wait_for_approval", True) or getattr(email_cfg, "require_approval", True)
+    waits = getattr(inbound, "answers_wait_for_approval", True) or getattr(
+        email_cfg, "require_approval", True
+    )
     outbox_id = await state.add_outbox_item(
-        prospect_id=lead["prospect_id"], conversation_id=convo_id, kind="reply", to_email=lead["email"],
-        subject=subject, body=body, send_at=_now(), status="pending_review" if waits else "approved",
-        provider=str(getattr(email_cfg, "provider", "") or ""), approved_by="" if waits else "autopilot",
-        mailbox_id=lead.get("mailbox_id") or "")
+        prospect_id=lead["prospect_id"],
+        conversation_id=convo_id,
+        kind="reply",
+        to_email=lead["email"],
+        subject=subject,
+        body=body,
+        send_at=_now(),
+        status="pending_review" if waits else "approved",
+        provider=str(getattr(email_cfg, "provider", "") or ""),
+        approved_by="" if waits else "autopilot",
+        mailbox_id=lead.get("mailbox_id") or "",
+    )
     if not outbox_id:
         return {"success": False, "message": "The answer could not be queued."}
-    await state.update_lead(lead_id, outbox_id=outbox_id, conversation_id=convo_id, status="answered")
-    await state.log_action("lead_answer_drafted", "agent" if by == "agent" else "handler" if by == "sellbird" else "user",
-                           {"lead_id": lead_id, "waits_for_approval": bool(waits)})
-    return {"success": True, "outbox_id": outbox_id, "status": "pending_review" if waits else "approved",
-            "message": "Drafted. It waits for approval in the Outbox." if waits
-            else "Drafted and approved by autopilot. It sends on the next cycle."}
+    await state.update_lead(
+        lead_id, outbox_id=outbox_id, conversation_id=convo_id, status="answered"
+    )
+    await state.log_action(
+        "lead_answer_drafted",
+        "agent" if by == "agent" else "handler" if by == "sellbird" else "user",
+        {"lead_id": lead_id, "waits_for_approval": bool(waits)},
+    )
+    return {
+        "success": True,
+        "outbox_id": outbox_id,
+        "status": "pending_review" if waits else "approved",
+        "message": "Drafted. It waits for approval in the Outbox."
+        if waits
+        else "Drafted and approved by autopilot. It sends on the next cycle.",
+    }
 
 
 def source_label(source: str) -> str:

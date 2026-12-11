@@ -49,7 +49,7 @@ def max_words(step: int, last: bool | None = None) -> int:
 # Dashes: the single most-noticed AI tell. A hyphen inside a word
 # ("follow-up", "2-5") is fine; a dash between words is not, whatever
 # character makes it.
-_DASH_CHARS = "‒–—―−"   # figure, en, em, bar, minus
+_DASH_CHARS = "‒–—―−"  # figure, en, em, bar, minus
 _SPACED_HYPHEN_RE = re.compile(r"(?<=\S) +-{1,3} +(?=\S)|(?<=\w)--(?=\w)")
 _LIST_LINE_RE = re.compile(r"^\s*(?:[-*•●▪]|\d{1,2}[.)])\s+\S", re.MULTILINE)
 _MARKDOWN_RE = re.compile(r"\*\*[^*\n]+\*\*|__[^_\n]+__|^\s*#{1,6}\s", re.MULTILINE)
@@ -58,31 +58,94 @@ _MARKDOWN_RE = re.compile(r"\*\*[^*\n]+\*\*|__[^_\n]+__|^\s*#{1,6}\s", re.MULTIL
 # matched on word boundaries. Spam-trigger words live in gate.BANNED_PHRASES.
 AI_TELLS = (
     # openers and filler
-    "hope this finds you", "hope this email finds you", "hope you're doing well",
-    "hope you are doing well", "hope you're well", "hope all is well",
-    "i know you're busy", "i know you are busy", "reaching out because",
-    "i'm reaching out", "i am reaching out", "just wanted to", "wanted to reach out",
-    "just following up", "just checking in", "following up on my", "circling back",
-    "circle back", "touch base", "i'd love to", "i would love to",
-    "in today's", "fast-paced", "picture this", "imagine if", "imagine a world",
-    "what if i told you", "here's the thing", "here is the thing", "the truth is",
-    "funny enough", "let that sink in",
+    "hope this finds you",
+    "hope this email finds you",
+    "hope you're doing well",
+    "hope you are doing well",
+    "hope you're well",
+    "hope all is well",
+    "i know you're busy",
+    "i know you are busy",
+    "reaching out because",
+    "i'm reaching out",
+    "i am reaching out",
+    "just wanted to",
+    "wanted to reach out",
+    "just following up",
+    "just checking in",
+    "following up on my",
+    "circling back",
+    "circle back",
+    "touch base",
+    "i'd love to",
+    "i would love to",
+    "in today's",
+    "fast-paced",
+    "picture this",
+    "imagine if",
+    "imagine a world",
+    "what if i told you",
+    "here's the thing",
+    "here is the thing",
+    "the truth is",
+    "funny enough",
+    "let that sink in",
     # weak asks
-    "worth a quick", "quick question", "no pressure", "no obligation", "no strings",
-    "would you be open to", "let me know if you're interested",
-    "let me know if you are interested", "are you the right person",
+    "worth a quick",
+    "quick question",
+    "no pressure",
+    "no obligation",
+    "no strings",
+    "would you be open to",
+    "let me know if you're interested",
+    "let me know if you are interested",
+    "are you the right person",
     # inflated words
-    "game-changer", "game changer", "gamechanger", "revolutionize", "revolutionise",
-    "cutting-edge", "cutting edge", "next-level", "next level", "supercharge",
-    "unlock", "unleash", "elevate", "empower", "seamless", "seamlessly",
-    "leverage", "leveraging", "synergy", "synergies", "delve", "tapestry",
-    "testament to", "robust", "crucial", "pivotal", "transformative",
-    "transform your", "streamline", "pain point", "pain points",
-    "best-in-class", "world-class", "low-hanging fruit", "move the needle",
-    "at the end of the day", "a whole new level",
+    "game-changer",
+    "game changer",
+    "gamechanger",
+    "revolutionize",
+    "revolutionise",
+    "cutting-edge",
+    "cutting edge",
+    "next-level",
+    "next level",
+    "supercharge",
+    "unlock",
+    "unleash",
+    "elevate",
+    "empower",
+    "seamless",
+    "seamlessly",
+    "leverage",
+    "leveraging",
+    "synergy",
+    "synergies",
+    "delve",
+    "tapestry",
+    "testament to",
+    "robust",
+    "crucial",
+    "pivotal",
+    "transformative",
+    "transform your",
+    "streamline",
+    "pain point",
+    "pain points",
+    "best-in-class",
+    "world-class",
+    "low-hanging fruit",
+    "move the needle",
+    "at the end of the day",
+    "a whole new level",
     # staged contrasts
-    "it's not about", "it is not about", "isn't about", "this isn't just",
-    "it's not just", "it isn't just", "not just a",
+    "it's not about",
+    "it is not about",
+    "isn't about",
+    "this isn't just",
+    "it's not just",
+    "it isn't just",
+    "not just a",
 )
 _TELL_RES = tuple(
     (phrase, re.compile(r"(?<![\w-])" + re.escape(phrase).replace("'", "['’]") + r"(?![\w-])"))
@@ -90,16 +153,32 @@ _TELL_RES = tuple(
 )
 _NOT_ONLY_BUT_RE = re.compile(r"\bnot (?:only|just|merely) [^.?!\n]{1,60}?\bbut\b", re.IGNORECASE)
 
-_GREETING_RE = re.compile(r"^(?:hi|hey|hello|dear|good (?:morning|afternoon))\b[^\n]{0,40}$|^\w[\w .'-]{0,30},$",
-                          re.IGNORECASE)
+_GREETING_RE = re.compile(
+    r"^(?:hi|hey|hello|dear|good (?:morning|afternoon))\b[^\n]{0,40}$|^\w[\w .'-]{0,30},$",
+    re.IGNORECASE,
+)
 _SELF_OPENING_RE = re.compile(r"^(?:i|we|i'm|we're|i've|we've|i'd|we'd|my|our)\b", re.IGNORECASE)
 
-_TIDY = str.maketrans({
-    "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'",
-    "“": '"', "”": '"', "„": '"', "″": '"',
-    " ": " ", " ": " ", " ": " ", " ": " ",
-    "​": "", "⁠": "", "﻿": "",
-})
+_TIDY = str.maketrans(
+    {
+        "‘": "'",
+        "’": "'",
+        "‚": "'",
+        "‛": "'",
+        "′": "'",
+        "“": '"',
+        "”": '"',
+        "„": '"',
+        "″": '"',
+        " ": " ",
+        " ": " ",
+        " ": " ",
+        " ": " ",
+        "​": "",
+        "⁠": "",
+        "﻿": "",
+    }
+)
 
 
 def tidy(text: str) -> str:
@@ -135,8 +214,16 @@ def _first_line(body: str) -> str:
     return ""
 
 
-def style_problems(subject: str, body: str, *, kind: str = "cold", step: int = 1,
-                   names=(), shape: bool = True, last: bool | None = None) -> list[str]:
+def style_problems(
+    subject: str,
+    body: str,
+    *,
+    kind: str = "cold",
+    step: int = 1,
+    names=(),
+    shape: bool = True,
+    last: bool | None = None,
+) -> list[str]:
     """Why this email breaks Sellbird's writing rules, or [] when it doesn't.
 
     kind: "cold" for a sequence email, "reply" for an answer to someone.
@@ -189,8 +276,10 @@ def style_problems(subject: str, body: str, *, kind: str = "cold", step: int = 1
 
 _SIGN_OFF_RE = re.compile(
     r"^(?:best|best wishes|thanks|thank you|thanks again|many thanks|cheers|regards|best regards|"
-    r"kind regards|warm regards|warmly|talk soon|speak soon|all the best|sincerely|take care)[,.]?$",
-    re.IGNORECASE)
+    r"kind regards|warm regards|warmly|talk soon|speak soon|all the best|sincerely|"
+    r"take care)[,.]?$",
+    re.IGNORECASE,
+)
 
 
 def with_sign_off(body: str, name: str) -> str:

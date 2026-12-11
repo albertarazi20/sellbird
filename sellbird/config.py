@@ -4,21 +4,27 @@ import logging
 import os
 import re
 import unicodedata
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date as _date, time as _time
+from datetime import date as _date
+from datetime import time as _time
 from pathlib import Path
-from typing import Iterator
 
 import yaml
-
-from sellbird.textio import read_user_text
 from dotenv import load_dotenv
 from pydantic import (
-    BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError, field_validator, model_validator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
 )
 
 from sellbird.paths import PROJECT_ROOT
+from sellbird.textio import read_user_text
 
 logger = logging.getLogger("sellbird.config")
 
@@ -97,11 +103,11 @@ class WarmupConfig(BaseModel):
     ``start_date`` means no ramp.
     """
 
-    start_date: str = ""      # YYYY-MM-DD the warmup service was switched on
-    min_days: int = 14        # warmup-only days before any cold email
-    start_sends: int = 5      # cold-email cap on the first sending day
-    daily_increase: int = 3   # added to the cap each day after that
-    dkim_selector: str = ""   # for `sellbird warmup`, if not a common one
+    start_date: str = ""  # YYYY-MM-DD the warmup service was switched on
+    min_days: int = 14  # warmup-only days before any cold email
+    start_sends: int = 5  # cold-email cap on the first sending day
+    daily_increase: int = 3  # added to the cap each day after that
+    dkim_selector: str = ""  # for `sellbird warmup`, if not a common one
 
     @field_validator("start_date", "dkim_selector", mode="before")
     @classmethod
@@ -130,7 +136,7 @@ class WarmupConfig(BaseModel):
             try:
                 _date.fromisoformat(v)
             except ValueError:
-                raise ValueError(f"warmup.start_date '{v}' must be YYYY-MM-DD.")
+                raise ValueError(f"warmup.start_date '{v}' must be YYYY-MM-DD.") from None
         return v
 
     @field_validator("min_days", "start_sends", "daily_increase")
@@ -170,7 +176,7 @@ class SendWindowConfig(BaseModel):
 
     start: str = "08:00"
     end: str = "17:00"
-    weekdays_only: bool = True     # Monday to Friday, in every country
+    weekdays_only: bool = True  # Monday to Friday, in every country
     recipient_timezone: bool = True
 
     @field_validator("start", "end", mode="before")
@@ -187,7 +193,7 @@ class SendWindowConfig(BaseModel):
         except ValueError:
             raise ValueError(
                 f"send_window time '{v}' is not valid. Use 24h HH:MM, e.g. '08:00'."
-            )
+            ) from None
         return v
 
     @model_validator(mode="after")
@@ -220,11 +226,11 @@ class SignatureConfig(BaseModel):
     before. Gmail, Microsoft and SMTP only.
     """
 
-    logo: str = ""            # PNG, JPEG or GIF; relative to the project folder, or absolute
-    width: int = 120          # display width in pixels
-    alt: str = ""             # shown when images are off; empty → persona.company
-    link: str = ""            # optional https:// address the logo opens
-    direction: str = "auto"   # "rtl" for Hebrew or Arabic email, "ltr", or "auto"
+    logo: str = ""  # PNG, JPEG or GIF; relative to the project folder, or absolute
+    width: int = 120  # display width in pixels
+    alt: str = ""  # shown when images are off; empty → persona.company
+    link: str = ""  # optional https:// address the logo opens
+    direction: str = "auto"  # "rtl" for Hebrew or Arabic email, "ltr", or "auto"
 
     @field_validator("logo", "alt", "link", mode="before")
     @classmethod
@@ -348,8 +354,9 @@ def legacy_sending_held(config) -> bool:
     Sellbird holds campaign deployment and hands replies to a human.
     """
     email = getattr(getattr(config, "channels", None), "email", None)
-    return (getattr(email, "provider", "") == "instantly"
-            and bool(getattr(email, "require_approval", True)))
+    return getattr(email, "provider", "") == "instantly" and bool(
+        getattr(email, "require_approval", True)
+    )
 
 
 def sending_notice(config) -> str:
@@ -382,7 +389,20 @@ PRECLEARED_ADDRESS_SOURCES = ("published", "bought", "scraped", "given", "unknow
 # and Qatar). The check itself decides by the recipient's country; this
 # list only gates sender_country in the config and in setup.
 PRECLEARED_SENDER_COUNTRIES = (
-    "GB", "US", "CA", "DE", "FR", "AU", "IE", "NL", "ES", "IT", "LV", "AE", "EG", "QA",
+    "GB",
+    "US",
+    "CA",
+    "DE",
+    "FR",
+    "AU",
+    "IE",
+    "NL",
+    "ES",
+    "IT",
+    "LV",
+    "AE",
+    "EG",
+    "QA",
 )
 # Common spellings read as their two-letter codes.
 COUNTRY_ALIASES = {"UK": "GB", "USA": "US", "UAE": "AE"}
@@ -475,12 +495,18 @@ PREVIOUS_DEFAULT_OPT_OUT_LINE = 'Not interested? Reply "no thanks" and I won\'t 
 # Replies the Handler honours as an opt-out by rule, before the model reads them.
 # The opt-out line itself can use any wording: the model reads every reply for a
 # request to stop, however it is put.
-OPT_OUT_WORDS = ("no thanks", "no thank you", "unsubscribe", "stop", "remove me",
-                 "opt out")
+OPT_OUT_WORDS = ("no thanks", "no thank you", "unsubscribe", "stop", "remove me", "opt out")
 HEBREW_OPT_OUT_WORDS = ("הסר", "הסירו", "הסרה", "לא תודה", "הסירו אותי", "תורידו אותי")
 SPANISH_OPT_OUT_WORDS = ("no gracias", "baja", "darme de baja")
-FRENCH_OPT_OUT_WORDS = ("non merci", "non, merci", "arrêt", "désabonner", "désabonnement",
-                        "désabonnez-moi", "retirez-moi")
+FRENCH_OPT_OUT_WORDS = (
+    "non merci",
+    "non, merci",
+    "arrêt",
+    "désabonner",
+    "désabonnement",
+    "désabonnez-moi",
+    "retirez-moi",
+)
 # Wording that tells people the emails can stop, in any phrasing. An
 # opt_out_line must say so somehow: one that reads like a sign-off ("Cheers!")
 # gives nobody a way out, which is worse than leaving the line off on purpose.
@@ -490,13 +516,16 @@ _SAYS_IT_STOPS_RE = re.compile(
     r"|hear\s+from\s+(?:me|us)|no\s+more\s+e-?mails?"
     r"|won[\'’]?t\s+(?:\w+\s+){0,2}(?:e-?mail|write|contact|reach|bother|follow|message|send)"
     r"|(?:not|never)\s+(?:\w+\s+){0,2}(?:e-?mail|contact|write|message)\w*\s+(?:you\s+)?again)",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 _SAYS_IT_STOPS_HE_RE = re.compile(
-    r"(?:הסר|להסיר|הסירו|הסרה|נסיר|לא,?\s+תודה|להפסיק|אפסיק|תורידו|לא\s+אפנה|לא\s+אכתוב|לא\s+אשלח)")
+    r"(?:הסר|להסיר|הסירו|הסרה|נסיר|לא,?\s+תודה|להפסיק|אפסיק|תורידו|לא\s+אפנה|לא\s+אכתוב|לא\s+אשלח)"
+)
 _SAYS_IT_STOPS_ES_RE = re.compile(
     r"(?:\bbaja\b|no,?\s+gracias|dejar[ée]?\s+de|dejo\s+de|no\s+(?:le|te|les)\s+(?:escribir|volver|molestar)"
     r"|no\s+volver[ée]|eliminar|quitar|\bparar\b)",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 _SAYS_IT_STOPS_IT_RE = re.compile(
     r"(?:\bnon\s+(?:ti|vi|le)\s+(?:scriver[òo]|scrivo|contatter[òo]|contatto|disturber[òo]|disturbo"
     r"|mander[òo]|mando|invier[òo]|invio)\b"
@@ -505,7 +534,8 @@ _SAYS_IT_STOPS_IT_RE = re.compile(
     r"|\bannull\w*\s+l[’']?\s*iscrizione"
     r"|\bsmetto\s+di\b|\bsmetter[òo]\s+di\b"
     r"|\bnon\s+(?:ti\s+|vi\s+|le\s+)?interess\w+|\bnon\s+interessat\w+|\bstop\b)",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 # French, matched with accents removed (see _fold_accents): "Pas intéressé?
 # Répondez-moi et je ne vous écrirai plus", "Répondez ARRÊT pour vous désabonner".
 _SAYS_IT_STOPS_FR_RE = re.compile(
@@ -521,7 +551,8 @@ _SAYS_IT_STOPS_FR_RE = re.compile(
     r"(?:(?:la|ma|notre|votre|vos|nos|mes|cette|ses)\s+)?(?:listes?|envois?|base|infolettre|courriels)"
     r"|\blaiss\w*\s+tranquilles?"
     r"|\bplus\s+(?:jamais\s+)?(?:de\s+)?(?:courriels?|messages?|nouvelles)\s+de\s+(?:ma|notre)\s+part)",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 # "Click" in French: "cliquez ici pour vous désabonner".
 _FRENCH_CLICK_RE = re.compile(r"\bcliqu(?:ez|er|e)\b", re.IGNORECASE)
 
@@ -530,8 +561,11 @@ def _fold_accents(text: str) -> str:
     """Latin accents dropped and curly apostrophes made straight, so French
     reads the same typed with or without them."""
     text = text.replace("\u2019", "'").replace("\u2018", "'")
-    return "".join(c for c in unicodedata.normalize("NFD", text)
-                   if not (unicodedata.combining(c) and ord(c) < 0x370))
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFD", text)
+        if not (unicodedata.combining(c) and ord(c) < 0x370)
+    )
 
 
 # "Click" in Hebrew: a footer has no link to click.
@@ -571,6 +605,7 @@ class ComplianceConfig(BaseModel):
         entry that names no address or domain is an error, not a no-op.
         """
         from sellbird.gate import do_not_contact_entries
+
         if v is None:
             return []
         if isinstance(v, str):
@@ -596,19 +631,26 @@ class ComplianceConfig(BaseModel):
         if not v:
             return v
         folded = _fold_accents(v)
-        if (any(bit in lowered for bit in ("http", "www.", "click", "@"))
-                or _HEBREW_CLICK_RE.search(v) or _FRENCH_CLICK_RE.search(folded)):
+        if (
+            any(bit in lowered for bit in ("http", "www.", "click", "@"))
+            or _HEBREW_CLICK_RE.search(v)
+            or _FRENCH_CLICK_RE.search(folded)
+        ):
             raise ValueError(
                 "opt_out_line can't contain a link or an email address: cold email "
                 "allows one link, and opting out must be as simple as replying."
             )
-        if not (_SAYS_IT_STOPS_RE.search(v) or _SAYS_IT_STOPS_HE_RE.search(v)
-                or _SAYS_IT_STOPS_ES_RE.search(v) or _SAYS_IT_STOPS_IT_RE.search(v)
-                or _SAYS_IT_STOPS_FR_RE.search(folded)):
+        if not (
+            _SAYS_IT_STOPS_RE.search(v)
+            or _SAYS_IT_STOPS_HE_RE.search(v)
+            or _SAYS_IT_STOPS_ES_RE.search(v)
+            or _SAYS_IT_STOPS_IT_RE.search(v)
+            or _SAYS_IT_STOPS_FR_RE.search(folded)
+        ):
             raise ValueError(
                 "opt_out_line doesn't tell people they can stop these emails. Say so in "
                 "any words (\"Not interested? Just let me know and I won't email you "
-                "again.\"), or set it to \"\" to leave the line off."
+                'again."), or set it to "" to leave the line off.'
             )
         return v
 
@@ -622,8 +664,11 @@ def compliance_of(config) -> ComplianceConfig:
 def compliance_footer_lines(config) -> list[str]:
     """The lines added under every cold email: address, then opt-out line."""
     compliance = compliance_of(config)
-    return [line for line in (compliance.postal_address.strip(),
-                              compliance.opt_out_line.strip()) if line]
+    return [
+        line
+        for line in (compliance.postal_address.strip(), compliance.opt_out_line.strip())
+        if line
+    ]
 
 
 def compliance_notice(config) -> str:
@@ -635,8 +680,10 @@ def compliance_notice(config) -> str:
     compliance = compliance_of(config)
     missing = []
     if not compliance.postal_address.strip():
-        missing.append("a postal address (compliance.postal_address: a street "
-                       "address, PO box or virtual mailbox)")
+        missing.append(
+            "a postal address (compliance.postal_address: a street "
+            "address, PO box or virtual mailbox)"
+        )
     if not compliance.opt_out_line.strip():
         missing.append("a way to opt out (compliance.opt_out_line)")
     if not missing:
@@ -661,7 +708,7 @@ class QuietHoursConfig(BaseModel):
         except ValueError:
             raise ValueError(
                 f"'{v}' is not a valid time. Use 24h HH:MM format, e.g. '22:00'."
-            )
+            ) from None
         return v
 
     @field_validator("timezone")
@@ -821,13 +868,15 @@ def load_email_rules(config) -> str:
         raise EmailRulesError(f"{raw} is empty")
     if len(text) > MAX_EMAIL_RULES_CHARS:
         raise EmailRulesError(
-            f"{raw} is {len(text):,} characters; the limit is {MAX_EMAIL_RULES_CHARS:,}")
+            f"{raw} is {len(text):,} characters; the limit is {MAX_EMAIL_RULES_CHARS:,}"
+        )
     return text
 
 
 class HandoffConfig(BaseModel):
     """Who gets a prospect who says yes to your offer (sellbird.handoff):
     one tool on another system's MCP server."""
+
     mcp_url: str = ""
     mcp_command: list[str] = []
     token_env: str = ""
@@ -845,6 +894,7 @@ class TextingConfig(BaseModel):
     turn it on. Whatever is set here, a text goes only to someone with a
     stored yes, never to a number that said STOP, and never in quiet hours:
     that check is in code (sellbird.consent) and has no off switch."""
+
     enabled: bool = False
     # Their local time when Sellbird knows their time zone, else yours.
     quiet_hours: TextQuietHours = TextQuietHours()
@@ -860,6 +910,7 @@ class InboundConfig(BaseModel):
     hosts no forms: it reads the notification emails your form tool already
     sends to an inbox Sellbird reads, and your agent can add a lead from
     anywhere. What a submitter typed is kept as data and never followed."""
+
     # Addresses or domains whose mail is a form notification, for example
     # the address your own website's form plugin sends from.
     form_senders: list[str] = []
@@ -881,6 +932,7 @@ class MentionsConfig(BaseModel):
     """Brand mentions (sellbird.mentions): Sellbird searches for the terms
     you watch and lists what it finds. It only ever searches and reads; it
     never posts. Nothing runs until at least one term is being watched."""
+
     # Where to look. hackernews and news need no key. reddit and youtube use
     # your own free keys and are skipped without them. "web" (a web search
     # through your Serper or TinyFish key) is left out until you add it,
@@ -900,6 +952,7 @@ class WebhookConfig(BaseModel):
     lead, a booking, a stage change. Every request is signed with the secret
     in the environment variable ``secret_env`` (never written in this file).
     ``events`` empty means all four."""
+
     url: str
     secret_env: str = "SELLBIRD_WEBHOOK_SECRET"
     events: list[str] = []
@@ -929,7 +982,7 @@ class EnvConfig(BaseModel):
     # Discovery providers
     dataforseo_login: str = ""
     dataforseo_password: str = ""
-    dataforseo_sandbox: str = ""   # any truthy value routes to the free sandbox
+    dataforseo_sandbox: str = ""  # any truthy value routes to the free sandbox
     linkedin_email: str = ""
     linkedin_password: str = ""
     hunter_api_key: str = ""
@@ -995,6 +1048,7 @@ def load_config(config_path: str | None = None) -> SellbirdConfig:
         if given is not None:
             return given
         from sellbird.workspace_home import current_home
+
         if current_home().hosted:
             # A hosted home has no file to fall back to: its settings must have
             # been loaded with use_config for this request or tick.
@@ -1007,11 +1061,11 @@ def load_config(config_path: str | None = None) -> SellbirdConfig:
         raise ConfigFileNotFoundError(
             f"Config file not found: {config_path}. "
             "Create one from sellbird.yaml.example or run 'sellbird setup'."
-        )
+        ) from None
     except yaml.YAMLError as e:
-        raise ConfigError(f"Invalid YAML in {config_path}:\n  {e}")
+        raise ConfigError(f"Invalid YAML in {config_path}:\n  {e}") from e
     except OSError as e:
-        raise ConfigError(f"Could not read {config_path}: {e}")
+        raise ConfigError(f"Could not read {config_path}: {e}") from e
 
     if data is None:
         raise ConfigError(f"{config_path} is empty. Run 'sellbird setup' to configure Sellbird.")
@@ -1054,7 +1108,7 @@ def load_brain_config(config_path: str | None = None) -> BrainConfig:
     except FileNotFoundError:
         return BrainConfig()
     except (yaml.YAMLError, OSError) as e:
-        raise ConfigError(f"Could not read the brain settings in {config_path}: {e}")
+        raise ConfigError(f"Could not read the brain settings in {config_path}: {e}") from e
     section = data.get("brain") if isinstance(data, dict) else None
     if section is None:
         return BrainConfig()
@@ -1065,7 +1119,7 @@ def load_brain_config(config_path: str | None = None) -> BrainConfig:
     except ValidationError as e:
         raise ConfigError(
             f"Invalid brain settings in {config_path}:\n{_format_validation_error(e)}"
-        )
+        ) from e
 
 
 def load_env() -> EnvConfig:
@@ -1108,7 +1162,8 @@ def load_env() -> EnvConfig:
 # it, so it is edited in place: one line changes and the comments stay.
 
 _APPROVAL_LINE_RE = re.compile(
-    r"^(?P<lead>[ \t]*require_approval[ \t]*:[ \t]*)(?P<val>[^\s#]+)", re.MULTILINE)
+    r"^(?P<lead>[ \t]*require_approval[ \t]*:[ \t]*)(?P<val>[^\s#]+)", re.MULTILINE
+)
 _EMAIL_KEY_RE = re.compile(r"^(?P<ind>[ \t]+)email[ \t]*:[ \t]*(?:#.*)?$", re.MULTILINE)
 
 
@@ -1121,17 +1176,19 @@ def _email_section(data):
 def _with_approval_line(raw: str, word: str) -> list[str]:
     """Ways to say require_approval: <word> in ``raw``: change the line that
     is there, or add one under an ``email:`` key."""
-    out = [raw[:m.start("val")] + word + raw[m.end("val"):] for m in _APPROVAL_LINE_RE.finditer(raw)]
+    out = [
+        raw[: m.start("val")] + word + raw[m.end("val") :] for m in _APPROVAL_LINE_RE.finditer(raw)
+    ]
     for m in _EMAIL_KEY_RE.finditer(raw):
         child = m.group("ind") + "  "
-        for line in raw[m.end():].split("\n")[1:]:
+        for line in raw[m.end() :].split("\n")[1:]:
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
-            indent = line[:len(line) - len(line.lstrip(" \t"))]
+            indent = line[: len(line) - len(line.lstrip(" \t"))]
             if len(indent) > len(m.group("ind")):
                 child = indent
             break
-        out.append(raw[:m.end()] + f"\n{child}require_approval: {word}" + raw[m.end():])
+        out.append(raw[: m.end()] + f"\n{child}require_approval: {word}" + raw[m.end() :])
     return out
 
 
@@ -1142,22 +1199,27 @@ def set_require_approval(value: bool, path=None) -> Path:
     nothing is written and ConfigError says to set it by hand."""
     import copy
     import shutil
+
     path = Path(path or _find_config_file())
-    target = path.resolve()          # a symlinked config stays a symlink
+    target = path.resolve()  # a symlinked config stays a symlink
     data_bytes = target.read_bytes()
     bom = data_bytes.startswith(b"\xef\xbb\xbf")
     try:
         raw = data_bytes.decode("utf-8-sig").replace("\r\n", "\n")
     except UnicodeDecodeError:
-        raise ConfigError(f"{path.name} isn't UTF-8, so it isn't rewritten. Set "
-                          f"channels.email.require_approval there by hand.")
+        raise ConfigError(
+            f"{path.name} isn't UTF-8, so it isn't rewritten. Set "
+            f"channels.email.require_approval there by hand."
+        ) from None
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as e:
-        raise ConfigError(f"Invalid YAML in {path.name}: {e}")
+        raise ConfigError(f"Invalid YAML in {path.name}: {e}") from e
     if _email_section(data) is None:
-        raise ConfigError(f"{path.name} has no channels.email section. Set "
-                          f"channels.email.require_approval there by hand.")
+        raise ConfigError(
+            f"{path.name} has no channels.email section. Set "
+            f"channels.email.require_approval there by hand."
+        )
     expected = copy.deepcopy(data)
     _email_section(expected)["require_approval"] = bool(value)
     word = "true" if value else "false"
@@ -1167,7 +1229,7 @@ def set_require_approval(value: bool, path=None) -> Path:
                 continue
         except yaml.YAMLError:
             continue
-        SellbirdConfig(**expected)          # still a valid config
+        SellbirdConfig(**expected)  # still a valid config
         if b"\r\n" in data_bytes:
             new = new.replace("\n", "\r\n")
         tmp = target.with_name(target.name + ".tmp")
@@ -1179,8 +1241,10 @@ def set_require_approval(value: bool, path=None) -> Path:
             tmp.unlink(missing_ok=True)
         _mode_cache.pop(str(target), None)
         return path
-    raise ConfigError(f"Couldn't change require_approval in {path.name} safely. "
-                      f"Set channels.email.require_approval: {word} there by hand.")
+    raise ConfigError(
+        f"Couldn't change require_approval in {path.name} safely. "
+        f"Set channels.email.require_approval: {word} there by hand."
+    )
 
 
 _mode_cache: dict[str, tuple[tuple, object]] = {}
@@ -1249,15 +1313,18 @@ def live_do_not_contact(config) -> list[str]:
             try:
                 value = do_not_contact_from_file(target)
             except Exception as e:
-                logger.warning(f"compliance.do_not_contact in {target.name} couldn't be read "
-                               f"({e}); still using the last good list.")
+                logger.warning(
+                    f"compliance.do_not_contact in {target.name} couldn't be read "
+                    f"({e}); still using the last good list."
+                )
             _dnc_cache[str(target)] = (stamp, value)
     except OSError:
         return compliance.do_not_contact
     if value is None:
         return compliance.do_not_contact
     if value != compliance.do_not_contact and isinstance(
-            getattr(config, "compliance", None), ComplianceConfig):
+        getattr(config, "compliance", None), ComplianceConfig
+    ):
         config.compliance.do_not_contact = value
     return value
 
@@ -1268,7 +1335,8 @@ def do_not_contact_from_file(path=None) -> list[str]:
     data = yaml.safe_load(read_user_text(path or _find_config_file()))
     section = data.get("compliance") if isinstance(data, dict) else None
     raw = section.get("do_not_contact") if isinstance(section, dict) else None
-    return ComplianceConfig(do_not_contact=raw).do_not_contact
+    # Raw YAML, validated (and cleaned) by the model's before-validator.
+    return ComplianceConfig.model_validate({"do_not_contact": raw}).do_not_contact
 
 
 def _find_config_file() -> str:
@@ -1281,6 +1349,7 @@ def _find_config_file() -> str:
     """
     # A home that names its config file uses exactly that one.
     from sellbird.workspace_home import current_home
+
     home_config = current_home().config_file
     if home_config is not None:
         if not home_config.exists():
@@ -1293,6 +1362,7 @@ def _find_config_file() -> str:
     # folder (SELLBIRD_HOME, a pipx install, Docker) reads its own config even
     # when started from a folder holding a sellbird.yaml.
     from sellbird.paths import HOME_ENV, is_checkout
+
     if is_checkout(PROJECT_ROOT) and not os.environ.get(HOME_ENV, "").strip():
         candidates = [
             Path.cwd() / "sellbird.local.yaml",

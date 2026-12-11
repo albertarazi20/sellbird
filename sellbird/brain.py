@@ -12,15 +12,18 @@ import json
 import logging
 import re
 import time
-from pathlib import Path
-
-from sellbird.state import StateManager
-
-logger = logging.getLogger("sellbird.brain")
+from typing import TYPE_CHECKING, TypedDict
 
 from sellbird.paths import PROJECT_ROOT
+from sellbird.state import StateManager
 from sellbird.textio import read_user_text
 from sellbird.workspace_home import current_home
+
+if TYPE_CHECKING:
+    from sellbird.codex import CodexClient, CodexQuotaClient
+    from sellbird.integrations.quota import QuotaClient
+
+logger = logging.getLogger("sellbird.brain")
 
 PROMPTS_DIR = PROJECT_ROOT / "prompts"
 SKILLS_DIR = PROJECT_ROOT / "skills"
@@ -75,6 +78,17 @@ def active_brain_status(raw: str, provider: str) -> dict:
     return status if status.get("provider") == provider else {}
 
 
+class _UsageRow(TypedDict):
+    """One model's usage within a Claude CLI result, as record_usage_event takes it."""
+
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_creation_tokens: int
+    cost_usd: float
+
+
 class BrainUnavailable(Exception):
     """The provider can't be used until the operator acts. Raised only where
     a caller must leave its input untouched for a later retry."""
@@ -90,6 +104,7 @@ def _read_knowledge(folder: str, name: str) -> str:
         return read_user_text(own)
     except FileNotFoundError:
         from sellbird.home import bundled_defaults
+
         shipped = bundled_defaults()
         if shipped is None or (shipped / folder / f"{name}.md") == own:
             raise
@@ -97,6 +112,10 @@ def _read_knowledge(folder: str, name: str) -> str:
 
 
 class Brain:
+    # The Codex adapter exists only for provider "codex" (fixed per Brain).
+    codex: "CodexClient | None"
+    quota: "QuotaClient | CodexQuotaClient"
+
     def __init__(self, state: StateManager, brain_config=None, transport=None):
         """``transport``, when given, replaces the Claude and Codex CLIs: an
         ``async transport(prompt, *, agent, task, timeout, expect_json) -> str``
@@ -126,6 +145,7 @@ class Brain:
         self._status_synced = False
         if self.provider == "codex":
             from sellbird.codex import CodexClient, CodexQuotaClient
+
             self.codex = CodexClient(
                 model=self.model, reasoning_effort=self.config.reasoning_effort
             )
@@ -133,17 +153,28 @@ class Brain:
         else:
             # Lazy import avoids a cycle (quota -> usage -> state).
             from sellbird.integrations.quota import QuotaClient
+
             self.quota = QuotaClient()
 
     @property
     def provider_label(self) -> str:
         return PROVIDER_LABELS[self.provider]
 
+    def _codex_client(self) -> "CodexClient":
+        """The Codex adapter. Only a Brain built with provider "codex" has one,
+        and the provider is fixed per Brain."""
+        if self.codex is None:
+            raise RuntimeError(f"Brain provider is {self.provider!r}, not 'codex'")
+        return self.codex
+
     @property
     def paused_reason(self) -> str:
         """Why calls are currently being skipped ("" when they aren't)."""
-        transport_paused = str(getattr(self.transport, "paused_reason", "") or "") \
-            if self.transport is not None else ""
+        transport_paused = (
+            str(getattr(self.transport, "paused_reason", "") or "")
+            if self.transport is not None
+            else ""
+        )
         if transport_paused:
             return transport_paused
         if self.unavailable:
@@ -171,13 +202,14 @@ class Brain:
         from sellbird.codex import CodexError
 
         await self._expire_usage_pause()
+        codex = self._codex_client()
         if self.unavailable:
-            unchanged = self.codex.fingerprint() == self._unavailable_fingerprint
+            unchanged = codex.fingerprint() == self._unavailable_fingerprint
             recent = time.monotonic() - self._unavailable_at < PROVIDER_RECHECK_SECONDS
             if unchanged and recent:
                 return self.unavailable
         try:
-            await self.codex.preflight()
+            await codex.preflight()
         except CodexError as e:
             if e.kind in _PERSISTENT_CODEX_KINDS:
                 await self._mark_unavailable(e)
@@ -190,7 +222,8 @@ class Brain:
         elif not self._status_synced:
             logger.info(
                 f"Codex ready: supported CLI, isolation verified, login and account "
-                f"valid, model {self.model or 'auto'} usable with no tools (no prompt sent).")
+                f"valid, model {self.model or 'auto'} usable with no tools (no prompt sent)."
+            )
             # A pause recorded before a restart must not outlive the problem.
             self._status_synced = True
             try:
@@ -198,8 +231,12 @@ class Brain:
             except Exception:
                 stored = {}
             until = stored.get("until")
-            if (stored.get("status") == "paused" and stored.get("kind") == "usage_limit"
-                    and isinstance(until, (int, float)) and until > time.time()):
+            if (
+                stored.get("status") == "paused"
+                and stored.get("kind") == "usage_limit"
+                and isinstance(until, (int, float))
+                and until > time.time()
+            ):
                 # Still inside a usage-limit pause recorded before a restart.
                 self._usage_limited_until = time.monotonic() + (until - time.time())
                 self._usage_pause_recorded = True
@@ -224,8 +261,9 @@ class Brain:
 
     def _fingerprint(self):
         if self.provider == "codex":
-            return self.codex.fingerprint()
+            return self._codex_client().fingerprint()
         from sellbird.claude_runtime import fingerprint
+
         return fingerprint()
 
     async def _start_usage_pause(self):
@@ -236,7 +274,9 @@ class Brain:
             "paused",
             f"{self.provider_label} usage limit reached for this plan; calls resume "
             f"after {resume}.",
-            kind="usage_limit", until=until)
+            kind="usage_limit",
+            until=until,
+        )
         self._usage_pause_recorded = True
 
     async def _expire_usage_pause(self):
@@ -253,8 +293,9 @@ class Brain:
         self._unavailable_at = time.monotonic()
         self._unavailable_fingerprint = self._fingerprint()
         if first:
-            await self._record_status("paused", self.unavailable,
-                                      kind=getattr(error, "kind", "setup"))
+            await self._record_status(
+                "paused", self.unavailable, kind=getattr(error, "kind", "setup")
+            )
 
     async def _mark_available(self):
         logger.info(f"{self.provider_label} is available again; resuming.")
@@ -264,11 +305,18 @@ class Brain:
 
     async def _record_status(self, status: str, reason: str, **extra):
         try:
-            await self.state.set_setting(BRAIN_STATUS_KEY, json.dumps({
-                "provider": self.provider, "status": status, "reason": reason[:500],
-                "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                **extra,
-            }))
+            await self.state.set_setting(
+                BRAIN_STATUS_KEY,
+                json.dumps(
+                    {
+                        "provider": self.provider,
+                        "status": status,
+                        "reason": reason[:500],
+                        "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        **extra,
+                    }
+                ),
+            )
         except Exception as e:
             logger.warning(f"Failed to record brain status: {e}")
 
@@ -292,12 +340,17 @@ class Brain:
         dashboard can attribute tokens and cost to specific work.
         """
         if self.transport is not None:
-            return await self._think_transport(prompt, expect_json=expect_json,
-                                               timeout=timeout, agent=agent, task=task)
+            return await self._think_transport(
+                prompt, expect_json=expect_json, timeout=timeout, agent=agent, task=task
+            )
         if self.provider == "codex":
             return await self._think_codex(
-                prompt, session_id=session_id, timeout=timeout,
-                max_retries=max_retries, agent=agent, task=task,
+                prompt,
+                session_id=session_id,
+                timeout=timeout,
+                max_retries=max_retries,
+                agent=agent,
+                task=task,
             )
 
         from sellbird import claude_runtime
@@ -350,9 +403,10 @@ class Brain:
                             process.communicate(prompt.encode("utf-8")),
                             timeout=timeout,
                         )
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         logger.error(
-                            f"Claude call timed out after {timeout:.0f}s. Killing process.")
+                            f"Claude call timed out after {timeout:.0f}s. Killing process."
+                        )
                         try:
                             process.kill()
                             await process.wait()
@@ -369,8 +423,7 @@ class Brain:
                         except ProcessLookupError:
                             pass
                         try:
-                            await asyncio.wait_for(process.wait(),
-                                                   timeout=KILL_REAP_SECONDS)
+                            await asyncio.wait_for(process.wait(), timeout=KILL_REAP_SECONDS)
                         except Exception as e:
                             logger.warning(f"Claude child not reaped on shutdown: {e!r}")
                         raise
@@ -380,9 +433,7 @@ class Brain:
 
                 if process.returncode != 0:
                     error = stderr.decode(errors="replace").strip()
-                    logger.error(
-                        f"Claude exited with code {process.returncode}: {error[:300]}"
-                    )
+                    logger.error(f"Claude exited with code {process.returncode}: {error[:300]}")
                     last_error = error
                     if any(p in error.lower() for p in _NON_RETRYABLE_PATTERNS):
                         logger.error(
@@ -401,8 +452,9 @@ class Brain:
                 except Exception as e:
                     logger.warning(f"Failed to record usage counter: {e}")
                 try:
-                    await self._record_usage(payload, agent=agent, task=task,
-                                             label=session_id or "")
+                    await self._record_usage(
+                        payload, agent=agent, task=task, label=session_id or ""
+                    )
                 except Exception as e:
                     logger.warning(f"Failed to record usage event: {e}")
 
@@ -471,8 +523,9 @@ class Brain:
                 )
                 await asyncio.sleep(delay)
             try:
-                result = await self.codex.run(
-                    prompt, timeout=timeout, skip_if=lambda: self.paused_reason)
+                result = await self._codex_client().run(
+                    prompt, timeout=timeout, skip_if=lambda: self.paused_reason
+                )
             except CodexError as e:
                 if e.kind == "paused":
                     logger.debug(f"Codex call skipped: {e}")
@@ -502,15 +555,15 @@ class Brain:
             except Exception as e:
                 logger.warning(f"Failed to record usage counter: {e}")
             try:
-                await self._record_codex_usage(result, agent=agent, task=task,
-                                               label=session_id or "")
+                await self._record_codex_usage(
+                    result, agent=agent, task=task, label=session_id or ""
+                )
             except Exception as e:
                 logger.warning(f"Failed to record usage event: {e}")
             return result.text
 
         logger.error(
-            f"Codex call failed after {max_retries + 1} attempts. "
-            f"Last error: {last_error[:200]}"
+            f"Codex call failed after {max_retries + 1} attempts. Last error: {last_error[:200]}"
         )
         return ""
 
@@ -518,7 +571,7 @@ class Brain:
         """One usage row per Codex call. ChatGPT plans aren't billed per
         token, so cost is recorded as 0 rather than estimated."""
         if not agent and label.startswith("sellbird-"):
-            agent = label[len("sellbird-"):].split("-")[0]
+            agent = label[len("sellbird-") :].split("-")[0]
         await self.state.record_usage_event(
             agent=agent,
             task=task or label,
@@ -548,16 +601,14 @@ class Brain:
             return raw, None
         return str(payload.get("result") or ""), payload
 
-    async def _record_usage(
-        self, payload: dict | None, agent: str, task: str, label: str
-    ):
+    async def _record_usage(self, payload: dict | None, agent: str, task: str, label: str):
         """Write per-model usage rows from a CLI result payload."""
         if not payload:
             return
 
         if not agent and label.startswith("sellbird-"):
             # Callers historically pass labels like "sellbird-scout-score".
-            agent = label[len("sellbird-"):].split("-")[0]
+            agent = label[len("sellbird-") :].split("-")[0]
 
         session = str(payload.get("session_id") or "")
         duration_ms = int(payload.get("duration_ms") or 0)
@@ -566,30 +617,34 @@ class Brain:
 
         # modelUsage includes subagent spend; the flat `usage` field does not.
         model_usage = payload.get("modelUsage")
-        rows = []
+        rows: list[_UsageRow] = []
         if isinstance(model_usage, dict) and model_usage:
             for model, mu in model_usage.items():
                 if not isinstance(mu, dict):
                     continue
-                rows.append({
-                    "model": str(model),
-                    "input_tokens": int(mu.get("inputTokens") or 0),
-                    "output_tokens": int(mu.get("outputTokens") or 0),
-                    "cache_read_tokens": int(mu.get("cacheReadInputTokens") or 0),
-                    "cache_creation_tokens": int(mu.get("cacheCreationInputTokens") or 0),
-                    "cost_usd": float(mu.get("costUSD") or 0.0),
-                })
+                rows.append(
+                    {
+                        "model": str(model),
+                        "input_tokens": int(mu.get("inputTokens") or 0),
+                        "output_tokens": int(mu.get("outputTokens") or 0),
+                        "cache_read_tokens": int(mu.get("cacheReadInputTokens") or 0),
+                        "cache_creation_tokens": int(mu.get("cacheCreationInputTokens") or 0),
+                        "cost_usd": float(mu.get("costUSD") or 0.0),
+                    }
+                )
         else:
             usage = payload.get("usage")
             if isinstance(usage, dict):
-                rows.append({
-                    "model": "",
-                    "input_tokens": int(usage.get("input_tokens") or 0),
-                    "output_tokens": int(usage.get("output_tokens") or 0),
-                    "cache_read_tokens": int(usage.get("cache_read_input_tokens") or 0),
-                    "cache_creation_tokens": int(usage.get("cache_creation_input_tokens") or 0),
-                    "cost_usd": float(payload.get("total_cost_usd") or 0.0),
-                })
+                rows.append(
+                    {
+                        "model": "",
+                        "input_tokens": int(usage.get("input_tokens") or 0),
+                        "output_tokens": int(usage.get("output_tokens") or 0),
+                        "cache_read_tokens": int(usage.get("cache_read_input_tokens") or 0),
+                        "cache_creation_tokens": int(usage.get("cache_creation_input_tokens") or 0),
+                        "cost_usd": float(payload.get("total_cost_usd") or 0.0),
+                    }
+                )
 
         for row in rows:
             await self.state.record_usage_event(
@@ -612,13 +667,8 @@ class Brain:
         task: str = "",
     ) -> dict | list | None:
         """Send a prompt and parse the response as JSON."""
-        full_prompt = (
-            prompt
-            + "\n\nRespond ONLY with valid JSON. No markdown, no explanation."
-        )
-        response = await self.think(
-            full_prompt, session_id=session_id, agent=agent, task=task
-        )
+        full_prompt = prompt + "\n\nRespond ONLY with valid JSON. No markdown, no explanation."
+        response = await self.think(full_prompt, session_id=session_id, agent=agent, task=task)
         self.last_reply_empty = not response
         if not response:
             return None
@@ -685,9 +735,7 @@ class Brain:
                 logger.debug(f"Quota check errored: {e}")
                 windows = None
             if windows:
-                worst = max(
-                    (w["utilization"] for w in windows.values()), default=0.0
-                )
+                worst = max((w["utilization"] for w in windows.values()), default=0.0)
                 within = worst < max_percent
                 if not within:
                     resets = ", ".join(
@@ -704,16 +752,19 @@ class Brain:
         calls = await self.check_usage()
         return calls < max_daily_calls
 
-    async def _think_transport(self, prompt: str, *, expect_json: bool, timeout: float,
-                               agent: str, task: str) -> str:
+    async def _think_transport(
+        self, prompt: str, *, expect_json: bool, timeout: float, agent: str, task: str
+    ) -> str:
         """One call through ``self.transport``. Never raises."""
         if self.paused_reason:
             return ""
         try:
             text = await asyncio.wait_for(
-                self.transport(prompt, agent=agent, task=task, timeout=timeout,
-                               expect_json=expect_json),
-                timeout=timeout)
+                self.transport(
+                    prompt, agent=agent, task=task, timeout=timeout, expect_json=expect_json
+                ),
+                timeout=timeout,
+            )
         except Exception as e:  # the transport's failure, or the timeout
             logger.warning(f"Brain transport call failed ({agent}/{task}): {type(e).__name__}: {e}")
             return ""
@@ -759,12 +810,24 @@ class Brain:
         # product_knowledge and competitive_intel are auto-generated by the trainer
         # and loaded by every agent that needs product context
         skill_map = {
-            "scout": ["prospecting_tactics", "lead_qualification", "account_navigation", "signal_playbook", "product_knowledge"],
+            "scout": [
+                "prospecting_tactics",
+                "lead_qualification",
+                "account_navigation",
+                "signal_playbook",
+                "product_knowledge",
+            ],
             # The writer gets a short prompt (prompts/writer.md) and only the part of
             # signal_playbook that fits each prospect (Writer._signal_guide): long
             # playbooks bury the few rules that matter for a 40-word email.
             "writer": ["product_knowledge", "competitive_intel"],
-            "handler": ["objection_handling", "sales_methodology", "offer_strategy", "product_knowledge", "competitive_intel"],
+            "handler": [
+                "objection_handling",
+                "sales_methodology",
+                "offer_strategy",
+                "product_knowledge",
+                "competitive_intel",
+            ],
             "sender": ["email_frameworks", "product_knowledge"],
             "linkedin": ["linkedin_outreach", "prospecting_tactics", "product_knowledge"],
         }

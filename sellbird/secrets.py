@@ -49,7 +49,8 @@ class SecretStoreLocked(SecretStoreUnavailable):
 
     def __init__(self) -> None:
         Exception.__init__(
-            self, "Your system keychain is locked or refused the request. Unlock it and try again.")
+            self, "Your system keychain is locked or refused the request. Unlock it and try again."
+        )
 
 
 def _check_ref(ref: str) -> None:

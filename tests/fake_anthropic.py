@@ -47,8 +47,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         _record(self, None)
-        self._send(404, {"type": "error", "error": {"type": "not_found_error",
-                                                    "message": "fake"}})
+        self._send(404, {"type": "error", "error": {"type": "not_found_error", "message": "fake"}})
 
     do_HEAD = do_GET
     do_DELETE = do_GET
@@ -65,32 +64,62 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/count_tokens"):
             return self._send(200, {"input_tokens": 1})
         if not path.endswith("/messages"):
-            return self._send(404, {"type": "error", "error": {
-                "type": "not_found_error", "message": "fake"}})
+            return self._send(
+                404, {"type": "error", "error": {"type": "not_found_error", "message": "fake"}}
+            )
         model = (body or {}).get("model", "fake-model") if isinstance(body, dict) else "fake"
-        usage = {"input_tokens": 1, "output_tokens": 1,
-                 "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
-        message = {"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
-                   "content": [], "stop_reason": None, "stop_sequence": None,
-                   "usage": usage}
+        usage = {
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
+        message = {
+            "id": "msg_fake",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": usage,
+        }
         if not (isinstance(body, dict) and body.get("stream")):
             message["content"] = [{"type": "text", "text": REPLY}]
             message["stop_reason"] = "end_turn"
             return self._send(200, message)
         events = [
             ("message_start", {"type": "message_start", "message": message}),
-            ("content_block_start", {"type": "content_block_start", "index": 0,
-                                     "content_block": {"type": "text", "text": ""}}),
-            ("content_block_delta", {"type": "content_block_delta", "index": 0,
-                                     "delta": {"type": "text_delta", "text": REPLY}}),
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "text", "text": ""},
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": REPLY},
+                },
+            ),
             ("content_block_stop", {"type": "content_block_stop", "index": 0}),
-            ("message_delta", {"type": "message_delta",
-                               "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                               "usage": {"output_tokens": 1}}),
+            (
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                    "usage": {"output_tokens": 1},
+                },
+            ),
             ("message_stop", {"type": "message_stop"}),
         ]
-        data = "".join(f"event: {name}\ndata: {json.dumps(payload)}\n\n"
-                       for name, payload in events).encode()
+        data = "".join(
+            f"event: {name}\ndata: {json.dumps(payload)}\n\n" for name, payload in events
+        ).encode()
         self._send(200, data, ctype="text/event-stream")
 
 

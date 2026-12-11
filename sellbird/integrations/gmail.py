@@ -26,8 +26,6 @@ from email.utils import formataddr, parseaddr
 
 import httpx
 
-from sellbird.paths import PROJECT_ROOT
-from sellbird.workspace_home import current_home
 from sellbird.integrations.mail_provider import (
     InboundMessage,
     MailIdentity,
@@ -40,6 +38,8 @@ from sellbird.integrations.mail_provider import (
     save_if_signed_in_as,
 )
 from sellbird.integrations.signature import SignatureError, load_signature, set_body
+from sellbird.paths import PROJECT_ROOT
+from sellbird.workspace_home import current_home
 
 logger = logging.getLogger("sellbird.gmail")
 
@@ -55,10 +55,13 @@ FULL_READ_EVERY_SECONDS = 24 * 3600
 # Labels that mean "not a reply to handle".
 _NOT_REPLIES = frozenset({"SENT", "DRAFT", "SPAM", "TRASH"})
 # Codecs Python accepts that are no real mail charset (see _extract_text).
-_NOT_MAIL_CHARSETS = frozenset({"punycode", "idna", "utf_7", "unicode_escape", "raw_unicode_escape"})
+_NOT_MAIL_CHARSETS = frozenset(
+    {"punycode", "idna", "utf_7", "unicode_escape", "raw_unicode_escape"}
+)
 MAX_DECODE_BYTES = 200_000
 # _request's answer for a 404 when the caller asked to know.
 _GONE = object()
+
 
 class GmailError(RuntimeError):
     pass
@@ -101,9 +104,15 @@ class GmailProvider(MailProvider):
     name = "gmail"
     carries_headers = True
 
-    def __init__(self, config, env, transport=None, *,
-                 identity: MailIdentity | None = None,
-                 tokens: TokenSource | None = None):
+    def __init__(
+        self,
+        config,
+        env,
+        transport=None,
+        *,
+        identity: MailIdentity | None = None,
+        tokens: TokenSource | None = None,
+    ):
         self.config = config
         self.client_id = getattr(env, "gmail_client_id", "")
         self.client_secret = getattr(env, "gmail_client_secret", "")
@@ -121,7 +130,7 @@ class GmailProvider(MailProvider):
         # reached (kept by confirm_read).
         self._history_id: str | None = None
         self._last_full_read = 0.0
-        self._verify_week = False      # list the week once more after a full read
+        self._verify_week = False  # list the week once more after a full read
         self._pending: tuple | None = None
         # Settable: a mailbox transport points it at the inbox it sends from.
         self.identity = identity or identity_from_config(config)
@@ -146,29 +155,34 @@ class GmailProvider(MailProvider):
         stored = self._load()
         if not stored:
             self._token_problem = missing_token_text(
-                self._tokens, "not signed in to Gmail. Run 'sellbird gmail auth'.")
+                self._tokens, "not signed in to Gmail. Run 'sellbird gmail auth'."
+            )
             logger.error("Gmail: " + self._token_problem)
             return None
         # Why there's no token, for whoever asked (get_replies says it).
-        unreachable = ("couldn't reach Google to refresh the Gmail sign-in{}; "
-                       "Sellbird tries again next cycle.")
+        unreachable = (
+            "couldn't reach Google to refresh the Gmail sign-in{}; Sellbird tries again next cycle."
+        )
         try:
             async with self._client() as client:
-                resp = await client.post(TOKEN_URL, data={
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                    "refresh_token": stored["refresh_token"],
-                    "grant_type": "refresh_token",
-                })
+                resp = await client.post(
+                    TOKEN_URL,
+                    data={
+                        "client_id": self.client_id,
+                        "client_secret": self.client_secret,
+                        "refresh_token": stored["refresh_token"],
+                        "grant_type": "refresh_token",
+                    },
+                )
         except httpx.HTTPError as e:
             logger.error(f"Gmail token refresh failed: {e}")
             self._token_problem = unreachable.format(f" ({type(e).__name__})")
             return None
         if resp.status_code in (400, 401, 403):
-            fix = ("Connect this inbox again." if self._tokens
-                   else "Run 'sellbird gmail auth'.")
-            self._token_problem = (f"Google rejected the saved Gmail sign-in ({resp.status_code}). "
-                                   + fix)
+            fix = "Connect this inbox again." if self._tokens else "Run 'sellbird gmail auth'."
+            self._token_problem = (
+                f"Google rejected the saved Gmail sign-in ({resp.status_code}). " + fix
+            )
             logger.error(f"Gmail token refresh rejected ({resp.status_code}). " + fix)
             return None
         if resp.status_code != 200:
@@ -204,17 +218,14 @@ class GmailProvider(MailProvider):
         headers = {"Authorization": f"Bearer {token}"}
         try:
             async with self._client() as client:
-                resp = await client.request(
-                    method, f"{API_BASE}{path}", headers=headers, **kwargs
-                )
+                resp = await client.request(method, f"{API_BASE}{path}", headers=headers, **kwargs)
         except httpx.HTTPError as e:
             logger.error(f"Gmail request failed ({path}): {e}")
             if sending:
                 # The request may have reached Gmail before the connection failed.
                 raise RuntimeError("Gmail send outcome is unknown") from e
             return None
-        if sending and not (200 <= resp.status_code < 300
-                            or 400 <= resp.status_code < 500):
+        if sending and not (200 <= resp.status_code < 300 or 400 <= resp.status_code < 500):
             raise RuntimeError("Gmail send outcome is unknown")
         if resp.status_code == 404 and not_found is not None:
             return not_found
@@ -223,9 +234,11 @@ class GmailProvider(MailProvider):
             return None
         try:
             data = resp.json()
-            if sending and (not isinstance(data, dict)
-                            or not isinstance(data.get("id"), str)
-                            or not data["id"].strip()):
+            if sending and (
+                not isinstance(data, dict)
+                or not isinstance(data.get("id"), str)
+                or not data["id"].strip()
+            ):
                 raise ValueError("Missing Gmail send message ID")
             return data
         except ValueError as e:
@@ -274,7 +287,8 @@ class GmailProvider(MailProvider):
         if gmail_id:
             try:
                 meta = await self._request(
-                    "GET", f"/messages/{gmail_id}",
+                    "GET",
+                    f"/messages/{gmail_id}",
                     params={"format": "metadata", "metadataHeaders": "Message-ID"},
                 )
             except Exception:
@@ -284,15 +298,19 @@ class GmailProvider(MailProvider):
             metadata = meta.get("payload") if isinstance(meta, dict) else None
             headers = metadata.get("headers") if isinstance(metadata, dict) else None
             for h in headers if isinstance(headers, list) else []:
-                if (isinstance(h, dict) and isinstance(h.get("name"), str)
-                        and h["name"].lower() == "message-id"
-                        and isinstance(h.get("value"), str)):
+                if (
+                    isinstance(h, dict)
+                    and isinstance(h.get("name"), str)
+                    and h["name"].lower() == "message-id"
+                    and isinstance(h.get("value"), str)
+                ):
                     message_id = h["value"]
         return SendResult(
             ok=True,
             message_id=message_id or gmail_id,
-            thread_ref=(data.get("threadId", "")
-                        if isinstance(data.get("threadId", ""), str) else ""),
+            thread_ref=(
+                data.get("threadId", "") if isinstance(data.get("threadId", ""), str) else ""
+            ),
         )
 
     async def get_replies(self, limit: int = 500) -> list[InboundMessage]:
@@ -307,11 +325,13 @@ class GmailProvider(MailProvider):
         week) means the 7-day read again.
         """
         if not await self._token():
-            raise GmailError(self._token_problem
-                             or "not signed in to Gmail. Run 'sellbird gmail auth'.")
+            raise GmailError(
+                self._token_problem or "not signed in to Gmail. Run 'sellbird gmail auth'."
+            )
         self._pending = None
-        recent_full = (self._last_full_read
-                       and time.time() - self._last_full_read < FULL_READ_EVERY_SECONDS)
+        recent_full = (
+            self._last_full_read and time.time() - self._last_full_read < FULL_READ_EVERY_SECONDS
+        )
         if self._history_id and recent_full:
             changed = await self._read_history(self._history_id)
             if changed is not None:
@@ -323,8 +343,11 @@ class GmailProvider(MailProvider):
                     # be in neither read. A cycle later the index has caught
                     # up, so the first history read lists the week once more.
                     have = {m.provider_id for m in messages}
-                    messages = messages + [m for m in await self._read_week(limit, prune=False)
-                                           if m.provider_id not in have]
+                    messages = messages + [
+                        m
+                        for m in await self._read_week(limit, prune=False)
+                        if m.provider_id not in have
+                    ]
                     verified = True
                 self._pending = (marker, False, verified)
                 return messages
@@ -367,7 +390,10 @@ class GmailProvider(MailProvider):
         if msg_id in self._read_cache:
             return self._read_cache[msg_id], self._label_cache.get(msg_id, frozenset())
         data = await self._request(
-            "GET", f"/messages/{msg_id}", params={"format": "full"}, not_found=_GONE,
+            "GET",
+            f"/messages/{msg_id}",
+            params={"format": "full"},
+            not_found=_GONE,
         )
         if data is _GONE:
             return _GONE
@@ -376,16 +402,23 @@ class GmailProvider(MailProvider):
         msg = self._parse_message(data)
         labels = data.get("labelIds")
         self._read_cache[msg_id] = msg
-        self._label_cache[msg_id] = frozenset(l for l in labels if isinstance(l, str)) \
-            if isinstance(labels, list) else frozenset()
+        self._label_cache[msg_id] = (
+            frozenset(label for label in labels if isinstance(label, str))
+            if isinstance(labels, list)
+            else frozenset()
+        )
         return msg, self._label_cache[msg_id]
 
     async def _read_history(self, start: str):
         """(replies added to the inbox since ``start``, the new marker), or
         None when Gmail no longer has ``start``."""
-        params = {"startHistoryId": start, "historyTypes": ["messageAdded", "labelAdded"],
-                  "labelId": "INBOX", "maxResults": 500}
-        wanted: list[tuple[str, bool]] = []      # (id, moved into the inbox)
+        params = {
+            "startHistoryId": start,
+            "historyTypes": ["messageAdded", "labelAdded"],
+            "labelId": "INBOX",
+            "maxResults": 500,
+        }
+        wanted: list[tuple[str, bool]] = []  # (id, moved into the inbox)
         seen_tokens = set()
         marker = None
         for page in range(1, MAX_INBOX_PAGES + 1):
@@ -407,7 +440,9 @@ class GmailProvider(MailProvider):
                 for entry in record.get("messagesAdded") or []:
                     wanted.append((_entry_id(entry, page), False))
                 for entry in record.get("labelsAdded") or []:
-                    if "INBOX" in ((entry.get("labelIds") if isinstance(entry, dict) else None) or []):
+                    if "INBOX" in (
+                        (entry.get("labelIds") if isinstance(entry, dict) else None) or []
+                    ):
                         wanted.append((_entry_id(entry, page), True))
             token = data.get("nextPageToken")
             if token is None:
@@ -417,8 +452,9 @@ class GmailProvider(MailProvider):
             seen_tokens.add(token)
             params["pageToken"] = token
         else:
-            raise GmailError(f"history has more than {MAX_INBOX_PAGES} pages; "
-                             "refusing a partial read")
+            raise GmailError(
+                f"history has more than {MAX_INBOX_PAGES} pages; refusing a partial read"
+            )
         out, done = [], set()
         for msg_id, moved_in in wanted:
             if msg_id in done:
@@ -446,8 +482,10 @@ class GmailProvider(MailProvider):
         not a cap: a reply beyond the first page must still stop its
         follow-ups. Bounded like the Graph provider (MAX_INBOX_PAGES of
         Gmail's largest pages, which are ids only), never partial."""
-        params = {"q": "in:inbox -from:me newer_than:7d",
-                  "maxResults": max(1, min(500, int(limit)))}
+        params = {
+            "q": "in:inbox -from:me newer_than:7d",
+            "maxResults": max(1, min(500, int(limit))),
+        }
         out = []
         seen_ids = set()
         seen_tokens = set()
@@ -467,7 +505,7 @@ class GmailProvider(MailProvider):
                     continue
                 seen_ids.add(msg_id)
                 got = await self._fetch(msg_id, f"inbox page {page}")
-                if got is _GONE:          # deleted since the listing
+                if got is _GONE:  # deleted since the listing
                     continue
                 if got[0]:
                     out.append(got[0])
@@ -477,22 +515,21 @@ class GmailProvider(MailProvider):
                 # (not on a recheck, which shouldn't drop what history fetched).
                 if prune:
                     self._read_cache = {k: v for k, v in self._read_cache.items() if k in seen_ids}
-                    self._label_cache = {k: v for k, v in self._label_cache.items() if k in seen_ids}
+                    self._label_cache = {
+                        k: v for k, v in self._label_cache.items() if k in seen_ids
+                    }
                 return out
             if not isinstance(token, str) or not token or token in seen_tokens:
                 raise GmailError(f"inbox page {page}: invalid or repeated nextPageToken")
             seen_tokens.add(token)
             params["pageToken"] = token
-        raise GmailError(
-            f"inbox has more than {MAX_INBOX_PAGES} pages; refusing a partial read"
-        )
+        raise GmailError(f"inbox has more than {MAX_INBOX_PAGES} pages; refusing a partial read")
 
     @staticmethod
     def _parse_message(data: dict) -> InboundMessage | None:
         payload = data.get("payload") or {}
         headers = {
-            h.get("name", "").lower(): h.get("value", "")
-            for h in payload.get("headers", [])
+            h.get("name", "").lower(): h.get("value", "") for h in payload.get("headers", [])
         }
         from_email = parseaddr(headers.get("from", ""))[1].lower()
         if not from_email:
@@ -515,6 +552,7 @@ class GmailProvider(MailProvider):
     @staticmethod
     def _extract_text(payload: dict) -> str:
         """Depth-first hunt for the text/plain part of a MIME tree."""
+
         def decode(part) -> str:
             data = (part.get("body") or {}).get("data", "")
             if not data:
@@ -530,8 +568,11 @@ class GmailProvider(MailProvider):
             try:
                 headers = part.get("headers")
                 for header in headers if isinstance(headers, list) else []:
-                    if (isinstance(header, dict) and isinstance(header.get("value"), str)
-                            and str(header.get("name") or "").lower() == "content-type"):
+                    if (
+                        isinstance(header, dict)
+                        and isinstance(header.get("value"), str)
+                        and str(header.get("name") or "").lower() == "content-type"
+                    ):
                         mime = Message()
                         mime["Content-Type"] = header["value"]
                         charset = mime.get_content_charset() or "utf-8"
@@ -544,7 +585,7 @@ class GmailProvider(MailProvider):
                 # heartbeat) and the escape codecs let them shape the text.
                 if codecs.lookup(charset).name.replace("-", "_") in _NOT_MAIL_CHARSETS:
                     charset = "utf-8"
-            except (LookupError, ValueError, TypeError):   # unknown, or a null in the name
+            except (LookupError, ValueError, TypeError):  # unknown, or a null in the name
                 charset = "utf-8"
             # Sellbird keeps 5,000 characters of a body; decode no further than
             # that could need.
@@ -563,6 +604,7 @@ class GmailProvider(MailProvider):
                 return text
         if payload.get("mimeType", "").startswith("text/html"):
             import re
+
             html = decode(payload)
             return re.sub(r"<[^>]+>", " ", html)
         return ""
@@ -572,7 +614,8 @@ class GmailProvider(MailProvider):
             return False, "GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET missing from .env"
         if not self._load():
             return False, missing_token_text(
-                self._tokens, "Not authorized yet — run 'sellbird gmail auth'")
+                self._tokens, "Not authorized yet — run 'sellbird gmail auth'"
+            )
         data = await self._request("GET", "/profile")
         if data and data.get("emailAddress"):
             return True, f"Connected as {data['emailAddress']}"
@@ -582,23 +625,36 @@ class GmailProvider(MailProvider):
 def authorized_address(access_token: str, transport=None) -> str:
     """The address a fresh access token belongs to (Gmail /profile), lowercased."""
     with httpx.Client(timeout=TIMEOUT, transport=transport) as client:
-        resp = client.get(f"{API_BASE}/profile",
-                          headers={"Authorization": f"Bearer {access_token}"})
+        resp = client.get(
+            f"{API_BASE}/profile", headers={"Authorization": f"Bearer {access_token}"}
+        )
     resp.raise_for_status()
     return (resp.json().get("emailAddress") or "").strip().lower()
 
 
-def _store_authorized(record: dict, access_token: str, *,
-                      save: Callable[[dict], None] | None,
-                      expected_address: str | None, transport=None) -> bool:
+def _store_authorized(
+    record: dict,
+    access_token: str,
+    *,
+    save: Callable[[dict], None] | None,
+    expected_address: str | None,
+    transport=None,
+) -> bool:
     return save_if_signed_in_as(
-        record, expected_address,
-        lambda: authorized_address(access_token, transport), save or _save_token)
+        record,
+        expected_address,
+        lambda: authorized_address(access_token, transport),
+        save or _save_token,
+    )
 
 
-def run_auth_flow(client_id: str, client_secret: str, *,
-                  save: Callable[[dict], None] | None = None,
-                  expected_address: str | None = None) -> bool:
+def run_auth_flow(
+    client_id: str,
+    client_secret: str,
+    *,
+    save: Callable[[dict], None] | None = None,
+    expected_address: str | None = None,
+) -> bool:
     """One-time OAuth (installed-app loopback). Blocks until the browser
     round-trip completes; stores the refresh token for GmailProvider.
 
@@ -616,15 +672,21 @@ def run_auth_flow(client_id: str, client_secret: str, *,
 
     state = secrets.token_urlsafe(16)
     redirect_uri = f"http://localhost:{LOOPBACK_PORT}"
-    auth_url = AUTH_URL + "?" + urllib.parse.urlencode({
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": SCOPE,
-        "access_type": "offline",
-        "prompt": "consent",
-        "state": state,
-    })
+    auth_url = (
+        AUTH_URL
+        + "?"
+        + urllib.parse.urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": SCOPE,
+                "access_type": "offline",
+                "prompt": "consent",
+                "state": state,
+            }
+        )
+    )
 
     result: dict = {}
     done = threading.Event()
@@ -633,15 +695,15 @@ def run_auth_flow(client_id: str, client_secret: str, *,
         def do_GET(self):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if query.get("state", [""])[0] != state:
-                self.send_response(400); self.end_headers()
+                self.send_response(400)
+                self.end_headers()
                 return
             result["code"] = query.get("code", [""])[0]
             result["error"] = query.get("error", [""])[0]
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(
-                b"<h2>Sellbird is connected to Gmail.</h2>You can close this tab.")
+            self.wfile.write(b"<h2>Sellbird is connected to Gmail.</h2>You can close this tab.")
             done.set()
 
         def log_message(self, *args):
@@ -663,29 +725,39 @@ def run_auth_flow(client_id: str, client_secret: str, *,
         print(f"  Authorization failed: {result.get('error') or 'no code returned'}")
         return False
 
-    resp = httpx.post(TOKEN_URL, data={
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "code": result["code"],
-        "grant_type": "authorization_code",
-        "redirect_uri": redirect_uri,
-    }, timeout=30)
+    resp = httpx.post(
+        TOKEN_URL,
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": result["code"],
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+        },
+        timeout=30,
+    )
     if resp.status_code != 200:
         print(f"  Token exchange failed ({resp.status_code}): {resp.text[:200]}")
         return False
     data = resp.json()
     if not data.get("refresh_token"):
-        print("  Google returned no refresh token. Remove Sellbird from your"
-              " account's third-party access list and retry.")
+        print(
+            "  Google returned no refresh token. Remove Sellbird from your"
+            " account's third-party access list and retry."
+        )
         return False
     record = {
         "refresh_token": data["refresh_token"],
         "scope": data.get("scope", SCOPE),
         "obtained_at": int(time.time()),
     }
-    if not _store_authorized(record, data.get("access_token", ""), save=save,
-                             expected_address=expected_address):
+    if not _store_authorized(
+        record, data.get("access_token", ""), save=save, expected_address=expected_address
+    ):
         return False
-    print("  ✓ Gmail authorized." if save else
-          f"  ✓ Gmail authorized. Token stored at {current_home().gmail_token_file}")
+    print(
+        "  ✓ Gmail authorized."
+        if save
+        else f"  ✓ Gmail authorized. Token stored at {current_home().gmail_token_file}"
+    )
     return True

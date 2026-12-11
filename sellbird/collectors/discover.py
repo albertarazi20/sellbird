@@ -21,20 +21,22 @@ already learned.
 """
 
 import asyncio
-import time
 import base64
 import logging
 import math
 import re
-from html import unescape
+import time
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from html import unescape
+from typing import NotRequired, TypedDict
 from urllib.parse import urlparse
 
 import httpx
 
 from sellbird.models import Company
-from sellbird.recommended import link as recommended_link, tag_for_url
+from sellbird.recommended import link as recommended_link
+from sellbird.recommended import tag_for_url
 
 logger = logging.getLogger("sellbird.collectors.discover")
 
@@ -50,73 +52,79 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=45.0, write=10.0, pool=10.0)
 # Anchored on a dot boundary, not the string start: SERP results arrive as
 # `en.wikipedia.org` and `m.facebook.com` at least as often as bare domains,
 # and `^(www\.)?` catches neither.
-JUNK_DOMAIN_PATTERNS = tuple(re.compile(p, re.I) for p in (
-    # directories & marketplaces
-    r"(^|\.)(yelp|yellowpages|superpages|manta|bbb|angi|angieslist|homeadvisor)\.",
-    r"(^|\.)(thumbtack|houzz|porch|buildzoom|networx|modernize|nextdoor)\.",
-    r"(^|\.)(facebook|instagram|twitter|x|linkedin|youtube|tiktok|pinterest)\.",
-    r"(^|\.)(meetup|eventbrite)\.",
-    r"(^|\.)(indeed|glassdoor|ziprecruiter|craigslist|zillow|realtor)\.",
-    r"(^|\.)(mapquest|foursquare|tripadvisor|trustpilot|birdeye|expertise)\.",
-    r"(directory|listings?|find-?a-|top\d+|best-?of)\.",
-    # Job boards, directories, and marketplaces.
-    r"(^|\.)(naukri|jobrapido|jobsora|empleos|shine|foundit|timesjobs|freelancer|upwork)\.",
-    # Indian directories & marketplaces
-    r"(^|\.)(indiamart|justdial|tradeindia|exportersindia|sulekha|urbanpro|yet5)\.",
-    r"(^|\.)(olx|quikr|flipkart|snapdeal|myntra|shopclues|etsy|ebay|alibaba|aliexpress)\.",
-    # hobby communities & model repositories — never a prospect
-    r"(^|\.)(boardgamegeek|team-bhp|hackaday|instructables|thingiverse|printables|cults3d|thangs|grabcad)\.",
-    # media & reference
-    r"(^|\.)(wikipedia|reddit|quora|medium|substack|forbes|inc|entrepreneur)\.",
-    r"(news|magazine|journal|gazette|tribune|herald)\.(com|org|net)$",
-    # institutional
-    r"\.(edu|gov|mil)$",
-    r"(hospital|healthsystem|medicalcenter)\.",
-    r"health\.org$",
-    # startup databases, launch sites and tech press (the YC preset's noise)
-    r"(^|\.)(ycombinator|workatastartup|startupschool|yclist|ycdb|seedtable)\.",
-    r"(^|\.)(crunchbase|techcrunch|wellfound|angel|tracxn|pitchbook)\.",
-    r"(^|\.)(cbinsights|producthunt|f6s|dealroom|growjo|owler|zoominfo)\.",
-    r"(^|\.)github\.com$",
-    # hosted job boards: the company is whoever's board it is, not the host
-    r"(^|\.)(job-)?boards\.(eu\.)?greenhouse\.io$",
-    r"(^|\.)jobs\.(eu\.)?lever\.co$",
-    r"(^|\.)jobs\.ashbyhq\.com$",
-    r"(^|\.)(apply|jobs)\.workable\.com$",
-    r"(^|\.)(jobs|careers)\.smartrecruiters\.com$",
-    r"(^|\.)jobs\.jobvite\.com$",
-    r"(^|\.)ats\.rippling\.com$",
-    r"(^|\.)(myworkdayjobs|applytojob)\.com$",
-    # a company's board on these lives on a subdomain; the bare domain is
-    # the vendor, which may be someone's prospect
-    r"\.(icims|bamboohr|recruitee|teamtailor)\.com$",
-    r"\.breezy\.hr$",
-    r"\.jobs\.personio\.(de|com)$",
-    # job sites named for the job: jobs.com, careers.co.uk
-    r"^(jobs|careers)\.((co|com|org|net|ac)\.)?[a-z]{2,}$",
-    # accelerators' own sites (the accelerator preset's noise)
-    r"(^|\.)(techstars|antler|joinef|southparkcommons|aigrant|a16z|pioneer|plugandplaytechcenter|plugandplay)\.",
-    r"(^|\.)(500\.co|neo\.com)$",
-    # funding news, wires and round trackers (the funding preset's noise)
-    r"(^|\.)(prnewswire|businesswire|globenewswire|accesswire|einpresswire|newswire|finsmes|axios)\.",
-    r"(^|\.)(venturebeat|siliconangle|eu-startups|sifted|geekwire|thesaasnews|fortune|bloomberg)\.",
-    r"(^|\.)(reuters|wsj|cnbc|businessinsider|privco|recentfunding|pulse2|startupfundraising)\.",
-    r"(^|\.)(startupintros|openvc|siliconcanals|startupdaily|e27|similarweb|vcbacked|roundos)\.",
-    r"(^|\.)(techfundingnews|startups\.gallery)",
-    r"(^|\.)tech\.eu$",
-    # infrastructure that is never a prospect
-    r"(^|\.)(google|bing|yahoo|duckduckgo|amazon|apple|microsoft)\.",
-    r"(wordpress|wix|squarespace|shopify|godaddy|weebly|webflow)\.com$",
-))
+JUNK_DOMAIN_PATTERNS = tuple(
+    re.compile(p, re.I)
+    for p in (
+        # directories & marketplaces
+        r"(^|\.)(yelp|yellowpages|superpages|manta|bbb|angi|angieslist|homeadvisor)\.",
+        r"(^|\.)(thumbtack|houzz|porch|buildzoom|networx|modernize|nextdoor)\.",
+        r"(^|\.)(facebook|instagram|twitter|x|linkedin|youtube|tiktok|pinterest)\.",
+        r"(^|\.)(meetup|eventbrite)\.",
+        r"(^|\.)(indeed|glassdoor|ziprecruiter|craigslist|zillow|realtor)\.",
+        r"(^|\.)(mapquest|foursquare|tripadvisor|trustpilot|birdeye|expertise)\.",
+        r"(directory|listings?|find-?a-|top\d+|best-?of)\.",
+        # Job boards, directories, and marketplaces.
+        r"(^|\.)(naukri|jobrapido|jobsora|empleos|shine|foundit|timesjobs|freelancer|upwork)\.",
+        # Indian directories & marketplaces
+        r"(^|\.)(indiamart|justdial|tradeindia|exportersindia|sulekha|urbanpro|yet5)\.",
+        r"(^|\.)(olx|quikr|flipkart|snapdeal|myntra|shopclues|etsy|ebay|alibaba|aliexpress)\.",
+        # hobby communities & model repositories — never a prospect
+        r"(^|\.)(boardgamegeek|team-bhp|hackaday|instructables|thingiverse|printables|cults3d|thangs|grabcad)\.",
+        # media & reference
+        r"(^|\.)(wikipedia|reddit|quora|medium|substack|forbes|inc|entrepreneur)\.",
+        r"(news|magazine|journal|gazette|tribune|herald)\.(com|org|net)$",
+        # institutional
+        r"\.(edu|gov|mil)$",
+        r"(hospital|healthsystem|medicalcenter)\.",
+        r"health\.org$",
+        # startup databases, launch sites and tech press (the YC preset's noise)
+        r"(^|\.)(ycombinator|workatastartup|startupschool|yclist|ycdb|seedtable)\.",
+        r"(^|\.)(crunchbase|techcrunch|wellfound|angel|tracxn|pitchbook)\.",
+        r"(^|\.)(cbinsights|producthunt|f6s|dealroom|growjo|owler|zoominfo)\.",
+        r"(^|\.)github\.com$",
+        # hosted job boards: the company is whoever's board it is, not the host
+        r"(^|\.)(job-)?boards\.(eu\.)?greenhouse\.io$",
+        r"(^|\.)jobs\.(eu\.)?lever\.co$",
+        r"(^|\.)jobs\.ashbyhq\.com$",
+        r"(^|\.)(apply|jobs)\.workable\.com$",
+        r"(^|\.)(jobs|careers)\.smartrecruiters\.com$",
+        r"(^|\.)jobs\.jobvite\.com$",
+        r"(^|\.)ats\.rippling\.com$",
+        r"(^|\.)(myworkdayjobs|applytojob)\.com$",
+        # a company's board on these lives on a subdomain; the bare domain is
+        # the vendor, which may be someone's prospect
+        r"\.(icims|bamboohr|recruitee|teamtailor)\.com$",
+        r"\.breezy\.hr$",
+        r"\.jobs\.personio\.(de|com)$",
+        # job sites named for the job: jobs.com, careers.co.uk
+        r"^(jobs|careers)\.((co|com|org|net|ac)\.)?[a-z]{2,}$",
+        # accelerators' own sites (the accelerator preset's noise)
+        r"(^|\.)(techstars|antler|joinef|southparkcommons|aigrant|a16z|pioneer|plugandplaytechcenter|plugandplay)\.",
+        r"(^|\.)(500\.co|neo\.com)$",
+        # funding news, wires and round trackers (the funding preset's noise)
+        r"(^|\.)(prnewswire|businesswire|globenewswire|accesswire|einpresswire|newswire|finsmes|axios)\.",
+        r"(^|\.)(venturebeat|siliconangle|eu-startups|sifted|geekwire|thesaasnews|fortune|bloomberg)\.",
+        r"(^|\.)(reuters|wsj|cnbc|businessinsider|privco|recentfunding|pulse2|startupfundraising)\.",
+        r"(^|\.)(startupintros|openvc|siliconcanals|startupdaily|e27|similarweb|vcbacked|roundos)\.",
+        r"(^|\.)(techfundingnews|startups\.gallery)",
+        r"(^|\.)tech\.eu$",
+        # infrastructure that is never a prospect
+        r"(^|\.)(google|bing|yahoo|duckduckgo|amazon|apple|microsoft)\.",
+        r"(wordpress|wix|squarespace|shopify|godaddy|weebly|webflow)\.com$",
+    )
+)
 
 # Names that mean the row is a category page or an aggregator, not a business.
-JUNK_NAME_PATTERNS = tuple(re.compile(p, re.I) for p in (
-    r"^\s*(top|best|\d+)\s+\d*\s*(best\s+)?\w+.*\b(in|near|of)\b",
-    r"\b(directory|listings?|reviews? of|compare|find a)\b",
-    # "Ohio HOA Management Company List", "List of Plumbers in Austin"
-    r"\b(compan(y|ies)|firms?|contractors?|businesses|providers?)\s+list\b",
-    r"\blist of\b",
-))
+JUNK_NAME_PATTERNS = tuple(
+    re.compile(p, re.I)
+    for p in (
+        r"^\s*(top|best|\d+)\s+\d*\s*(best\s+)?\w+.*\b(in|near|of)\b",
+        r"\b(directory|listings?|reviews? of|compare|find a)\b",
+        # "Ohio HOA Management Company List", "List of Plumbers in Austin"
+        r"\b(compan(y|ies)|firms?|contractors?|businesses|providers?)\s+list\b",
+        r"\blist of\b",
+    )
+)
 
 
 def normalize_domain(url_or_domain: str) -> str:
@@ -142,7 +150,8 @@ def normalize_domain(url_or_domain: str) -> str:
 # the domain — "management" matches managementharbor.com but says nothing.
 
 _TITLE_SEPARATORS = re.compile(r"\s+[|\-–—·•]\s+|\s*[|•·]\s*|:\s+")
-_GENERIC_NAME_WORDS = frozenset("""
+_GENERIC_NAME_WORDS = frozenset(
+    """
 home page welcome official site website hoa hoas management manager managers
 mgmt mgt company companies co inc llc ltd corp firm group services service
 property properties community communities association associations condo
@@ -150,7 +159,8 @@ condominium residential homeowners owners real estate the and of in for best
 top leading trusted local full arizona phoenix az texas tx florida fl
 california ca nevada nv colorado co georgia ga carolina nc usa us america
 roofing roof roofers roofer plumbing plumber plumbers contact about
-""".split())
+""".split()
+)
 
 
 def _words(text: str) -> list[str]:
@@ -182,12 +192,16 @@ def _segment_domain_evidence(segment: str, stem: str) -> int:
     """Amount of distinctive domain evidence, shared by SERP and homepage names."""
     if not _segment_matches_domain(segment, stem):
         return 0
-    return sum(len(w) for w in set(_words(segment))
-               if w not in _GENERIC_NAME_WORDS and len(w) >= 3 and w in stem)
+    return sum(
+        len(w)
+        for w in set(_words(segment))
+        if w not in _GENERIC_NAME_WORDS and len(w) >= 3 and w in stem
+    )
 
 
-_SPLIT_WORDS = sorted((w for w in _GENERIC_NAME_WORDS | {"with", "your"}
-                       if len(w) >= 4), key=len, reverse=True)
+_SPLIT_WORDS = sorted(
+    (w for w in _GENERIC_NAME_WORDS | {"with", "your"} if len(w) >= 4), key=len, reverse=True
+)
 
 
 def _split_stem(stem: str) -> list[str]:
@@ -217,8 +231,10 @@ def name_from_domain(domain: str) -> str:
     stem = normalize_domain(domain).rsplit(".", 1)[0]
     words = [w for chunk in re.split(r"[-_.]+", stem) if chunk for w in _split_stem(chunk)]
     # Short vowel-less leftovers are initials: "kq" → "KQ".
-    return " ".join(w.upper() if len(w) <= 3 and not re.search(r"[aeiouy]", w)
-                    else w.capitalize() for w in words)
+    return " ".join(
+        w.upper() if len(w) <= 3 and not re.search(r"[aeiouy]", w) else w.capitalize()
+        for w in words
+    )
 
 
 def name_matches_domain(name: str, domain: str) -> bool:
@@ -232,19 +248,23 @@ def site_name_from_html(html: str, domain: str) -> str:
     or "" when neither names it in a way the domain backs up."""
     stem = _domain_stem(domain)
     candidates = []
-    for pat in (r'<meta[^>]+property=["\']og:site_name["\'][^>]*content=["\']([^"\']+)',
-                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*property=["\']og:site_name',
-                r"(?is)<title[^>]*>(.*?)</title>"):
+    for pat in (
+        r'<meta[^>]+property=["\']og:site_name["\'][^>]*content=["\']([^"\']+)',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*property=["\']og:site_name',
+        r"(?is)<title[^>]*>(.*?)</title>",
+    ):
         m = re.search(pat, html or "", re.I)
         if m:
             candidates.append(unescape(re.sub(r"\s+", " ", m.group(1))).strip())
     # Distinctive brand evidence wins; equally backed names prefer the fullest
     # form: "The Management Harbor" over og's "Management Harbor".
-    matches = [seg for text in candidates
-               for seg in (x.strip(" ,.-") for x in _TITLE_SEPARATORS.split(text))
-               if seg and len(seg) <= 60 and _segment_matches_domain(seg, stem)]
-    return max(matches, key=lambda seg: (_segment_domain_evidence(seg, stem), len(seg)),
-               default="")
+    matches = [
+        seg
+        for text in candidates
+        for seg in (x.strip(" ,.-") for x in _TITLE_SEPARATORS.split(text))
+        if seg and len(seg) <= 60 and _segment_matches_domain(seg, stem)
+    ]
+    return max(matches, key=lambda seg: (_segment_domain_evidence(seg, stem), len(seg)), default="")
 
 
 def business_name(title: str, domain: str) -> str:
@@ -253,8 +273,9 @@ def business_name(title: str, domain: str) -> str:
     title = re.sub(r"\s*(\.\.\.|…)\s*$", "", (title or "").strip())
     if stem and title:
         segments = [segment.strip(" ,.-") for segment in _TITLE_SEPARATORS.split(title)]
-        matches = [seg for seg in segments
-                   if seg and len(seg) <= 60 and _segment_matches_domain(seg, stem)]
+        matches = [
+            seg for seg in segments if seg and len(seg) <= 60 and _segment_matches_domain(seg, stem)
+        ]
         # Prefer the segment with the most distinctive domain evidence rather
         # than the first incidental substring. Stable ties preserve title order.
         if matches:
@@ -285,9 +306,10 @@ NOMINATIM = "https://nominatim.openstreetmap.org/search"
 GEOCODE_UA = "Sellbird/0.1 (open-source sales agent; github.com/ethanplusai/sellbird)"
 
 
-async def geocode_city(state, city: str, radius_km: int = 40,
-                       client: httpx.AsyncClient | None = None) -> str:
-    """"Denver, CO" -> "39.7392,-104.9903,40". Cached permanently."""
+async def geocode_city(
+    state, city: str, radius_km: int = 40, client: httpx.AsyncClient | None = None
+) -> str:
+    """ "Denver, CO" -> "39.7392,-104.9903,40". Cached permanently."""
     if not city:
         return ""
     cache_key = f"geo:{city.strip().lower()}"
@@ -323,10 +345,12 @@ async def geocode_city(state, city: str, radius_km: int = 40,
     return f"{point},{radius_km}"
 
 
-async def resolve_coordinates(state, queries: list["DiscoveryQuery"],
-                              radius_km: int = 40,
-                              client: httpx.AsyncClient | None = None
-                              ) -> list["DiscoveryQuery"]:
+async def resolve_coordinates(
+    state,
+    queries: list["DiscoveryQuery"],
+    radius_km: int = 40,
+    client: httpx.AsyncClient | None = None,
+) -> list["DiscoveryQuery"]:
     """Fill in coordinates for any query that lacks them.
 
     Configured ``icp.geo_coordinates`` always wins; this only covers what the
@@ -337,7 +361,7 @@ async def resolve_coordinates(state, queries: list["DiscoveryQuery"],
     points: dict[str, str] = {}
     for i, city in enumerate(sorted(needed)):
         if i:
-            await asyncio.sleep(1.1)     # Nominatim: max 1 request/second
+            await asyncio.sleep(1.1)  # Nominatim: max 1 request/second
         points[city] = await geocode_city(state, city, radius_km, client)
 
     for query in queries:
@@ -364,15 +388,15 @@ class Business:
     review_count: int | None = None
     is_claimed: bool | None = None
     has_website: bool | None = None
-    rank: int | None = None          # organic rank, when the provider gives one
-    local_pack_rank: int | None = None   # slot in Google's local 3-pack (ads excluded)
-    maps_rank: int | None = None     # position in Google Maps results
-    keyword: str = ""                # the search that produced the ranks above
-    external_id: str = ""            # "<provider>:<stable id>"
-    alt_ids: tuple[str, ...] = ()    # other ids the same business was stored under
+    rank: int | None = None  # organic rank, when the provider gives one
+    local_pack_rank: int | None = None  # slot in Google's local 3-pack (ads excluded)
+    maps_rank: int | None = None  # position in Google Maps results
+    keyword: str = ""  # the search that produced the ranks above
+    external_id: str = ""  # "<provider>:<stable id>"
+    alt_ids: tuple[str, ...] = ()  # other ids the same business was stored under
     source_url: str = ""
     provider: str = ""
-    raw_title: str = ""             # SERP evidence for junk filtering before normalization
+    raw_title: str = ""  # SERP evidence for junk filtering before normalization
 
     def identity(self) -> str:
         return self.domain or self.external_id
@@ -382,13 +406,13 @@ class Business:
 class DiscoveryQuery:
     """What to look for, and where."""
 
-    term: str                        # "roofing contractor"
-    location: str = ""               # "Denver, CO"
-    category: str = ""               # provider-native category slug, optional
-    coordinate: str = ""             # "lat,lng,radius_km" for listings providers
-    depth: int = 30                  # SERP depth; ignored by listings providers
-    limit: int = 100                 # max records to take from one query
-    preset: str = ""                 # PRESETS key that built it, if any
+    term: str  # "roofing contractor"
+    location: str = ""  # "Denver, CO"
+    category: str = ""  # provider-native category slug, optional
+    coordinate: str = ""  # "lat,lng,radius_km" for listings providers
+    depth: int = 30  # SERP depth; ignored by listings providers
+    limit: int = 100  # max records to take from one query
+    preset: str = ""  # PRESETS key that built it, if any
 
     def keyword(self) -> str:
         return f"{self.term} {self.location}".strip()
@@ -400,19 +424,57 @@ class DiscoveryQuery:
 # else passes through with its commas tightened; a name DataForSEO doesn't
 # know comes back as a task error, which the run reports.
 US_STATES = {
-    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
-    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
-    "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii",
-    "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
-    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
-    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
-    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
-    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
-    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
-    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
-    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
-    "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
-    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+    "AL": "Alabama",
+    "AK": "Alaska",
+    "AZ": "Arizona",
+    "AR": "Arkansas",
+    "CA": "California",
+    "CO": "Colorado",
+    "CT": "Connecticut",
+    "DE": "Delaware",
+    "DC": "District of Columbia",
+    "FL": "Florida",
+    "GA": "Georgia",
+    "HI": "Hawaii",
+    "ID": "Idaho",
+    "IL": "Illinois",
+    "IN": "Indiana",
+    "IA": "Iowa",
+    "KS": "Kansas",
+    "KY": "Kentucky",
+    "LA": "Louisiana",
+    "ME": "Maine",
+    "MD": "Maryland",
+    "MA": "Massachusetts",
+    "MI": "Michigan",
+    "MN": "Minnesota",
+    "MS": "Mississippi",
+    "MO": "Missouri",
+    "MT": "Montana",
+    "NE": "Nebraska",
+    "NV": "Nevada",
+    "NH": "New Hampshire",
+    "NJ": "New Jersey",
+    "NM": "New Mexico",
+    "NY": "New York",
+    "NC": "North Carolina",
+    "ND": "North Dakota",
+    "OH": "Ohio",
+    "OK": "Oklahoma",
+    "OR": "Oregon",
+    "PA": "Pennsylvania",
+    "RI": "Rhode Island",
+    "SC": "South Carolina",
+    "SD": "South Dakota",
+    "TN": "Tennessee",
+    "TX": "Texas",
+    "UT": "Utah",
+    "VT": "Vermont",
+    "VA": "Virginia",
+    "WA": "Washington",
+    "WV": "West Virginia",
+    "WI": "Wisconsin",
+    "WY": "Wyoming",
 }
 _US_STATE_NAMES = {v.lower(): v for v in US_STATES.values()}
 
@@ -422,7 +484,7 @@ DEFAULT_LOCATION_CODE = 2840
 
 
 def dataforseo_location_name(place: str) -> str:
-    """"Denver, CO" -> "Denver,Colorado,United States"."""
+    """ "Denver, CO" -> "Denver,Colorado,United States"."""
     parts = [p.strip() for p in (place or "").split(",") if p.strip()]
     if len(parts) == 2:
         state = US_STATES.get(parts[1].upper()) or _US_STATE_NAMES.get(parts[1].lower())
@@ -475,7 +537,7 @@ class DiscoveryProvider:
 
     key: str = ""
     label: str = ""
-    kind: str = "listings"           # listings | serp
+    kind: str = "listings"  # listings | serp
     blurb: str = ""
     cost_note: str = ""
     free_tier: str = ""
@@ -497,6 +559,7 @@ class DiscoveryProvider:
         — a silent no-op that reads as success. Name the bad keys here,
         before any money or time is spent.
         """
+
         def _missing(value) -> bool:
             if not isinstance(value, str):
                 return not value
@@ -512,8 +575,9 @@ class DiscoveryProvider:
         """Projected spend, in dollars, before anything is called."""
         return 0.0
 
-    async def fetch(self, client: httpx.AsyncClient, env: dict,
-                    query: DiscoveryQuery) -> list[Business]:
+    async def fetch(
+        self, client: httpx.AsyncClient, env: dict, query: DiscoveryQuery
+    ) -> list[Business]:
         raise NotImplementedError
 
     # Shared helper: providers report their own per-query spend so the run log
@@ -525,7 +589,24 @@ class DiscoveryProvider:
     remaining_budget: float = math.inf
 
 
-class DataForSEOListings(DiscoveryProvider):
+class _DataForSEOAccount:
+    """The login and endpoint every DataForSEO provider shares."""
+
+    def _auth(self, env: dict) -> str:
+        raw = f"{env['dataforseo_login']}:{env['dataforseo_password']}"
+        return base64.b64encode(raw.encode()).decode()
+
+    def base_url(self, env: dict) -> str:
+        # The sandbox mirrors the response schema exactly and is never
+        # charged — the right target for a first run and for the test suite.
+        return (
+            "https://sandbox.dataforseo.com/v3"
+            if env.get("dataforseo_sandbox")
+            else "https://api.dataforseo.com/v3"
+        )
+
+
+class DataForSEOListings(_DataForSEOAccount, DiscoveryProvider):
     """Google Business Profile data as a queryable database, not a scrape.
 
     The cheapest way to enumerate local businesses anywhere, and the only one
@@ -537,9 +618,11 @@ class DataForSEOListings(DiscoveryProvider):
     label = "DataForSEO Business Listings"
     kind = "listings"
     needs_coordinates = True
-    blurb = ("Enumerate every business of a type within a radius, with phone, "
-             "domain, rating and whether the listing is claimed. Best choice "
-             "for local trades, clinics and contractors.")
+    blurb = (
+        "Enumerate every business of a type within a radius, with phone, "
+        "domain, rating and whether the listing is claimed. Best choice "
+        "for local trades, clinics and contractors."
+    )
     cost_note = "$0.372 per 1,000 businesses ($0.012/query + $0.00036 each)"
     free_tier = "$1 signup credit; $50 minimum deposit to go live"
     signup_url = recommended_link("dataforseo")
@@ -551,17 +634,6 @@ class DataForSEOListings(DiscoveryProvider):
 
     def estimate(self, queries):
         return sum(self.TASK_COST + self.ITEM_COST * q.limit for q in queries)
-
-    def _auth(self, env: dict) -> str:
-        raw = f"{env['dataforseo_login']}:{env['dataforseo_password']}"
-        return base64.b64encode(raw.encode()).decode()
-
-    def base_url(self, env: dict) -> str:
-        # The sandbox mirrors the response schema exactly and is never
-        # charged — the right target for a first run and for the test suite.
-        return ("https://sandbox.dataforseo.com/v3"
-                if env.get("dataforseo_sandbox") else
-                "https://api.dataforseo.com/v3")
 
     async def fetch(self, client, env, query):
         payload = {
@@ -581,8 +653,10 @@ class DataForSEOListings(DiscoveryProvider):
 
         r = await client.post(
             f"{self.base_url(env)}/business_data/business_listings/search/live",
-            headers={"Authorization": f"Basic {self._auth(env)}",
-                     "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Basic {self._auth(env)}",
+                "Content-Type": "application/json",
+            },
             json=[payload],
         )
         r.raise_for_status()
@@ -592,7 +666,7 @@ class DataForSEOListings(DiscoveryProvider):
 
     def _to_business(self, item: dict) -> Business:
         url = item.get("url") or ""
-        rating = (item.get("rating") or {})
+        rating = item.get("rating") or {}
         addr = item.get("address_info") or {}
         city = ", ".join(x for x in (addr.get("city"), addr.get("region")) if x)
         return Business(
@@ -614,7 +688,7 @@ class DataForSEOListings(DiscoveryProvider):
         )
 
 
-class DataForSEOSerp(DiscoveryProvider):
+class DataForSEOSerp(_DataForSEOAccount, DiscoveryProvider):
     """Organic rank — and the local 3-pack above it — as the buying signal.
 
     Buy the rank, not the list. A business sitting at 11-30 for its own core
@@ -627,17 +701,21 @@ class DataForSEOSerp(DiscoveryProvider):
     label = "DataForSEO SERP (organic rank)"
     kind = "serp"
     needs_coordinates = True
-    blurb = ("Search '<service> <city>' from the city centre and record where "
-             "each business ranks, plus who holds the local 3-pack. Discovers "
-             "businesses you didn't have AND scores the ones you did.")
+    blurb = (
+        "Search '<service> <city>' from the city centre and record where "
+        "each business ranks, plus who holds the local 3-pack. Discovers "
+        "businesses you didn't have AND scores the ones you did."
+    )
     cost_note = "$0.002 per 10 results (Live). Depth 30 costs $0.006 a search"
     free_tier = "$1 signup credit; free sandbox; $50 minimum deposit to go live"
     signup_url = recommended_link("dataforseo")
     env_keys = ("dataforseo_login", "dataforseo_password")
-    caveat = ("Google removed 100-results-per-page in September 2025, so depth "
-              "100 now costs 10x depth 10. Depth 20-30 is the sweet spot; "
-              "below rank 30 it is mostly directories anyway. Rank depends on "
-              "where the searcher stands. This is the view from the city centre.")
+    caveat = (
+        "Google removed 100-results-per-page in September 2025, so depth "
+        "100 now costs 10x depth 10. Depth 20-30 is the sweet spot; "
+        "below rank 30 it is mostly directories anyway. Rank depends on "
+        "where the searcher stands. This is the view from the city centre."
+    )
 
     # Live mode. The standard queue is $0.0006 but asynchronous (post a task,
     # poll for it minutes later); the run loop checks the spend cap between
@@ -648,20 +726,19 @@ class DataForSEOSerp(DiscoveryProvider):
     # what "when we searched from downtown Denver" means. Chosen so that if
     # the unit were metres it would still be 2 km, still downtown.
     POINT_RADIUS = "2000"
-    rank_codes = ("SERP_RANK", "IN_LOCAL_PACK")
+    rank_codes: tuple[str, ...] = ("SERP_RANK", "IN_LOCAL_PACK")
 
     def estimate(self, queries):
         # Billing is base price x number of pages, 10 results to a page.
         return sum(self.PAGE_COST * max(1, -(-q.depth // 10)) for q in queries)
 
-    _auth = DataForSEOListings._auth
-    base_url = DataForSEOListings.base_url
-
     async def _post(self, client, env, endpoint, task):
         r = await client.post(
             f"{self.base_url(env)}/{endpoint}",
-            headers={"Authorization": f"Basic {self._auth(env)}",
-                     "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Basic {self._auth(env)}",
+                "Content-Type": "application/json",
+            },
             json=[task],
         )
         r.raise_for_status()
@@ -671,9 +748,18 @@ class DataForSEOSerp(DiscoveryProvider):
 
     async def fetch(self, client, env, query):
         keyword = query.keyword()
-        items = await self._post(client, env, "serp/google/organic/live/advanced", {
-            "keyword": keyword, "language_code": "en", "depth": query.depth,
-            "device": "desktop", **_dfs_location(query, self.POINT_RADIUS)})
+        items = await self._post(
+            client,
+            env,
+            "serp/google/organic/live/advanced",
+            {
+                "keyword": keyword,
+                "language_code": "en",
+                "depth": query.depth,
+                "device": "desktop",
+                **_dfs_location(query, self.POINT_RADIUS),
+            },
+        )
 
         # One Business per identity: a company in the pack AND at organic 14
         # is one prospect with two facts, not two prospects.
@@ -684,13 +770,20 @@ class DataForSEOSerp(DiscoveryProvider):
                 domain = normalize_domain(item.get("domain") or item.get("url") or "")
                 if not domain:
                     continue
-                biz = found.setdefault(domain, Business(
-                    name=business_name(item.get("title") or "", domain),
-                    raw_title=item.get("title") or "",
-                    domain=domain, website=item.get("url") or "",
-                    location=query.location, has_website=True,
-                    source_url=item.get("url") or "",
-                    provider=self.key, keyword=keyword))
+                biz = found.setdefault(
+                    domain,
+                    Business(
+                        name=business_name(item.get("title") or "", domain),
+                        raw_title=item.get("title") or "",
+                        domain=domain,
+                        website=item.get("url") or "",
+                        location=query.location,
+                        has_website=True,
+                        source_url=item.get("url") or "",
+                        provider=self.key,
+                        keyword=keyword,
+                    ),
+                )
                 # rank_group is position within organic results.
                 # `position` in this payload means left/right column, NOT rank.
                 biz.rank = _best(biz.rank, item.get("rank_group"))
@@ -701,18 +794,22 @@ class DataForSEOSerp(DiscoveryProvider):
                 if not ident:
                     continue
                 rating = item.get("rating") or {}
-                biz = found.get(ident)
-                if biz is None:
-                    biz = found[ident] = Business(
-                        name=item.get("title") or "", raw_title=item.get("title") or "",
-                        domain=domain, website=item.get("url") or "",
+                if ident not in found:
+                    found[ident] = Business(
+                        name=item.get("title") or "",
+                        raw_title=item.get("title") or "",
+                        domain=domain,
+                        website=item.get("url") or "",
                         location=query.location,
                         # No website button in the pack is not proof there
                         # is no website, so this stays unknown.
                         has_website=True if domain else None,
                         external_id="" if domain else ident,
                         source_url=item.get("url") or "",
-                        provider=self.key, keyword=keyword)
+                        provider=self.key,
+                        keyword=keyword,
+                    )
+                biz = found[ident]
                 biz.phone = biz.phone or item.get("phone") or ""
                 if rating.get("value") is not None:
                     biz.rating = rating.get("value")
@@ -732,15 +829,19 @@ class DataForSEOMaps(DataForSEOSerp):
     key = "dataforseo_maps"
     label = "DataForSEO Google Maps (map rank)"
     kind = "serp"
-    blurb = ("Search Google Maps for '<service> <city>' and record each "
-             "business's map position, rating, category and claimed status, "
-             "including businesses with no website at all.")
+    blurb = (
+        "Search Google Maps for '<service> <city>' and record each "
+        "business's map position, rating, category and claimed status, "
+        "including businesses with no website at all."
+    )
     cost_note = "$0.002 per search of up to 100 results (Live)"
-    caveat = ("Map rank depends heavily on where the searcher stands; Sellbird "
-              "searches from the city centre at city zoom. Treat it as 'when we "
-              "searched from downtown', not an absolute position.")
+    caveat = (
+        "Map rank depends heavily on where the searcher stands; Sellbird "
+        "searches from the city centre at city zoom. Treat it as 'when we "
+        "searched from downtown', not an absolute position."
+    )
 
-    SERP_COST = 0.002     # per SERP of up to 100 results
+    SERP_COST = 0.002  # per SERP of up to 100 results
     rank_codes = ("MAPS_RANK",)
     # City-wide zoom; DataForSEO accepts 3z-21z and defaults to 17z (a few
     # streets), which would rank only whoever is closest to the pin.
@@ -751,9 +852,17 @@ class DataForSEOMaps(DataForSEOSerp):
 
     async def fetch(self, client, env, query):
         keyword = query.keyword()
-        items = await self._post(client, env, "serp/google/maps/live/advanced", {
-            "keyword": keyword, "language_code": "en", "depth": query.depth,
-            **_dfs_location(query, self.ZOOM)})
+        items = await self._post(
+            client,
+            env,
+            "serp/google/maps/live/advanced",
+            {
+                "keyword": keyword,
+                "language_code": "en",
+                "depth": query.depth,
+                **_dfs_location(query, self.ZOOM),
+            },
+        )
         out = []
         for item in items:
             # maps_paid_item is an ad; only organic map results have a rank.
@@ -766,20 +875,29 @@ class DataForSEOMaps(DataForSEOSerp):
                 continue
             rating = item.get("rating") or {}
             addr = item.get("address_info") or {}
-            out.append(Business(
-                name=item.get("title") or "", raw_title=item.get("title") or "",
-                domain=domain, website=url, phone=item.get("phone") or "",
-                address=item.get("address") or "",
-                location=", ".join(x for x in (addr.get("city"), addr.get("region")) if x)
-                         or query.location,
-                category=item.get("category") or "",
-                rating=rating.get("value"), review_count=rating.get("votes_count"),
-                is_claimed=item.get("is_claimed"),
-                has_website=bool(url or domain),
-                maps_rank=item.get("rank_group"),
-                external_id=external, alt_ids=alt_ids, source_url=url,
-                provider=self.key, keyword=keyword,
-            ))
+            out.append(
+                Business(
+                    name=item.get("title") or "",
+                    raw_title=item.get("title") or "",
+                    domain=domain,
+                    website=url,
+                    phone=item.get("phone") or "",
+                    address=item.get("address") or "",
+                    location=", ".join(x for x in (addr.get("city"), addr.get("region")) if x)
+                    or query.location,
+                    category=item.get("category") or "",
+                    rating=rating.get("value"),
+                    review_count=rating.get("votes_count"),
+                    is_claimed=item.get("is_claimed"),
+                    has_website=bool(url or domain),
+                    maps_rank=item.get("rank_group"),
+                    external_id=external,
+                    alt_ids=alt_ids,
+                    source_url=url,
+                    provider=self.key,
+                    keyword=keyword,
+                )
+            )
         return out
 
 
@@ -815,8 +933,10 @@ class Serper(DiscoveryProvider):
     label = "Serper"
     kind = "serp"
     rank_codes = ("SERP_RANK",)
-    blurb = ("Fast Google search with rank positions. The easiest one to try: "
-             "2,500 free queries, no credit card, one API key.")
+    blurb = (
+        "Fast Google search with rank positions. The easiest one to try: "
+        "2,500 free queries, no credit card, one API key."
+    )
     cost_note = "~$0.30-$1.00 per 1,000 searches depending on plan"
     free_tier = "2,500 queries free, no card required"
     signup_url = "https://serper.dev"
@@ -830,8 +950,7 @@ class Serper(DiscoveryProvider):
     async def fetch(self, client, env, query):
         r = await client.post(
             "https://google.serper.dev/search",
-            headers={"X-API-KEY": env["serper_api_key"],
-                     "Content-Type": "application/json"},
+            headers={"X-API-KEY": env["serper_api_key"], "Content-Type": "application/json"},
             # Free accounts reject num > 10 (HTTP 400 "Query pattern not
             # allowed for free accounts"), verified 2026-10-26.
             json={"q": query.keyword(), "num": max(1, min(query.depth, 10))},
@@ -843,17 +962,19 @@ class Serper(DiscoveryProvider):
             domain = normalize_domain(item.get("link") or "")
             if not domain:
                 continue
-            out.append(Business(
-                name=business_name(item.get("title") or "", domain),
-                raw_title=item.get("title") or "",
-                domain=domain,
-                website=item.get("link") or "",
-                location=query.location,
-                rank=item.get("position"),
-                has_website=True,
-                source_url=item.get("link") or "",
-                provider=self.key,
-            ))
+            out.append(
+                Business(
+                    name=business_name(item.get("title") or "", domain),
+                    raw_title=item.get("title") or "",
+                    domain=domain,
+                    website=item.get("link") or "",
+                    location=query.location,
+                    rank=item.get("position"),
+                    has_website=True,
+                    source_url=item.get("link") or "",
+                    provider=self.key,
+                )
+            )
         return out
 
 
@@ -863,20 +984,25 @@ class TinyFish(DiscoveryProvider):
     no particular place, so they find businesses but are not recorded as a
     Google rank (SERP_RANK means a Google position searched from a point).
     """
+
     key = "tinyfish"
     label = "TinyFish"
     kind = "serp"
     rank_codes = ()
-    blurb = ("Free web search with a key. Finds businesses by phrase; it "
-             "records no search rank, since its ordering isn't Google's.")
+    blurb = (
+        "Free web search with a key. Finds businesses by phrase; it "
+        "records no search rank, since its ordering isn't Google's."
+    )
     cost_note = "free"
     free_tier = "free with a key, no card: 30 searches a minute, 500 an hour"
     signup_url = "https://agent.tinyfish.ai/api-keys"
     env_keys = ("tinyfish_api_key",)
-    caveat = ("Needs TINYFISH_API_KEY in .env. Sellbird paces itself to 30 searches "
-              "a minute; a depth-30 phrase is 3 searches, so about 160 phrases an "
-              "hour fit in the 500. No SERP_RANK: use Serper or DataForSEO SERP "
-              "for rank signals.")
+    caveat = (
+        "Needs TINYFISH_API_KEY in .env. Sellbird paces itself to 30 searches "
+        "a minute; a depth-30 phrase is 3 searches, so about 160 phrases an "
+        "hour fit in the 500. No SERP_RANK: use Serper or DataForSEO SERP "
+        "for rank signals."
+    )
 
     ENDPOINT = "https://api.search.tinyfish.ai"
     # 30 a minute, with a little room, and a little under 500 an hour.
@@ -885,8 +1011,8 @@ class TinyFish(DiscoveryProvider):
 
     def __init__(self):
         self._last_call = 0.0
-        self._calls: list[float] = []      # this hour's, oldest first
-        self._lock: tuple | None = None     # (event loop, its lock)
+        self._calls: list[float] = []  # this hour's, oldest first
+        self._lock: tuple | None = None  # (event loop, its lock)
 
     async def _pace(self):
         """Wait for the next free slot, or stop before the hour's allowance
@@ -903,7 +1029,8 @@ class TinyFish(DiscoveryProvider):
                 minutes = int((3600 - (now - self._calls[0])) // 60) + 1
                 raise ProviderExhausted(
                     f"TinyFish allows 500 searches an hour and this hour's are used up. "
-                    f"Run again in about {minutes} minutes.")
+                    f"Run again in about {minutes} minutes."
+                )
             wait = self._last_call + self.MIN_INTERVAL - now
             if self._last_call and wait > 0:
                 await asyncio.sleep(wait)
@@ -913,8 +1040,9 @@ class TinyFish(DiscoveryProvider):
     def estimate(self, queries: list[DiscoveryQuery]) -> float:
         return 0.0
 
-    async def fetch(self, client: httpx.AsyncClient, env: dict,
-                    query: DiscoveryQuery) -> list[Business]:
+    async def fetch(
+        self, client: httpx.AsyncClient, env: dict, query: DiscoveryQuery
+    ) -> list[Business]:
         api_key = env.get("tinyfish_api_key", "").strip()
         if not api_key:
             raise RuntimeError("TinyFish needs TINYFISH_API_KEY in .env")
@@ -930,8 +1058,7 @@ class TinyFish(DiscoveryProvider):
         out: list[Business] = []
 
         for page in range(pages_needed):
-
-            params = {
+            params: dict[str, str | int] = {
                 "query": query.keyword(),
                 "page": page,
             }
@@ -958,7 +1085,8 @@ class TinyFish(DiscoveryProvider):
                         continue
                     raise ProviderExhausted(
                         "TinyFish: rate limited (it allows 30 searches a minute and 500 an "
-                        "hour). Try again later, or with fewer phrases.")
+                        "hour). Try again later, or with fewer phrases."
+                    )
                 break
 
             if r is None:
@@ -967,7 +1095,8 @@ class TinyFish(DiscoveryProvider):
             if r.status_code == 401:
                 raise ProviderExhausted(
                     "TinyFish: Invalid or missing API key (HTTP 401). "
-                    "Check TINYFISH_API_KEY in .env or get a free key at https://agent.tinyfish.ai/api-keys")
+                    "Check TINYFISH_API_KEY in .env or get a free key at https://agent.tinyfish.ai/api-keys"
+                )
             if r.status_code == 402:
                 err_msg = ""
                 try:
@@ -980,7 +1109,8 @@ class TinyFish(DiscoveryProvider):
                 except Exception:
                     pass
                 raise ProviderExhausted(
-                    f"TinyFish refused the search (HTTP 402). {err_msg}".strip())
+                    f"TinyFish refused the search (HTTP 402). {err_msg}".strip()
+                )
             r.raise_for_status()
 
             try:
@@ -1002,18 +1132,20 @@ class TinyFish(DiscoveryProvider):
                 if not domain:
                     continue
                 title = item.get("title") or ""
-                out.append(Business(
-                    name=business_name(title, domain),
-                    raw_title=title,
-                    domain=domain,
-                    website=url,
-                    location=query.location,
-                    rank=None,
-                    has_website=True,
-                    source_url=url,
-                    provider=self.key,
-                    keyword=keyword,
-                ))
+                out.append(
+                    Business(
+                        name=business_name(title, domain),
+                        raw_title=title,
+                        domain=domain,
+                        website=url,
+                        location=query.location,
+                        rank=None,
+                        has_website=True,
+                        source_url=url,
+                        provider=self.key,
+                        keyword=keyword,
+                    )
+                )
 
             # If this page returned fewer than 10 results, no more pages exist.
             if len(items) < 10:
@@ -1035,16 +1167,20 @@ class OpenStreetMap(DiscoveryProvider):
     label = "OpenStreetMap (Overpass)"
     kind = "listings"
     needs_coordinates = True
-    blurb = ("Free public map data. No signup, no key, no card. Try the whole "
-             "pipeline for nothing before you pay anyone.")
+    blurb = (
+        "Free public map data. No signup, no key, no card. Try the whole "
+        "pipeline for nothing before you pay anyone."
+    )
     cost_note = "free"
     free_tier = "unlimited, within community rate etiquette"
     signup_url = "https://www.openstreetmap.org"
     env_keys = ()
-    caveat = ("Coverage is thin for any trade without a storefront. OSM maps "
-              "premises, so it holds under 2,000 roofers for the entire US. "
-              "Great for a free trial run or as a cross-reference; not a "
-              "complete list.")
+    caveat = (
+        "Coverage is thin for any trade without a storefront. OSM maps "
+        "premises, so it holds under 2,000 roofers for the entire US. "
+        "Great for a free trial run or as a cross-reference; not a "
+        "complete list."
+    )
 
     # Several public Overpass instances run the same API. The main one
     # throttles readily, so try the mirrors before giving up — a free source
@@ -1079,8 +1215,7 @@ class OpenStreetMap(DiscoveryProvider):
     # radius, so Overpass gets its own and asks the server for a matching
     # slice of execution time. Slow beats empty-handed, and a run that cannot
     # afford the wait stops on MAX_PROSPECTS_PER_CYCLE, not on a timeout.
-    HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0,
-                                 pool=10.0)
+    HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
     SERVER_TIMEOUT = 90
     # Statuses that say "this mirror, right now" rather than "this query":
     # throttling, a gateway that lost its backend, an overloaded instance, a
@@ -1090,41 +1225,41 @@ class OpenStreetMap(DiscoveryProvider):
 
     # A friendly term maps to the OSM tags that actually carry those businesses.
     TAG_MAP = {
-        "roof": ['craft=roofer', 'shop=roofing'],
-        "plumb": ['craft=plumber'],
-        "hvac": ['craft=hvac'],
-        "electric": ['craft=electrician'],
-        "dentist": ['amenity=dentist'],
-        "lawyer": ['office=lawyer'],
-        "attorney": ['office=lawyer'],
-        "contractor": ['craft=builder', 'office=construction_company'],
-        "landscap": ['craft=gardener', 'shop=garden_centre'],
+        "roof": ["craft=roofer", "shop=roofing"],
+        "plumb": ["craft=plumber"],
+        "hvac": ["craft=hvac"],
+        "electric": ["craft=electrician"],
+        "dentist": ["amenity=dentist"],
+        "lawyer": ["office=lawyer"],
+        "attorney": ["office=lawyer"],
+        "contractor": ["craft=builder", "office=construction_company"],
+        "landscap": ["craft=gardener", "shop=garden_centre"],
         # Spanish terms
-        "ferreter": ['shop=hardware', 'shop=doityourself'],
-        "supermercado": ['shop=supermarket'],
-        "abasto": ['shop=convenience', 'shop=supermarket'],
-        "distribuidora": ['shop=wholesale'],
-        "al mayor": ['shop=wholesale'],
-        "por mayor": ['shop=wholesale'],
-        "mayorista": ['shop=wholesale'],
-        "contad": ['office=accountant'],
-        "contable": ['office=accountant'],
-        "farmacia": ['amenity=pharmacy'],
-        "repuesto": ['shop=car_parts'],
-        "electrodom": ['shop=electronics', 'shop=appliance'],
-        "tienda de ropa": ['shop=clothes'],
-        "panader": ['shop=bakery'],
-        "clinica": ['amenity=clinic'],
-        "clínica": ['amenity=clinic'],
+        "ferreter": ["shop=hardware", "shop=doityourself"],
+        "supermercado": ["shop=supermarket"],
+        "abasto": ["shop=convenience", "shop=supermarket"],
+        "distribuidora": ["shop=wholesale"],
+        "al mayor": ["shop=wholesale"],
+        "por mayor": ["shop=wholesale"],
+        "mayorista": ["shop=wholesale"],
+        "contad": ["office=accountant"],
+        "contable": ["office=accountant"],
+        "farmacia": ["amenity=pharmacy"],
+        "repuesto": ["shop=car_parts"],
+        "electrodom": ["shop=electronics", "shop=appliance"],
+        "tienda de ropa": ["shop=clothes"],
+        "panader": ["shop=bakery"],
+        "clinica": ["amenity=clinic"],
+        "clínica": ["amenity=clinic"],
         # Food and drink
-        "restaurant": ['amenity=restaurant'],
-        "cafe": ['amenity=cafe'],
-        "coffee": ['amenity=cafe'],
+        "restaurant": ["amenity=restaurant"],
+        "cafe": ["amenity=cafe"],
+        "coffee": ["amenity=cafe"],
         # Turkish terms
-        "restoran": ['amenity=restaurant'],
-        "lokanta": ['amenity=restaurant'],
-        "meyhane": ['amenity=restaurant', 'amenity=bar'],
-        "kafe": ['amenity=cafe'],
+        "restoran": ["amenity=restaurant"],
+        "lokanta": ["amenity=restaurant"],
+        "meyhane": ["amenity=restaurant", "amenity=bar"],
+        "kafe": ["amenity=cafe"],
     }
 
     def _tags(self, term: str) -> list[str]:
@@ -1145,51 +1280,58 @@ class OpenStreetMap(DiscoveryProvider):
 
     async def fetch(self, client, env, query):
         if not query.coordinate:
-            logger.warning("osm: no coordinate for %r — Overpass needs a "
-                           "lat,lng,radius to search", query.keyword())
+            logger.warning(
+                "osm: no coordinate for %r — Overpass needs a lat,lng,radius to search",
+                query.keyword(),
+            )
             return []
-        tags = self._tags(query.term)
-        if not tags:
+        osm_tags = self._tags(query.term)
+        if not osm_tags:
             raise RuntimeError(
                 f"OpenStreetMap has no category for {query.term!r}. It can only "
                 f"search mapped trades ({', '.join(sorted(self.TAG_MAP))}). Use a "
-                f"listings or SERP provider for this one.")
+                f"listings or SERP provider for this one."
+            )
         lat, lng, radius_km = (query.coordinate.split(",") + ["", "", ""])[:3]
         radius_m = int(float(radius_km or 25) * 1000)
         clauses = "".join(
-            f'node[{tag.split("=")[0]}={tag.split("=")[1]}](around:{radius_m},{lat},{lng});'
-            f'way[{tag.split("=")[0]}={tag.split("=")[1]}](around:{radius_m},{lat},{lng});'
-            for tag in tags
+            f"node[{tag.split('=')[0]}={tag.split('=')[1]}](around:{radius_m},{lat},{lng});"
+            f"way[{tag.split('=')[0]}={tag.split('=')[1]}](around:{radius_m},{lat},{lng});"
+            for tag in osm_tags
         )
-        body = (f"[out:json][timeout:{self.SERVER_TIMEOUT}];({clauses});"
-                f"out center {query.limit};")
+        body = f"[out:json][timeout:{self.SERVER_TIMEOUT}];({clauses});out center {query.limit};"
 
         # Overpass is a free volunteer service and throttles, 502s and times
         # out readily under load. Walk the mirrors, then RAISE: returning []
         # would make a throttled run look exactly like a market with no
         # businesses in it.
-        headers = {"User-Agent": "Sellbird/0.1 (open-source sales agent; "
-                                 "github.com/ethanplusai/sellbird)"}
+        headers = {
+            "User-Agent": "Sellbird/0.1 (open-source sales agent; github.com/ethanplusai/sellbird)"
+        }
         r = None
         for i, endpoint in enumerate(self.ENDPOINTS):
             if i:
                 await asyncio.sleep(self.BACKOFF)
             try:
-                r = await client.post(endpoint, content=body.encode(),
-                                      headers=headers,
-                                      timeout=self.HTTP_TIMEOUT)
+                r = await client.post(
+                    endpoint, content=body.encode(), headers=headers, timeout=self.HTTP_TIMEOUT
+                )
             except httpx.HTTPError as e:
                 logger.warning("osm: %s unreachable (%s)", endpoint, e)
                 continue
             if r.status_code not in self.RETRY_STATUSES:
                 break
-            logger.warning("osm: %s is throttling or down (%s) — trying the "
-                           "next mirror", endpoint, r.status_code)
+            logger.warning(
+                "osm: %s is throttling or down (%s) — trying the next mirror",
+                endpoint,
+                r.status_code,
+            )
         else:
             raise RuntimeError(
                 "Every public Overpass mirror is unavailable or throttling "
                 "right now. This is free volunteer infrastructure — wait a few "
-                "minutes and re-run, or use a paid provider for bulk work.")
+                "minutes and re-run, or use a paid provider for bulk work."
+            )
         if r is None:
             raise RuntimeError("Could not reach any Overpass mirror.")
         r.raise_for_status()
@@ -1200,14 +1342,16 @@ class OpenStreetMap(DiscoveryProvider):
         # returning [] would pass it off as an empty market.
         try:
             data = r.json()
-        except ValueError:
+        except ValueError as e:
             raise RuntimeError(
                 "Overpass answered with something other than JSON (often a "
-                "mirror's error page). Re-run later or use a paid provider.")
+                "mirror's error page). Re-run later or use a paid provider."
+            ) from e
         if not isinstance(data, dict):
             raise RuntimeError("Overpass answered with unexpected JSON.")
         problem = data.get("error") or (
-            data.get("remark") if "error" in str(data.get("remark") or "").lower() else "")
+            data.get("remark") if "error" in str(data.get("remark") or "").lower() else ""
+        )
         if problem:
             raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
 
@@ -1218,22 +1362,24 @@ class OpenStreetMap(DiscoveryProvider):
             if not name:
                 continue
             site = tags.get("website") or tags.get("contact:website") or ""
-            city = ", ".join(x for x in (tags.get("addr:city"),
-                                         tags.get("addr:state")) if x)
-            out.append(Business(
-                name=name,
-                domain=normalize_domain(site),
-                website=site,
-                phone=tags.get("phone") or tags.get("contact:phone") or "",
-                address=" ".join(x for x in (tags.get("addr:housenumber"),
-                                             tags.get("addr:street")) if x),
-                location=city or query.location,
-                category=tags.get("craft") or tags.get("shop") or tags.get("office") or "",
-                has_website=bool(site),
-                external_id=f"osm:{el.get('type')}/{el.get('id')}",
-                source_url=f"https://www.openstreetmap.org/{el.get('type')}/{el.get('id')}",
-                provider=self.key,
-            ))
+            city = ", ".join(x for x in (tags.get("addr:city"), tags.get("addr:state")) if x)
+            out.append(
+                Business(
+                    name=name,
+                    domain=normalize_domain(site),
+                    website=site,
+                    phone=tags.get("phone") or tags.get("contact:phone") or "",
+                    address=" ".join(
+                        x for x in (tags.get("addr:housenumber"), tags.get("addr:street")) if x
+                    ),
+                    location=city or query.location,
+                    category=tags.get("craft") or tags.get("shop") or tags.get("office") or "",
+                    has_website=bool(site),
+                    external_id=f"osm:{el.get('type')}/{el.get('id')}",
+                    source_url=f"https://www.openstreetmap.org/{el.get('type')}/{el.get('id')}",
+                    provider=self.key,
+                )
+            )
         return out
 
 
@@ -1268,16 +1414,22 @@ class ScavioProvider(DiscoveryProvider):
         try:
             r = await client.post(
                 f"{self.API}{path}",
-                headers={"Authorization": f"Bearer {env['scavio_api_key']}",
-                         "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {env['scavio_api_key']}",
+                    "Content-Type": "application/json",
+                },
                 json=body,
             )
         except httpx.HTTPError:
             raise RuntimeError("Scavio: request failed; try again later") from None
         # Never put response bodies in logs: upstream errors may echo secrets.
         if r.status_code in (401, 402, 403, 429):
-            reasons = {401: "invalid API key", 402: "insufficient credits",
-                       403: "access refused", 429: "rate limit reached"}
+            reasons = {
+                401: "invalid API key",
+                402: "insufficient credits",
+                403: "access refused",
+                429: "rate limit reached",
+            }
             raise ProviderExhausted(f"Scavio {r.status_code}: {reasons[r.status_code]}")
         if r.status_code >= 400:
             raise RuntimeError(f"Scavio {r.status_code}: request failed")
@@ -1290,14 +1442,26 @@ class ScavioProvider(DiscoveryProvider):
         if not isinstance(data, dict) or data.get("error"):
             raise RuntimeError("Scavio: invalid response")
         credits = data.get("credits_used", 1)
-        if (isinstance(credits, (int, float)) and not isinstance(credits, bool)
-                and math.isfinite(credits) and credits >= 0):
+        if (
+            isinstance(credits, (int, float))
+            and not isinstance(credits, bool)
+            and math.isfinite(credits)
+            and credits >= 0
+        ):
             self.last_cost += (credits - 1) * self.CREDIT_PRICE
         return data
 
-    async def _pages(self, client, env, query, path: str, body: dict,
-                     results_key: str, page_size: int, pages: int
-                     ) -> list[tuple[int, dict]]:
+    async def _pages(
+        self,
+        client,
+        env,
+        query,
+        path: str,
+        body: dict,
+        results_key: str,
+        page_size: int,
+        pages: int,
+    ) -> list[tuple[int, dict]]:
         """Every result as (offset of its page, item), page by page."""
         self.last_cost = 0.0
         self.last_error = self.stop_reason = ""
@@ -1311,14 +1475,25 @@ class ScavioProvider(DiscoveryProvider):
                 if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
                     raise RuntimeError("Scavio: invalid results list")
                 for item in items:
-                    for field in ("title", "website", "link", "phone", "address", "type", "place_id"):
-                        if item.get(field) is not None and not isinstance(item[field], str):
+                    for key in (
+                        "title",
+                        "website",
+                        "link",
+                        "phone",
+                        "address",
+                        "type",
+                        "place_id",
+                    ):
+                        if item.get(key) is not None and not isinstance(item[key], str):
                             raise RuntimeError("Scavio: invalid result field")
-                    for field in ("rating", "reviews", "position"):
-                        value = item.get(field)
-                        if value is not None and (isinstance(value, bool)
-                                or not isinstance(value, (int, float))
-                                or not math.isfinite(value) or value < 0):
+                    for key in ("rating", "reviews", "position"):
+                        value = item.get(key)
+                        if value is not None and (
+                            isinstance(value, bool)
+                            or not isinstance(value, (int, float))
+                            or not math.isfinite(value)
+                            or value < 0
+                        ):
                             raise RuntimeError("Scavio: invalid numeric result field")
                 last_page = self._last_page(data, items, page_size)
             except Exception as e:
@@ -1328,8 +1503,14 @@ class ScavioProvider(DiscoveryProvider):
                     self.stop_reason = str(e)
                 if not rows:
                     raise
-                logger.warning("%s: page %d of %r failed, keeping %d results: %s",
-                               self.key, page + 1, query.keyword(), len(rows), e)
+                logger.warning(
+                    "%s: page %d of %r failed, keeping %d results: %s",
+                    self.key,
+                    page + 1,
+                    query.keyword(),
+                    len(rows),
+                    e,
+                )
                 break
             rows.extend((start, item) for item in items)
             if last_page:
@@ -1352,16 +1533,20 @@ class ScavioMaps(ScavioProvider):
     needs_coordinates = True
     label = "Scavio Google Maps"
     kind = "listings"
-    blurb = ("Google Maps results around each city: phone, website, category, "
-             "rating and review count for every place. Up to 120 businesses "
-             "per search.")
+    blurb = (
+        "Google Maps results around each city: phone, website, category, "
+        "rating and review count for every place. Up to 120 businesses "
+        "per search."
+    )
     cost_note = "1 credit per page (up to 20 listings); estimates use $0.01/credit"
-    caveat = ("Google Maps does not say whether a listing is claimed, so the "
-              "unclaimed-listing signal stays empty. Same key as Scavio Google "
-              "Search.")
+    caveat = (
+        "Google Maps does not say whether a listing is claimed, so the "
+        "unclaimed-listing signal stays empty. Same key as Scavio Google "
+        "Search."
+    )
 
     PAGE_SIZE = 20
-    MAX_PAGES = 6        # the API accepts start up to 100
+    MAX_PAGES = 6  # the API accepts start up to 100
 
     def _page_count(self, query: DiscoveryQuery) -> int:
         return max(1, min(self.MAX_PAGES, -(-query.limit // self.PAGE_SIZE)))
@@ -1371,7 +1556,7 @@ class ScavioMaps(ScavioProvider):
 
     @staticmethod
     def map_center(coordinate: str) -> str:
-        """"39.7392,-104.9903,40" -> "@39.7392,-104.9903,10z".
+        """ "39.7392,-104.9903,40" -> "@39.7392,-104.9903,10z".
 
         Google Maps takes a center and a zoom, not a radius. A zoom-z view
         spans roughly 40,000 km / 2^z, so a 40 km radius is zoom 10 (one
@@ -1404,31 +1589,43 @@ class ScavioMaps(ScavioProvider):
 
         out = []
         for _, item in await self._pages(
-                client, env, query, "/maps/search", body, "local_results",
-                self.PAGE_SIZE, self._page_count(query)):
+            client,
+            env,
+            query,
+            "/maps/search",
+            body,
+            "local_results",
+            self.PAGE_SIZE,
+            self._page_count(query),
+        ):
             name = item.get("title") or ""
             if not name:
                 continue
             site = item.get("website") or ""
             place_id = item.get("place_id") or ""
-            out.append(Business(
-                name=name,
-                domain=normalize_domain(site),
-                website=site,
-                phone=item.get("phone") or "",
-                address=item.get("address") or "",
-                location=query.location,
-                category=item.get("type") or "",
-                rating=item.get("rating"),
-                review_count=item.get("reviews"),
-                has_website=bool(site),
-                # A Maps list position is not an organic rank, so rank stays
-                # None and no SERP_RANK is recorded for it.
-                external_id=f"gmaps:{place_id}" if place_id else "",
-                source_url=(f"https://www.google.com/maps/place/?q=place_id:{place_id}"
-                            if place_id else site),
-                provider=self.key,
-            ))
+            out.append(
+                Business(
+                    name=name,
+                    domain=normalize_domain(site),
+                    website=site,
+                    phone=item.get("phone") or "",
+                    address=item.get("address") or "",
+                    location=query.location,
+                    category=item.get("type") or "",
+                    rating=item.get("rating"),
+                    review_count=item.get("reviews"),
+                    has_website=bool(site),
+                    # A Maps list position is not an organic rank, so rank stays
+                    # None and no SERP_RANK is recorded for it.
+                    external_id=f"gmaps:{place_id}" if place_id else "",
+                    source_url=(
+                        f"https://www.google.com/maps/place/?q=place_id:{place_id}"
+                        if place_id
+                        else site
+                    ),
+                    provider=self.key,
+                )
+            )
         return out
 
 
@@ -1439,17 +1636,20 @@ class ScavioSearch(ScavioProvider):
     rank_codes = ("SERP_RANK",)
     label = "Scavio Google Search"
     kind = "serp"
-    blurb = ("Google organic results with rank positions. One Scavio key "
-             "covers this and Google Maps listings.")
+    blurb = (
+        "Google organic results with rank positions. One Scavio key "
+        "covers this and Google Maps listings."
+    )
     cost_note = "1 credit per page (up to 10 results); depth 30 estimated at $0.03"
-    caveat = ("Results come from google.com in English (US) unless the search "
-              "names another place. Depth 20-30 is the sweet spot.")
+    caveat = (
+        "Results come from google.com in English (US) unless the search "
+        "names another place. Depth 20-30 is the sweet spot."
+    )
 
     PAGE_SIZE = 10
 
     def estimate(self, queries):
-        return sum(self.CREDIT_PRICE * max(1, -(-q.depth // self.PAGE_SIZE))
-                   for q in queries)
+        return sum(self.CREDIT_PRICE * max(1, -(-q.depth // self.PAGE_SIZE)) for q in queries)
 
     def _last_page(self, data, items, page_size):
         # Google often shows fewer than 10 organic results on a page (a local
@@ -1463,31 +1663,40 @@ class ScavioSearch(ScavioProvider):
     async def fetch(self, client, env, query):
         out = []
         for start, item in await self._pages(
-                client, env, query, "", {"query": query.keyword()},
-                "organic_results", self.PAGE_SIZE,
-                max(1, -(-query.depth // self.PAGE_SIZE))):
+            client,
+            env,
+            query,
+            "",
+            {"query": query.keyword()},
+            "organic_results",
+            self.PAGE_SIZE,
+            max(1, -(-query.depth // self.PAGE_SIZE)),
+        ):
             domain = normalize_domain(item.get("link") or "")
             if not domain:
                 continue
             position = item.get("position")
-            out.append(Business(
-                name=business_name(item.get("title") or "", domain),
-                raw_title=item.get("title") or "",
-                domain=domain,
-                website=item.get("link") or "",
-                location=query.location,
-                # `position` restarts at 1 on every page, so page 2's first
-                # result is rank 11, not rank 1.
-                rank=start + position if isinstance(position, int) and position > 0 else None,
-                has_website=True,
-                source_url=item.get("link") or "",
-                provider=self.key,
-            ))
+            out.append(
+                Business(
+                    name=business_name(item.get("title") or "", domain),
+                    raw_title=item.get("title") or "",
+                    domain=domain,
+                    website=item.get("link") or "",
+                    location=query.location,
+                    # `position` restarts at 1 on every page, so page 2's first
+                    # result is rank 11, not rank 1.
+                    rank=start + position if isinstance(position, int) and position > 0 else None,
+                    has_website=True,
+                    source_url=item.get("link") or "",
+                    provider=self.key,
+                )
+            )
         return out
 
 
 PROVIDERS: dict[str, DiscoveryProvider] = {
-    p.key: p for p in (
+    p.key: p
+    for p in (
         OpenStreetMap(),
         TinyFish(),
         DataForSEOListings(),
@@ -1513,8 +1722,8 @@ def _dfs_items(payload: dict) -> list[dict]:
     """
     if payload.get("status_code") not in (20000, None):
         raise RuntimeError(
-            f"DataForSEO {payload.get('status_code')}: "
-            f"{payload.get('status_message')}")
+            f"DataForSEO {payload.get('status_code')}: {payload.get('status_message')}"
+        )
     tasks = payload.get("tasks") or []
     if not tasks:
         return []
@@ -1524,8 +1733,8 @@ def _dfs_items(payload: dict) -> list[dict]:
         return []
     if task.get("status_code") not in (20000, None):
         raise RuntimeError(
-            f"DataForSEO task {task.get('status_code')}: "
-            f"{task.get('status_message')}")
+            f"DataForSEO task {task.get('status_code')}: {task.get('status_message')}"
+        )
     results = task.get("result") or []
     if not results or not results[0]:
         return []
@@ -1541,7 +1750,7 @@ class DiscoveryReport:
 
     provider: str = ""
     queries: int = 0
-    queries_ran: int = 0     # attempted provider requests
+    queries_ran: int = 0  # attempted provider requests
     queries_succeeded: int = 0
     estimated_cost: float = 0.0
     actual_cost: float = 0.0
@@ -1561,33 +1770,48 @@ class DiscoveryReport:
 
     def as_dict(self) -> dict:
         return {
-            "provider": self.provider, "queries": self.queries,
+            "provider": self.provider,
+            "queries": self.queries,
             "queries_ran": self.queries_ran,
             "queries_succeeded": self.queries_succeeded,
             "estimated_cost": round(self.estimated_cost, 4),
             "actual_cost": round(self.actual_cost, 4),
-            "found": self.found, "junk": self.junk,
+            "found": self.found,
+            "junk": self.junk,
             "excluded": self.excluded,
             "new_companies": self.new_companies,
             "known_companies": self.known_companies,
             "observations": self.observations,
-            "run_id": self.run_id, "errors": self.errors,
+            "run_id": self.run_id,
+            "errors": self.errors,
             "stopped": self.stopped,
         }
 
 
 # Built-in searches beyond "your ICP". Each says how to turn an industry into
 # a search, and which kind of provider can run it.
-PRESETS = {
+class Preset(TypedDict):
+    """A built-in search: how to turn an industry into one, and who can run it."""
+
+    label: str
+    kinds: tuple[str, ...]  # provider kinds that can run it
+    term: NotRequired[str]  # one search template...
+    terms: NotRequired[tuple[str, ...]]  # ...or several
+    local: bool  # searched per ICP city (else once, with no location)
+
+
+PRESETS: dict[str, Preset] = {
     # Startups that say on their own site they're YC-backed. Never
     # ycombinator.com itself, whose terms forbid scraping and harvesting
     # contacts; its pages and the startup databases are excluded too.
     "yc": {
         "label": "YC startups",
         "kinds": ("serp",),
-        "term": ('"backed by Y Combinator" {industry} -site:ycombinator.com '
-                 "-site:workatastartup.com -site:startupschool.org "
-                 "-site:linkedin.com -site:crunchbase.com"),
+        "term": (
+            '"backed by Y Combinator" {industry} -site:ycombinator.com '
+            "-site:workatastartup.com -site:startupschool.org "
+            "-site:linkedin.com -site:crunchbase.com"
+        ),
         "local": False,
     },
     # Companies hiring for one of your hiring_signals roles (else ICP titles),
@@ -1598,12 +1822,14 @@ PRESETS = {
     "hiring": {
         "label": "Companies hiring for your roles",
         "kinds": ("serp",),
-        "term": ('"{role}" careers {industry} -site:greenhouse.io -site:lever.co '
-                 "-site:ashbyhq.com -site:workable.com -site:smartrecruiters.com "
-                 "-site:jobvite.com -site:icims.com -site:bamboohr.com -site:recruitee.com "
-                 "-site:teamtailor.com -site:personio.de -site:breezy.hr -site:applytojob.com "
-                 "-site:myworkdayjobs.com -site:ats.rippling.com -site:linkedin.com "
-                 "-site:indeed.com -site:glassdoor.com -site:ziprecruiter.com"),
+        "term": (
+            '"{role}" careers {industry} -site:greenhouse.io -site:lever.co '
+            "-site:ashbyhq.com -site:workable.com -site:smartrecruiters.com "
+            "-site:jobvite.com -site:icims.com -site:bamboohr.com -site:recruitee.com "
+            "-site:teamtailor.com -site:personio.de -site:breezy.hr -site:applytojob.com "
+            "-site:myworkdayjobs.com -site:ats.rippling.com -site:linkedin.com "
+            "-site:indeed.com -site:glassdoor.com -site:ziprecruiter.com"
+        ),
         "local": False,
     },
     # Startups that say on their own site an accelerator backed them. Two
@@ -1612,7 +1838,8 @@ PRESETS = {
         "label": "Accelerator startups",
         "kinds": ("serp",),
         "terms": (
-            '{industry} ("backed by Techstars" OR "backed by Antler" OR "backed by Entrepreneur First" '
+            '{industry} ("backed by Techstars" OR "backed by Antler" '
+            'OR "backed by Entrepreneur First" '
             'OR "backed by South Park Commons" OR "backed by 500 Global") '
             "-site:linkedin.com -site:crunchbase.com",
             # Not "backed by Pioneer": it finds Pioneer Square Labs and Pioneer
@@ -1628,23 +1855,39 @@ PRESETS = {
     "funding": {
         "label": "Recently funded",
         "kinds": ("serp",),
-        "term": ('{industry} ("we raised" OR "we\'ve raised" OR announces OR raises) '
-                 '("seed round" OR "Series A" OR "Series B") after:{since} '
-                 "-site:techcrunch.com -site:crunchbase.com -site:pitchbook.com -site:linkedin.com "
-                 "-site:prnewswire.com -site:businesswire.com -site:globenewswire.com"),
+        "term": (
+            '{industry} ("we raised" OR "we\'ve raised" OR announces OR raises) '
+            '("seed round" OR "Series A" OR "Series B") after:{since} '
+            "-site:techcrunch.com -site:crunchbase.com -site:pitchbook.com -site:linkedin.com "
+            "-site:prnewswire.com -site:businesswire.com -site:globenewswire.com"
+        ),
         "local": False,
     },
 }
-FUNDING_LOOKBACK_DAYS = 548       # ~18 months: older raises aren't news
+FUNDING_LOOKBACK_DAYS = 548  # ~18 months: older raises aren't news
 
 
-def preset_templates(spec: dict) -> tuple[str, ...]:
+def preset_templates(spec: Preset) -> tuple[str, ...]:
     """A preset's search templates: one ``term``, or several ``terms``."""
     return tuple(spec.get("terms") or (spec["term"],))
 
+
 # A hit on careers.acme.com is acme.com's careers page.
 _CAREERS_HOST = re.compile(r"^(careers|jobs|join|work|apply|hiring)\.", re.I)
-_SECOND_LEVEL_SUFFIX = {"co", "com", "org", "net", "ac", "gov", "edu", "ltd", "plc", "or", "ne", "go"}
+_SECOND_LEVEL_SUFFIX = {
+    "co",
+    "com",
+    "org",
+    "net",
+    "ac",
+    "gov",
+    "edu",
+    "ltd",
+    "plc",
+    "or",
+    "ne",
+    "go",
+}
 
 
 def company_host(domain: str) -> str:
@@ -1669,18 +1912,24 @@ def preset_problem(preset: str, provider_key: str, config=None) -> str | None:
     provider = PROVIDERS.get(provider_key)
     if provider is None or provider.kind not in spec["kinds"]:
         names = ", ".join(k for k, p in PROVIDERS.items() if p.kind in spec["kinds"])
-        return (f"The {spec['label']} preset is a web search, so it needs a search "
-                f"provider ({names}), not {provider_key}.")
+        return (
+            f"The {spec['label']} preset is a web search, so it needs a search "
+            f"provider ({names}), not {provider_key}."
+        )
     if any("{role}" in tpl for tpl in preset_templates(spec)) and config is not None:
         from sellbird.collectors.ats import role_keywords
+
         if not role_keywords(getattr(config, "icp", None)):
-            return (f"The {spec['label']} preset searches for roles, and sellbird.yaml has "
-                    "none: set icp.hiring_signals (or icp.titles).")
+            return (
+                f"The {spec['label']} preset searches for roles, and sellbird.yaml has "
+                "none: set icp.hiring_signals (or icp.titles)."
+            )
     return None
 
 
-def build_queries(config, cities: list[str] | None = None,
-                  depth: int = 30, limit: int = 100, preset: str = "") -> list[DiscoveryQuery]:
+def build_queries(
+    config, cities: list[str] | None = None, depth: int = 30, limit: int = 100, preset: str = ""
+) -> list[DiscoveryQuery]:
     """Turn the configured ICP into a concrete query list.
 
     One query per (industry or keyword variant x city). Coordinates come from
@@ -1695,23 +1944,39 @@ def build_queries(config, cities: list[str] | None = None,
         templates = preset_templates(spec)
         since = (date.today() - timedelta(days=FUNDING_LOOKBACK_DAYS)).isoformat()
         from sellbird.collectors.ats import role_keywords
+
         roles = role_keywords(icp) if any("{role}" in tpl for tpl in templates) else [""]
-        terms = [tpl.format(industry=t, role=r, since=since)
-                 for r in roles for t in terms for tpl in templates]
-        places = cities if cities is not None else ([""] if not spec["local"] else list(icp.geography) or [""])
+        terms = [
+            tpl.format(industry=t, role=r, since=since)
+            for r in roles
+            for t in terms
+            for tpl in templates
+        ]
+        places = (
+            cities
+            if cities is not None
+            else ([""] if not spec["local"] else list(icp.geography) or [""])
+        )
     else:
         # "roofing contractor" is one way to search for a roofer. Each
         # configured variant is another search in every city — ranks differ
         # by phrasing, and the email should quote the phrase that was used.
         variants = getattr(icp, "keyword_variants", {}) or {}
-        terms = list(dict.fromkeys(
-            v.strip() for t in terms for v in [t, *variants.get(t, [])] if v.strip()))
+        terms = list(
+            dict.fromkeys(v.strip() for t in terms for v in [t, *variants.get(t, [])] if v.strip())
+        )
         places = cities if cities is not None else list(icp.geography) or [""]
     coords = getattr(icp, "geo_coordinates", {}) or {}
 
     return [
-        DiscoveryQuery(term=term, location=place, depth=depth, limit=limit,
-                       coordinate=coords.get(place, ""), preset=preset if spec else "")
+        DiscoveryQuery(
+            term=term,
+            location=place,
+            depth=depth,
+            limit=limit,
+            coordinate=coords.get(place, ""),
+            preset=preset if spec else "",
+        )
         for term in terms
         for place in places
     ]
@@ -1760,14 +2025,16 @@ async def run_discovery(
         names = ", ".join(k.upper() for k in missing)
         report.errors.append(
             f"{provider.label} is not ready: {names} is empty or still the "
-            f"template placeholder in .env")
+            f"template placeholder in .env"
+        )
         report.stopped = "not configured"
         return report
 
     if report.estimated_cost > max_spend:
         report.errors.append(
             f"estimated ${report.estimated_cost:.2f} exceeds the ${max_spend:.2f} "
-            f"cap. Raise the cap or run fewer queries")
+            f"cap. Raise the cap or run fewer queries"
+        )
         report.stopped = "over budget"
         return report
 
@@ -1776,12 +2043,14 @@ async def run_discovery(
     if not confirmed:
         report.errors.append(
             "no signals confirmed. Confirm signals first (dashboard → Signals, "
-            "or `sellbird signals --confirm free`) or discovery has nothing to record")
+            "or `sellbird signals --confirm free`) or discovery has nothing to record"
+        )
         report.stopped = "no confirmed signals"
         return report
 
     report.run_id = await state.start_run(
-        "discover", provider=provider_key,
+        "discover",
+        provider=provider_key,
         params={"queries": len(queries), "estimate": report.estimated_cost},
     )
 
@@ -1825,8 +2094,9 @@ async def run_discovery(
                 except Exception as e:
                     # A failure is an observation about the run, not a reason
                     # to lose the queries that already succeeded.
-                    logger.warning("discover: %s failed on %r: %s",
-                                   provider_key, query.keyword(), e)
+                    logger.warning(
+                        "discover: %s failed on %r: %s", provider_key, query.keyword(), e
+                    )
                     report.errors.append(f"{query.keyword()}: {e}")
                     continue
                 finally:
@@ -1866,7 +2136,7 @@ async def run_discovery(
                         company_ids[ident] = company_id
                     company_id = company_ids[ident]
                     phrase = biz.keyword or query.keyword()
-                    for code, value in zip(RANK_CODES, _rank_tuple(biz)):
+                    for code, value in zip(RANK_CODES, _rank_tuple(biz), strict=True):
                         if value is not None:
                             ranked_in_run.setdefault((code, phrase), set()).add(company_id)
 
@@ -1875,23 +2145,34 @@ async def run_discovery(
                     previous = best_ranks.get(rank_key)
                     improved = previous is None or any(
                         new is not None and (old is None or new < old)
-                        for new, old in zip(ranks, previous))
+                        for new, old in zip(ranks, previous, strict=True)
+                    )
                     if not first and not improved:
                         continue
                     if previous is not None:
                         # A repeat of the same search: record only the ranks
                         # it improved, so a worse one never becomes "latest".
-                        biz = replace(biz, **{
-                            name: (new if new is not None and (old is None or new < old)
-                                   else None)
-                            for name, new, old in zip(RANK_FIELDS, ranks, previous)})
+                        biz = replace(biz)  # a copy, so the provider's record is untouched
+                        for name, new, old in zip(RANK_FIELDS, ranks, previous, strict=True):
+                            better = new is not None and (old is None or new < old)
+                            setattr(biz, name, new if better else None)
                     if improved:
                         best_ranks[rank_key] = tuple(
-                            _best(old, new) for new, old in
-                            zip(ranks, previous or (None,) * len(ranks)))
-                    batch.extend(_observations(biz, company_id, confirmed,
-                                               report.run_id, query=query,
-                                               ranks_only=not first))
+                            _best(old, new)
+                            for new, old in zip(
+                                ranks, previous or (None,) * len(ranks), strict=True
+                            )
+                        )
+                    batch.extend(
+                        _observations(
+                            biz,
+                            company_id,
+                            confirmed,
+                            report.run_id,
+                            query=query,
+                            ranks_only=not first,
+                        )
+                    )
 
                 # A business this phrase ranked before, and that no search for
                 # it this run has found, is no longer ranked (within depth) or
@@ -1902,31 +2183,43 @@ async def run_discovery(
                         continue
                     found_now = ranked_in_run.setdefault((code, phrase), set())
                     for gone in await state.ranked_company_ids(code, phrase) - found_now:
-                        batch.append({
-                            "company_id": gone, "signal_code": code,
-                            "collector": "discover", "value_num": 0.0,
-                            "value_text": phrase, "confidence": 1.0,
-                            "evidence_url": "", "run_id": report.run_id,
-                        })
+                        batch.append(
+                            {
+                                "company_id": gone,
+                                "signal_code": code,
+                                "collector": "discover",
+                                "value_num": 0.0,
+                                "value_text": phrase,
+                                "confidence": 1.0,
+                                "evidence_url": "",
+                                "run_id": report.run_id,
+                            }
+                        )
 
                 # Flush every batch. The observations are the asset; buffering
                 # them until some threshold means a run that dies loses them.
                 if batch:
-                    report.observations += await state.add_observations(
-                        batch, run_id=report.run_id)
+                    report.observations += await state.add_observations(batch, run_id=report.run_id)
                 if provider.stop_reason:
                     report.stopped = provider.stop_reason
                     break
 
-        await state.finish_run(report.run_id, status="completed",
-                               records=report.new_companies + report.known_companies,
-                               cost_usd=report.actual_cost)
+        await state.finish_run(
+            report.run_id,
+            status="completed",
+            records=report.new_companies + report.known_companies,
+            cost_usd=report.actual_cost,
+        )
     except Exception as e:
         logger.exception("discover run failed")
         report.errors.append(str(e))
-        await state.finish_run(report.run_id, status="failed",
-                               records=report.new_companies,
-                               cost_usd=report.actual_cost, error=str(e))
+        await state.finish_run(
+            report.run_id,
+            status="failed",
+            records=report.new_companies,
+            cost_usd=report.actual_cost,
+            error=str(e),
+        )
     return report
 
 
@@ -1958,16 +2251,21 @@ async def _upsert(state, biz: Business, query: DiscoveryQuery) -> tuple[str, boo
 
 
 RANK_FIELDS = ("rank", "local_pack_rank", "maps_rank")
-RANK_CODES = ("SERP_RANK", "IN_LOCAL_PACK", "MAPS_RANK")      # same order
+RANK_CODES = ("SERP_RANK", "IN_LOCAL_PACK", "MAPS_RANK")  # same order
 
 
 def _rank_tuple(biz: Business) -> tuple:
     return tuple(getattr(biz, name) for name in RANK_FIELDS)
 
 
-def _observations(biz: Business, company_id: str, confirmed: set[str],
-                  run_id: str, query: DiscoveryQuery | None = None,
-                  ranks_only: bool = False) -> list[dict]:
+def _observations(
+    biz: Business,
+    company_id: str,
+    confirmed: set[str],
+    run_id: str,
+    query: DiscoveryQuery | None = None,
+    ranks_only: bool = False,
+) -> list[dict]:
     """Every fact this business gave us, as rows — and only the confirmed ones.
 
     Rank rows carry the search phrase in ``value_text``: "#14 for 'roofer
@@ -1978,12 +2276,18 @@ def _observations(biz: Business, company_id: str, confirmed: set[str],
 
     def add(code, *, num=None, text="", conf=1.0):
         if code in confirmed:
-            rows.append({
-                "company_id": company_id, "signal_code": code,
-                "collector": "discover", "value_num": num, "value_text": text,
-                "confidence": conf, "evidence_url": biz.source_url,
-                "run_id": run_id,
-            })
+            rows.append(
+                {
+                    "company_id": company_id,
+                    "signal_code": code,
+                    "collector": "discover",
+                    "value_num": num,
+                    "value_text": text,
+                    "confidence": conf,
+                    "evidence_url": biz.source_url,
+                    "run_id": run_id,
+                }
+            )
 
     keyword = biz.keyword or (query.keyword() if query is not None else "")
     if biz.rank is not None:
@@ -2025,16 +2329,22 @@ def provider_menu(env: dict | None = None) -> list[dict]:
     """
     if env is None:
         from sellbird.config import load_env
+
         env = load_env().model_dump()
     return [
         {
-            "key": p.key, "label": p.label, "kind": p.kind, "blurb": p.blurb,
-            "cost_note": p.cost_note, "free_tier": p.free_tier,
-            "signup_url": p.signup_url, "signup_tag": tag_for_url(p.signup_url), "caveat": p.caveat,
+            "key": p.key,
+            "label": p.label,
+            "kind": p.kind,
+            "blurb": p.blurb,
+            "cost_note": p.cost_note,
+            "free_tier": p.free_tier,
+            "signup_url": p.signup_url,
+            "signup_tag": tag_for_url(p.signup_url),
+            "caveat": p.caveat,
             "env_keys": [k.upper() for k in p.env_keys],
             "configured": p.configured(env),
             "needs_key": bool(p.env_keys),
         }
         for p in PROVIDERS.values()
     ]
-

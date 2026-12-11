@@ -30,7 +30,8 @@ import json
 import logging
 import random
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import NotRequired, TypedDict
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
@@ -40,10 +41,13 @@ from sellbird.brain import Brain
 from sellbird.collectors import people as people_mod
 from sellbird.collectors.discover import site_name_from_html
 from sellbird.collectors.profile import _reads_like_title, fold_accents, looks_like_challenge
-from sellbird.config import SellbirdConfig, EnvConfig, live_do_not_contact
+from sellbird.config import EnvConfig, SellbirdConfig, live_do_not_contact
 from sellbird.gate import do_not_contact_domain_match
 from sellbird.integrations.email_finder import (
-    DEFAULT_PATTERN, SMALL_BUSINESS_PATTERN, find_email, site_email_evidence,
+    DEFAULT_PATTERN,
+    SMALL_BUSINESS_PATTERN,
+    find_email,
+    site_email_evidence,
     verify_published_address,
 )
 from sellbird.integrations.linkedin import LinkedInAutomation
@@ -95,9 +99,23 @@ LOCAL_BUSINESS_SOURCES = ("discover:osm", "discover:dataforseo_listings")
 # allowlist, not a blocklist: a personal address (jane.doe@) on a contact
 # page is a person Sellbird chose not to target, never "the team".
 INBOX_PAGES = ("/contact", "/contact-us")
-INBOX_PREFERRED = ("owner", "office", "info", "contact", "contactus", "hello",
-                   "team", "service", "sales", "estimates", "quotes",
-                   "inquiries", "enquiries", "admin", "support")
+INBOX_PREFERRED = (
+    "owner",
+    "office",
+    "info",
+    "contact",
+    "contactus",
+    "hello",
+    "team",
+    "service",
+    "sales",
+    "estimates",
+    "quotes",
+    "inquiries",
+    "enquiries",
+    "admin",
+    "support",
+)
 MAX_PROSPECTS_PER_CYCLE = 25
 
 # Hunter domain-searches per heartbeat. The monthly budget itself is shared
@@ -117,20 +135,57 @@ USER_AGENTS = [
     "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/17.1 Safari/605.1.15",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:122.0) "
-    "Gecko/20100101 Firefox/122.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:122.0) Gecko/20100101 Firefox/122.0",
 ]
 
 # Seniority / title vocabulary reused for ICP heuristics.
 _SENIOR_KEYWORDS = (
-    "ceo", "cto", "cfo", "cmo", "coo", "cro", "chief", "founder",
-    "co-founder", "president", "owner", "partner", "vp", "vice president",
-    "svp", "evp", "head of", "director",
+    "ceo",
+    "cto",
+    "cfo",
+    "cmo",
+    "coo",
+    "cro",
+    "chief",
+    "founder",
+    "co-founder",
+    "president",
+    "owner",
+    "partner",
+    "vp",
+    "vice president",
+    "svp",
+    "evp",
+    "head of",
+    "director",
     # French (Québec), matched with accents folded
-    "pdg", "president", "presidente", "proprietaire", "coproprietaire", "fondateur",
-    "fondatrice", "cofondateur", "cofondatrice", "associe", "associee", "vice-president",
-    "vice-presidente", "directeur", "directrice",
+    "pdg",
+    "president",
+    "presidente",
+    "proprietaire",
+    "coproprietaire",
+    "fondateur",
+    "fondatrice",
+    "cofondateur",
+    "cofondatrice",
+    "associe",
+    "associee",
+    "vice-president",
+    "vice-presidente",
+    "directeur",
+    "directrice",
 )
+
+
+class _SiteRead(TypedDict):
+    """One company's site as read this cycle (see Scout._read_site)."""
+
+    base: str  # the URL variant that answered, "" when none did
+    pages: list[tuple[str, str]]  # (url, html), homepage first
+    tried: set[str]  # normalized URLs already requested
+    challenged: bool  # answered with a bot challenge instead of a page
+    fetches: int  # requests charged to MAX_SITE_FETCHES
+    addresses: NotRequired[list[str]]  # addresses the pages publish
 
 
 class Scout:
@@ -152,7 +207,7 @@ class Scout:
         self._seen_domains: set[str] = set()
         # Per-cycle site reads (pages, published addresses) and the hosts
         # that answered with a bot challenge instead of a page.
-        self._site_reads: dict[str, dict] = {}
+        self._site_reads: dict[str, _SiteRead] = {}
         self._site_evidence: dict[str, dict] = {}
         self._own_domains: dict[str, bool] = {}
         self._challenged: set[str] = set()
@@ -301,7 +356,9 @@ class Scout:
 
     @staticmethod
     def _host(url_or_domain: str) -> str:
-        host = urlparse(url_or_domain if "://" in url_or_domain else f"http://{url_or_domain}").netloc
+        host = urlparse(
+            url_or_domain if "://" in url_or_domain else f"http://{url_or_domain}"
+        ).netloc
         return host.lower().split(":")[0].removeprefix("www.")
 
     def challenged(self, domain: str) -> bool:
@@ -344,7 +401,8 @@ class Scout:
             if resp is not None:
                 last_status = resp.status_code
                 if resp.status_code in (200, 202, 403, 429, 503) and self._looks_blocked(
-                        getattr(resp, "text", "") or "", resp.status_code):
+                    getattr(resp, "text", "") or "", resp.status_code
+                ):
                     # A bot challenge won't clear on retry: note it and stop.
                     self.__dict__.setdefault("_challenged", set()).add(self._host(url))
                     logger.debug(f"Fetch got a bot challenge ({resp.status_code}) for {url[:80]}")
@@ -364,7 +422,7 @@ class Scout:
 
             # Backoff before next attempt.
             if attempt < retries - 1:
-                delay = BACKOFF_BASE * (2 ** attempt) + random.uniform(0, 1)
+                delay = BACKOFF_BASE * (2**attempt) + random.uniform(0, 1)
                 await asyncio.sleep(delay)
 
         logger.debug(f"Fetch exhausted retries for {url[:80]} (last={last_status})")
@@ -411,11 +469,13 @@ class Scout:
             backends.append(lambda: self._search_serper(query, serper_key))
         if tinyfish_key:
             backends.append(lambda: self._search_tinyfish(query, tinyfish_key))
-        backends.extend([
-            lambda: self._search_duckduckgo(query),
-            lambda: self._search_bing(query),
-            lambda: self._search_google(query),
-        ])
+        backends.extend(
+            [
+                lambda: self._search_duckduckgo(query),
+                lambda: self._search_bing(query),
+                lambda: self._search_google(query),
+            ]
+        )
 
         for backend in backends:
             try:
@@ -609,7 +669,9 @@ class Scout:
             return 0
 
         from sellbird.integrations.email_finder import (
-            hunter_domain_people, hunter_searches_remaining, record_hunter_search,
+            hunter_domain_people,
+            hunter_searches_remaining,
+            record_hunter_search,
         )
 
         remaining = await hunter_searches_remaining(self.state)
@@ -625,9 +687,7 @@ class Scout:
         if not companies:
             return 0
 
-        default_industry = (
-            self.config.icp.industries[0] if self.config.icp.industries else ""
-        )
+        default_industry = self.config.icp.industries[0] if self.config.icp.industries else ""
         count = 0
         for company in companies:
             domain = (company.get("domain") or "").strip()
@@ -701,14 +761,10 @@ class Scout:
         they're built to discover companies and people together, not to
         revisit one after the other. This strategy is the backfill.
         """
-        default_industry = (
-            self.config.icp.industries[0] if self.config.icp.industries else ""
-        )
+        default_industry = self.config.icp.industries[0] if self.config.icp.industries else ""
 
         try:
-            companies = await self.state.companies_needing_prospects(
-                limit=MAX_COMPANIES_PER_CYCLE
-            )
+            companies = await self.state.companies_needing_prospects(limit=MAX_COMPANIES_PER_CYCLE)
         except Exception as e:
             logger.debug(f"companies_needing_prospects failed: {e}")
             return 0
@@ -760,9 +816,7 @@ class Scout:
     async def _prospect_via_linkedin(self) -> int:
         """Search LinkedIn for ICP-matching profiles."""
         logger.info("Scout: Searching LinkedIn...")
-        linkedin = LinkedInAutomation(
-            self.env.linkedin_email, self.env.linkedin_password
-        )
+        linkedin = LinkedInAutomation(self.env.linkedin_email, self.env.linkedin_password)
 
         try:
             await linkedin.start()
@@ -775,17 +829,12 @@ class Scout:
                 for industry in self.config.icp.industries:
                     keywords = f"{title} {industry}"
                     try:
-                        profiles = await linkedin.search_people(
-                            keywords=keywords, max_results=10
-                        )
+                        profiles = await linkedin.search_people(keywords=keywords, max_results=10)
                     except Exception as e:
                         logger.debug(f"LinkedIn search failed for '{keywords}': {e}")
                         continue
 
                     for profile in profiles or []:
-                        if not isinstance(profile, dict):
-                            continue
-
                         first_name = (profile.get("first_name") or "").strip()
                         last_name = (profile.get("last_name") or "").strip()
                         p_title = (profile.get("title") or title).strip()
@@ -839,8 +888,7 @@ class Scout:
                         self._remember_prospect(prospect)
                         count += 1
                         logger.info(
-                            f"Scout: Added prospect {prospect.full_name()} "
-                            f"at {company_name}"
+                            f"Scout: Added prospect {prospect.full_name()} at {company_name}"
                         )
                         if count >= MAX_PROSPECTS_PER_CYCLE:
                             return count
@@ -941,17 +989,14 @@ class Scout:
                 continue
             seen.add(domain)
             if entry := self._do_not_contact_entry(domain):
-                logger.info(
-                    f"Scout: {domain} is on compliance.do_not_contact ({entry}); skipping.")
+                logger.info(f"Scout: {domain} is on compliance.do_not_contact ({entry}); skipping.")
                 continue
             unique.append(c)
         companies = unique[:MAX_COMPANIES_PER_CYCLE]
 
         logger.info(f"Scout: Found {len(companies)} candidate companies.")
 
-        default_industry = (
-            self.config.icp.industries[0] if self.config.icp.industries else ""
-        )
+        default_industry = self.config.icp.industries[0] if self.config.icp.industries else ""
 
         all_contacts = []
         for company in companies:
@@ -1017,7 +1062,7 @@ class Scout:
 
             results = await self._web_search(query)
 
-            for url, snippet in results:
+            for url, _snippet in results:
                 domain = self._extract_domain(url)
                 if not self._is_candidate_domain(domain):
                     continue
@@ -1054,11 +1099,13 @@ class Scout:
 
         directory_queries = []
         for industry in industries[:2]:
-            directory_queries.extend([
-                f'site:g2.com/categories "{industry}"',
-                f'site:clutch.co "{industry}" companies',
-                f'"{industry}" company directory list',
-            ])
+            directory_queries.extend(
+                [
+                    f'site:g2.com/categories "{industry}"',
+                    f'site:clutch.co "{industry}" companies',
+                    f'"{industry}" company directory list',
+                ]
+            )
 
         for query in directory_queries:
             if self._queries_this_cycle >= MAX_QUERIES_PER_CYCLE:
@@ -1141,13 +1188,15 @@ class Scout:
                 link_text = link.get_text().strip()
                 if 3 < len(link_text) < 60:
                     seen_here.add(domain)
-                    companies.append({
-                        "name": link_text,
-                        "domain": domain,
-                        "website": f"https://{domain}",
-                        "source": "directory",
-                        "source_url": url,
-                    })
+                    companies.append(
+                        {
+                            "name": link_text,
+                            "domain": domain,
+                            "website": f"https://{domain}",
+                            "source": "directory",
+                            "source_url": url,
+                        }
+                    )
 
                 if len(companies) >= 10:
                     break
@@ -1162,9 +1211,7 @@ class Scout:
             return []
         domains = []
         try:
-            found = re.findall(
-                r'\b([a-zA-Z0-9][a-zA-Z0-9-]*\.(?:com|io|co|net|org|ai))\b', snippet
-            )
+            found = re.findall(r"\b([a-zA-Z0-9][a-zA-Z0-9-]*\.(?:com|io|co|net|org|ai))\b", snippet)
         except Exception:
             return []
         for d in found:
@@ -1172,8 +1219,7 @@ class Scout:
             if not self._is_noise_domain(d) and len(d) > 5:
                 domains.append(d)
         # Preserve order, drop dupes.
-        seen = set()
-        return [d for d in domains if not (d in seen or seen.add(d))][:5]
+        return list(dict.fromkeys(domains))[:5]
 
     def _build_company_search_queries(self) -> list[str]:
         """Build search queries to find ICP-matching companies."""
@@ -1208,9 +1254,7 @@ class Scout:
                 out.append(q)
         return out[:3]
 
-    async def _resolve_email(
-        self, first_name: str, last_name: str, domain: str
-    ) -> tuple[str, str]:
+    async def _resolve_email(self, first_name: str, last_name: str, domain: str) -> tuple[str, str]:
         """Find an email and return (address, honest_status).
 
         Status is one of verified / risky / guess / invalid — the pipeline
@@ -1225,8 +1269,12 @@ class Scout:
         evidence = getattr(self, "_site_evidence", {}).get(self._host(domain), {})
         try:
             result = await find_email(
-                first_name, last_name, domain,
-                verify=True, env=self.env, state=self.state,
+                first_name,
+                last_name,
+                domain,
+                verify=True,
+                env=self.env,
+                state=self.state,
                 known_emails=evidence.get("known") or None,
                 default_pattern=evidence.get("default", DEFAULT_PATTERN),
                 other_people=evidence.get("people") or None,
@@ -1253,17 +1301,20 @@ class Scout:
         contact_summaries = []
         for i, c in enumerate(contacts):
             contact_summaries.append(
-                f"{i+1}. {c.full_name()} — {c.title} at {c.company} "
+                f"{i + 1}. {c.full_name()} — {c.title} at {c.company} "
                 f"({c.industry}). Email: {c.email or 'none'}. "
                 f"Seniority: {c.seniority or 'unknown'}."
             )
 
-        prompt = f"""You are analyzing a batch of sales prospects that have already been found and verified.
-Your job is to score each one (1-100) based on how well they match the ICP, and add a short personalization note.
-
+        prompt = (
+            "You are analyzing a batch of sales prospects that have already been found "
+            "and verified.\n"
+            "Your job is to score each one (1-100) based on how well they match the ICP, "
+            "and add a short personalization note.\n"
+            f"""
 Our product: {self.config.product.description}
-Target industries: {', '.join(self.config.icp.industries)}
-Target titles: {', '.join(self.config.icp.titles)}
+Target industries: {", ".join(self.config.icp.industries)}
+Target titles: {", ".join(self.config.icp.titles)}
 Target company size: {self.config.icp.company_size}
 
 Here are the prospects to score, as found on the web:
@@ -1281,11 +1332,14 @@ Score criteria:
 - 1-39: Poor match, probably skip
 
 Respond ONLY with the JSON array."""
+        )
 
         try:
             result = await self.brain.think_json(
-                prompt, session_id="sellbird-scout-score",
-                agent="scout", task="score_contacts",
+                prompt,
+                session_id="sellbird-scout-score",
+                agent="scout",
+                task="score_contacts",
             )
         except Exception as e:
             logger.warning(f"Scout: Claude scoring errored ({e}); using heuristic scores.")
@@ -1323,15 +1377,18 @@ Respond ONLY with the JSON array."""
         if self._title_matches_icp(contact.title):
             score += 25
         seniority_bonus = {
-            "c_suite": 20, "vp": 15, "director": 10, "manager": 5, "individual": 0,
+            "c_suite": 20,
+            "vp": 15,
+            "director": 10,
+            "manager": 5,
+            "individual": 0,
         }
         score += seniority_bonus.get(contact.seniority, 0)
 
         # Industry fit.
         if contact.industry and self.config.icp.industries:
             if any(
-                ind.lower() in contact.industry.lower()
-                or contact.industry.lower() in ind.lower()
+                ind.lower() in contact.industry.lower() or contact.industry.lower() in ind.lower()
                 for ind in self.config.icp.industries
             ):
                 score += 10
@@ -1398,16 +1455,20 @@ Respond ONLY with the JSON array."""
         scrape for a site that was never actually down.
         """
         for base in (
-            f"https://{domain}", f"https://www.{domain}",
-            f"http://{domain}", f"http://www.{domain}",
+            f"https://{domain}",
+            f"https://www.{domain}",
+            f"http://{domain}",
+            f"http://www.{domain}",
         ):
             resp = await self._fetch(base, timeout=SCRAPE_TIMEOUT, retries=retries)
             if resp is not None:
                 return base, resp
             if self.challenged(domain):
                 # Every variant lands on the same challenge: don't loop.
-                logger.info(f"Scout: {domain} answered with a bot challenge; "
-                            "skipped as challenged, not unreachable.")
+                logger.info(
+                    f"Scout: {domain} answered with a bot challenge; "
+                    "skipped as challenged, not unreachable."
+                )
                 break
         return "", None
 
@@ -1455,7 +1516,7 @@ Respond ONLY with the JSON array."""
 
         return info
 
-    async def _read_site(self, domain: str) -> dict:
+    async def _read_site(self, domain: str) -> _SiteRead:
         """The homepage plus the pages its own menu links to where people are
         named (team, meet-the-dentists, about, our-story, contact).
 
@@ -1464,17 +1525,28 @@ Respond ONLY with the JSON array."""
         inbox pass share one read. Pages that resolve to the homepage are
         skipped; at most MAX_SITE_PAGES pages and MAX_SITE_FETCHES requests.
         """
-        cache = self.__dict__.setdefault("_site_reads", {})
+        cache: dict[str, _SiteRead] = self.__dict__.setdefault("_site_reads", {})
         key = self._host(domain)
         if key in cache:
             return cache[key]
-        site = {"base": "", "pages": [], "tried": set(), "challenged": False, "fetches": 0}
+        site: _SiteRead = {
+            "base": "",
+            "pages": [],
+            "tried": set(),
+            "challenged": False,
+            "fetches": 0,
+        }
         cache[key] = site
         if self.challenged(key):
             site["challenged"] = True
             return site
         base, home = await self._resolve_base_url(domain)
-        variants = [f"https://{domain}", f"https://www.{domain}", f"http://{domain}", f"http://www.{domain}"]
+        variants = [
+            f"https://{domain}",
+            f"https://www.{domain}",
+            f"http://{domain}",
+            f"http://www.{domain}",
+        ]
         site["fetches"] = variants.index(base) + 1 if base in variants else len(variants)
         if not base or home is None:
             site["challenged"] = self.challenged(key)
@@ -1505,15 +1577,15 @@ Respond ONLY with the JSON array."""
             final = str(getattr(resp, "url", "") or url)
             text = getattr(resp, "text", "") or ""
             if self._host(final) != key:
-                continue        # redirected to another business (a franchisor's /team)
+                continue  # redirected to another business (a franchisor's /team)
             if norm(final) in (norm(home_url), norm(base)) or text == home_text:
-                continue        # a menu link that is really the homepage
+                continue  # a menu link that is really the homepage
             if any(norm(final) == norm(u) for u, _ in site["pages"]):
                 continue
             site["pages"].append((final, text))
         return site
 
-    async def _site_fetch(self, site: dict, url: str):
+    async def _site_fetch(self, site: _SiteRead, url: str):
         """A fetch charged to the company's request budget (MAX_SITE_FETCHES)."""
         if site.get("fetches", 0) >= MAX_SITE_FETCHES:
             return None
@@ -1566,7 +1638,9 @@ Respond ONLY with the JSON array."""
         if pattern:
             try:
                 await self.state.save_email_pattern(
-                    key, pattern=pattern, confidence=confidence,
+                    key,
+                    pattern=pattern,
+                    confidence=confidence,
                     source="site_address" if known else "site_address_guess",
                 )
                 logger.debug(f"Scout: learned pattern {pattern} for {key} ({confidence:.2f})")
@@ -1578,6 +1652,7 @@ Respond ONLY with the JSON array."""
         company size, the company's size on file, or a local-business
         listing (OpenStreetMap, DataForSEO Business Listings) as its source.
         Three executives on a homepage say nothing about headcount."""
+
         def upper(text: str) -> int | None:
             nums = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", text or "")]
             return max(nums) if nums else None
@@ -1601,15 +1676,18 @@ Respond ONLY with the JSON array."""
         """Fallback: CSS-class team cards (first heading = name). Only names
         that look like people, and only titles that read like titles — a
         bio paragraph under the name is not a title."""
-        members, seen = [], set()
+        members: list[dict] = []
+        seen: set[tuple[str, str]] = set()
         for url, html in pages:
             soup = self._safe_soup(html)
             if soup is None:
                 continue
             try:
-                cards = soup.select(
-                    ".team-member, .person, .staff, [class*='team'], "
-                    "[class*='leadership'], [class*='member'], [class*='person']"
+                cards = list(
+                    soup.select(
+                        ".team-member, .person, .staff, [class*='team'], "
+                        "[class*='leadership'], [class*='member'], [class*='person']"
+                    )
                 )
             except Exception:
                 cards = []
@@ -1621,21 +1699,33 @@ Respond ONLY with the JSON array."""
                 if not split or (split[0].lower(), split[1].lower()) in seen:
                     continue
                 title = ""
-                for el in card.select(".title, .role, .position, [class*='title'], "
-                                      "[class*='role'], [class*='position'], p, span"):
+                for el in card.select(
+                    ".title, .role, .position, [class*='title'], "
+                    "[class*='role'], [class*='position'], p, span"
+                ):
                     text = re.sub(r"\s+", " ", el.get_text()).strip()
-                    if text and text != name_el.get_text().strip() and len(text) <= 80 \
-                            and _reads_like_title(text):
+                    if (
+                        text
+                        and text != name_el.get_text().strip()
+                        and len(text) <= 80
+                        and _reads_like_title(text)
+                    ):
                         title = text
                         break
                 seen.add((split[0].lower(), split[1].lower()))
                 owner = people_mod.is_owner_title(title)
-                members.append({
-                    "first_name": split[0], "last_name": split[1], "title": title[:120],
-                    "owner": owner, "rank": people_mod.owner_rank(title, owner),
-                    "source": "card", "evidence": f"{split[0]} {split[1]} — {title}",
-                    "evidence_url": url,
-                })
+                members.append(
+                    {
+                        "first_name": split[0],
+                        "last_name": split[1],
+                        "title": title[:120],
+                        "owner": owner,
+                        "rank": people_mod.owner_rank(title, owner),
+                        "source": "card",
+                        "evidence": f"{split[0]} {split[1]} — {title}",
+                        "evidence_url": url,
+                    }
+                )
         members.sort(key=lambda m: -m["rank"])
         return members
 
@@ -1674,9 +1764,7 @@ Respond ONLY with the JSON array."""
                 break
             considered += 1
 
-            email, email_status = await self._resolve_email(
-                first_name, last_name, domain
-            )
+            email, email_status = await self._resolve_email(first_name, last_name, domain)
 
             prospect = Prospect(
                 first_name=first_name,
@@ -1710,10 +1798,17 @@ Respond ONLY with the JSON array."""
         # already a prospect (a revisit), or anyone already on file from
         # another source, means the company is covered.
         reachable = any(c.email_status in ("verified", "risky") for c in contacts)
-        if not reachable and (contacts or not named_on_site) \
-                and await self._company_uncontacted(company_id):
+        if (
+            not reachable
+            and (contacts or not named_on_site)
+            and await self._company_uncontacted(company_id)
+        ):
             inbox = await self._company_inbox_prospect(
-                company_id, domain, company_name, industry, signal_note,
+                company_id,
+                domain,
+                company_name,
+                industry,
+                signal_note,
             )
             if inbox:
                 contacts.append(inbox)
@@ -1734,13 +1829,21 @@ Respond ONLY with the JSON array."""
         explicit = people_mod.is_owner_title(member.get("title", ""))
         evidence = member.get("evidence") or ""
         try:
-            await self.state.add_observations([{
-                "signal_code": "LIKELY_OWNER", "company_id": company_id,
-                "collector": "people", "value_num": 1,
-                "value_text": f"{name} — {member.get('title') or 'owner'}: {evidence}"[:300],
-                "confidence": 0.9 if explicit else 0.7,
-                "evidence_url": member.get("evidence_url", ""),
-            }])
+            await self.state.add_observations(
+                [
+                    {
+                        "signal_code": "LIKELY_OWNER",
+                        "company_id": company_id,
+                        "collector": "people",
+                        "value_num": 1,
+                        "value_text": f"{name} — {member.get('title') or 'owner'}: {evidence}"[
+                            :300
+                        ],
+                        "confidence": 0.9 if explicit else 0.7,
+                        "evidence_url": member.get("evidence_url", ""),
+                    }
+                ]
+            )
         except Exception as e:
             logger.debug(f"LIKELY_OWNER observation failed for {company_id}: {e}")
 
@@ -1755,8 +1858,12 @@ Respond ONLY with the JSON array."""
             return False
 
     async def _company_inbox_prospect(
-        self, company_id: str, domain: str, company_name: str,
-        industry: str, signal_note: str = "",
+        self,
+        company_id: str,
+        domain: str,
+        company_name: str,
+        industry: str,
+        signal_note: str = "",
     ) -> Prospect | None:
         """The company's own published inbox, when its site names nobody.
 
@@ -1788,7 +1895,9 @@ Respond ONLY with the JSON array."""
         if not prospect.is_valid() or await self._is_duplicate_prospect(prospect):
             return None
         self._remember_prospect(prospect)
-        logger.info(f"Scout: No named owner at {domain}; using its published inbox {email} [{status}]")
+        logger.info(
+            f"Scout: No named owner at {domain}; using its published inbox {email} [{status}]"
+        )
         return prospect
 
     async def _find_inbox_address(self, domain: str) -> str:
@@ -1821,15 +1930,18 @@ Respond ONLY with the JSON array."""
                 if local not in INBOX_PREFERRED or addr in candidates:
                     continue
                 adomain = adomain.removeprefix("www.")
-                if adomain != domain and not adomain.endswith("." + domain) \
-                        and not await self._is_own_domain(adomain, site):
+                if (
+                    adomain != domain
+                    and not adomain.endswith("." + domain)
+                    and not await self._is_own_domain(adomain, site)
+                ):
                     continue
                 candidates.append(addr)
         if not candidates:
             return ""
         return min(candidates, key=lambda a: INBOX_PREFERRED.index(a.partition("@")[0]))
 
-    async def _is_own_domain(self, other: str, site: dict) -> bool:
+    async def _is_own_domain(self, other: str, site: _SiteRead) -> bool:
         """Is ``other`` the business's own second domain? True when its
         homepage lands on this site (phroofing.test redirects to
         prairieheritageroofing.test). One request, cached."""
@@ -1855,6 +1967,7 @@ Respond ONLY with the JSON array."""
         `pip install python-jobspy`); silently skipped otherwise.
         """
         try:
+            # Optional (not a dependency); typed by typings/jobspy.
             from jobspy import scrape_jobs
         except ImportError:
             logger.debug("Scout: python-jobspy not installed; skipping job boards.")
@@ -1879,19 +1992,15 @@ Respond ONLY with the JSON array."""
             )
 
         try:
-            df = await asyncio.wait_for(
-                loop.run_in_executor(None, _search), timeout=120
-            )
+            df = await asyncio.wait_for(loop.run_in_executor(None, _search), timeout=120)
         except Exception as e:
             logger.warning(f"Scout: job-board search failed: {e}")
             return 0
         if df is None or getattr(df, "empty", True):
             return 0
 
-        default_industry = (
-            self.config.icp.industries[0] if self.config.icp.industries else ""
-        )
-        today = datetime.now(timezone.utc).date().isoformat()
+        default_industry = self.config.icp.industries[0] if self.config.icp.industries else ""
+        today = datetime.now(UTC).date().isoformat()
         all_contacts: list[Prospect] = []
         companies_used = 0
 
@@ -1917,8 +2026,7 @@ Respond ONLY with the JSON array."""
             if not self._is_candidate_domain(domain):
                 continue
             if entry := self._do_not_contact_entry(domain):
-                logger.info(
-                    f"Scout: {domain} is on compliance.do_not_contact ({entry}); skipping.")
+                logger.info(f"Scout: {domain} is on compliance.do_not_contact ({entry}); skipping.")
                 continue
             if await self.state.company_exists(domain):
                 self._seen_domains.add(domain)
@@ -1939,14 +2047,13 @@ Respond ONLY with the JSON array."""
 
             signal = {"type": "hiring", "detail": job_title, "found_at": today}
             try:
-                await self.state.update_company_signals(
-                    company_id, new_signals=[signal]
-                )
+                await self.state.update_company_signals(company_id, new_signals=[signal])
             except Exception as e:
                 logger.debug(f"update_company_signals failed: {e}")
 
             signal_note = f"Signal: hiring {job_title} (posted on job board)"
             from sellbird.integrations.tech_detect import detect_tech
+
             tech = detect_tech(info.get("_homepage_html", ""))
             if tech:
                 await self.state.update_company_signals(company_id, tech_stack=tech)
@@ -1984,6 +2091,7 @@ Respond ONLY with the JSON array."""
     def _signal_role_keywords(self) -> list[str]:
         """Role keywords that indicate in-market intent (config or ICP titles)."""
         from sellbird.collectors.ats import role_keywords
+
         return role_keywords(self.config.icp)
 
     async def _enrich_company_signals(
@@ -1997,9 +2105,7 @@ Respond ONLY with the JSON array."""
         from sellbird.integrations.tech_detect import detect_tech
 
         if not homepage_html:
-            resp = await self._fetch(
-                f"https://{domain}", timeout=SCRAPE_TIMEOUT, retries=1
-            )
+            resp = await self._fetch(f"https://{domain}", timeout=SCRAPE_TIMEOUT, retries=1)
             homepage_html = resp.text if resp is not None else ""
 
         tech = detect_tech(homepage_html)
@@ -2010,7 +2116,7 @@ Respond ONLY with the JSON array."""
         except Exception as e:
             logger.debug(f"Hiring scan failed for {domain}: {e}")
             hiring_roles = []
-        today = datetime.now(timezone.utc).date().isoformat()
+        today = datetime.now(UTC).date().isoformat()
         for role in hiring_roles:
             signals.append({"type": "hiring", "detail": role, "found_at": today})
 
@@ -2032,8 +2138,16 @@ Respond ONLY with the JSON array."""
             logger.info(f"Scout: signals for {domain} — {note}")
         return note[:400]
 
-    _CAREERS_PATHS = ("/careers", "/jobs", "/careers/", "/join-us", "/join",
-                      "/about/careers", "/company/careers", "/work-with-us")
+    _CAREERS_PATHS = (
+        "/careers",
+        "/jobs",
+        "/careers/",
+        "/join-us",
+        "/join",
+        "/about/careers",
+        "/company/careers",
+        "/work-with-us",
+    )
 
     async def _scrape_hiring_signals(self, domain: str) -> list[str]:
         """Scan the company's careers page for open roles matching our
@@ -2043,9 +2157,7 @@ Respond ONLY with the JSON array."""
             return []
 
         for path in self._CAREERS_PATHS:
-            resp = await self._fetch(
-                f"https://{domain}{path}", timeout=SCRAPE_TIMEOUT, retries=1
-            )
+            resp = await self._fetch(f"https://{domain}{path}", timeout=SCRAPE_TIMEOUT, retries=1)
             if resp is None:
                 continue
             soup = self._safe_soup(resp.text)
@@ -2055,7 +2167,7 @@ Respond ONLY with the JSON array."""
             roles: list[str] = []
             seen = set()
             try:
-                elements = soup.select("a, h2, h3, h4, li")
+                elements = list(soup.select("a, h2, h3, h4, li"))
             except Exception:
                 elements = []
             for el in elements[:400]:
@@ -2082,8 +2194,17 @@ Respond ONLY with the JSON array."""
     async def _guess_domain(self, company_name: str) -> str:
         """Guess a company's domain from its name and confirm it resolves."""
         name = company_name.lower().strip()
-        for suffix in [" inc", " llc", " ltd", " corp", " co", " group",
-                       " incorporated", " limited", " company"]:
+        for suffix in [
+            " inc",
+            " llc",
+            " ltd",
+            " corp",
+            " co",
+            " group",
+            " incorporated",
+            " limited",
+            " company",
+        ]:
             if name.endswith(suffix):
                 name = name[: -len(suffix)]
         name = re.sub(r"[^a-z0-9]", "", name)
@@ -2092,9 +2213,7 @@ Respond ONLY with the JSON array."""
 
         for tld in (".com", ".io", ".co"):
             domain = f"{name}{tld}"
-            resp = await self._fetch(
-                f"https://{domain}", method="HEAD", timeout=6, retries=1
-            )
+            resp = await self._fetch(f"https://{domain}", method="HEAD", timeout=6, retries=1)
             if resp is not None and resp.status_code < 400:
                 return domain
         return ""
@@ -2108,8 +2227,8 @@ Respond ONLY with the JSON array."""
                 url = "http://" + url
             parsed = urlparse(url)
             host = parsed.netloc or parsed.path.split("/")[0]
-            host = host.split("@")[-1]      # strip credentials
-            host = host.split(":")[0]        # strip port
+            host = host.split("@")[-1]  # strip credentials
+            host = host.split(":")[0]  # strip port
             host = re.sub(r"^www\.", "", host.lower())
             if "." in host and len(host) > 3:
                 return host
@@ -2120,29 +2239,82 @@ Respond ONLY with the JSON array."""
     def _is_noise_domain(self, domain: str) -> bool:
         """Filter out domains that aren't actual companies."""
         noise = {
-            "linkedin.com", "facebook.com", "twitter.com", "x.com",
-            "instagram.com", "youtube.com", "tiktok.com", "pinterest.com",
-            "google.com", "bing.com", "yahoo.com", "duckduckgo.com",
-            "wikipedia.org", "reddit.com", "quora.com",
-            "yelp.com", "bbb.org", "glassdoor.com",
-            "crunchbase.com", "zoominfo.com", "apollo.io",
-            "indeed.com", "monster.com", "ziprecruiter.com",
-            "github.com", "stackoverflow.com", "gitlab.com",
-            "medium.com", "substack.com", "wordpress.com", "blogspot.com",
-            "amazon.com", "apple.com", "microsoft.com", "adobe.com",
-            "g2.com", "capterra.com", "clutch.co",
-            "trustpilot.com", "getapp.com", "producthunt.com",
-            "youtu.be", "goo.gl", "bit.ly", "t.co",
+            "linkedin.com",
+            "facebook.com",
+            "twitter.com",
+            "x.com",
+            "instagram.com",
+            "youtube.com",
+            "tiktok.com",
+            "pinterest.com",
+            "google.com",
+            "bing.com",
+            "yahoo.com",
+            "duckduckgo.com",
+            "wikipedia.org",
+            "reddit.com",
+            "quora.com",
+            "yelp.com",
+            "bbb.org",
+            "glassdoor.com",
+            "crunchbase.com",
+            "zoominfo.com",
+            "apollo.io",
+            "indeed.com",
+            "monster.com",
+            "ziprecruiter.com",
+            "github.com",
+            "stackoverflow.com",
+            "gitlab.com",
+            "medium.com",
+            "substack.com",
+            "wordpress.com",
+            "blogspot.com",
+            "amazon.com",
+            "apple.com",
+            "microsoft.com",
+            "adobe.com",
+            "g2.com",
+            "capterra.com",
+            "clutch.co",
+            "trustpilot.com",
+            "getapp.com",
+            "producthunt.com",
+            "youtu.be",
+            "goo.gl",
+            "bit.ly",
+            "t.co",
             # Job boards, directories, marketplaces, and model repositories.
-            "naukri.com", "jobrapido.com", "jobsora.com", "empleos.com",
-            "shine.com", "foundit.in", "timesjobs.com", "freelancer.com",
-            "indiamart.com", "justdial.com", "tradeindia.com",
-            "exportersindia.com", "sulekha.com", "urbanpro.com",
-            "olx.in", "quikr.com", "flipkart.com", "snapdeal.com",
-            "myntra.com", "etsy.com", "ebay.com", "aliexpress.com",
-            "boardgamegeek.com", "team-bhp.com", "hackaday.com",
-            "instructables.com", "thingiverse.com", "printables.com",
-            "cults3d.com", "grabcad.com",
+            "naukri.com",
+            "jobrapido.com",
+            "jobsora.com",
+            "empleos.com",
+            "shine.com",
+            "foundit.in",
+            "timesjobs.com",
+            "freelancer.com",
+            "indiamart.com",
+            "justdial.com",
+            "tradeindia.com",
+            "exportersindia.com",
+            "sulekha.com",
+            "urbanpro.com",
+            "olx.in",
+            "quikr.com",
+            "flipkart.com",
+            "snapdeal.com",
+            "myntra.com",
+            "etsy.com",
+            "ebay.com",
+            "aliexpress.com",
+            "boardgamegeek.com",
+            "team-bhp.com",
+            "hackaday.com",
+            "instructables.com",
+            "thingiverse.com",
+            "printables.com",
+            "cults3d.com",
+            "grabcad.com",
         }
         if domain in noise:
             return True
@@ -2168,8 +2340,9 @@ Respond ONLY with the JSON array."""
             return people_mod.title_matches(title, self.config.icp.titles)
         # No explicit ICP titles → fall back to any senior title.
         title_lower = fold_accents(title).lower()
-        return any(re.search(rf"(?<![\w-]){re.escape(kw)}\b", title_lower)
-                   for kw in _SENIOR_KEYWORDS)
+        return any(
+            re.search(rf"(?<![\w-]){re.escape(kw)}\b", title_lower) for kw in _SENIOR_KEYWORDS
+        )
 
     def _icp_wants_owner(self) -> bool:
         """Does the ICP target owners (Owner, Founder, President, CEO...)?"""
@@ -2184,10 +2357,30 @@ Respond ONLY with the JSON array."""
         # "Directeur général adjoint", "Adjointe à la présidence": below the top.
         deputy = re.search(r"\b(?:adjointe?|assistante?|sous-\w+)\b", t)
         vice = re.search(r"\bvice[- ]president", t)
-        if any(kw in t for kw in ["ceo", "cto", "cfo", "cmo", "coo", "cro",
-                                  "chief", "founder", "co-founder", "owner",
-                                  "president", "pdg", "p.-d.g", "proprietaire",
-                                  "fondat"]) and not vice and not deputy:
+        if (
+            any(
+                kw in t
+                for kw in [
+                    "ceo",
+                    "cto",
+                    "cfo",
+                    "cmo",
+                    "coo",
+                    "cro",
+                    "chief",
+                    "founder",
+                    "co-founder",
+                    "owner",
+                    "president",
+                    "pdg",
+                    "p.-d.g",
+                    "proprietaire",
+                    "fondat",
+                ]
+            )
+            and not vice
+            and not deputy
+        ):
             return "c_suite"
         # The directeur général runs a Québec small business.
         if re.search(r"\bdirect(?:eur|rice) generale?\b", t) and not deputy:
@@ -2196,8 +2389,19 @@ Respond ONLY with the JSON array."""
             return "vp"
         if any(kw in t for kw in ["director", "directeur", "directrice"]):
             return "director"
-        if any(kw in t for kw in ["manager", "team lead", "lead ", "gerant", "gestionnaire",
-                                  "superviseur", "contremaitre", "chef d'equipe"]):
+        if any(
+            kw in t
+            for kw in [
+                "manager",
+                "team lead",
+                "lead ",
+                "gerant",
+                "gestionnaire",
+                "superviseur",
+                "contremaitre",
+                "chef d'equipe",
+            ]
+        ):
             return "manager"
         return "individual"
 
@@ -2208,9 +2412,7 @@ Respond ONLY with the JSON array."""
         """
         # 1) Snippet often starts with "First Last - Title at Company".
         if snippet:
-            name_match = re.match(
-                r"^\s*([A-Z][a-z]+)\s+([A-Z][a-z'\-]+)", snippet.strip()
-            )
+            name_match = re.match(r"^\s*([A-Z][a-z]+)\s+([A-Z][a-z'\-]+)", snippet.strip())
             if name_match:
                 return {
                     "first_name": name_match.group(1),

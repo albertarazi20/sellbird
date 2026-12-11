@@ -31,6 +31,7 @@ With no handoff configured, nothing is called: the person shows up as
 import logging
 import os
 import re
+from collections.abc import Mapping
 
 logger = logging.getLogger("sellbird.handoff")
 
@@ -47,6 +48,7 @@ def configured(config) -> bool:
 
 def fill(arguments: dict, values: dict) -> dict:
     """``arguments`` with each {field} replaced; unknown fields become ""."""
+
     def one(v):
         if isinstance(v, str):
             return _FIELD_RE.sub(lambda m: str(values.get(m.group(1), "")), v).strip()
@@ -55,6 +57,7 @@ def fill(arguments: dict, values: dict) -> dict:
         if isinstance(v, list):
             return [one(x) for x in v]
         return v
+
     return {k: one(v) for k, v in (arguments or {}).items()}
 
 
@@ -63,10 +66,14 @@ def values_for(prospect, company, reply_text: str, offer: str) -> dict:
     if company is not None:
         website = getattr(company, "website", "") or getattr(company, "domain", "") or ""
     return {
-        "first_name": prospect.first_name or "", "last_name": prospect.last_name or "",
-        "email": prospect.email or "", "title": prospect.title or "",
-        "company": prospect.company or "", "website": website,
-        "reply": (reply_text or "")[:1500], "offer": offer or "",
+        "first_name": prospect.first_name or "",
+        "last_name": prospect.last_name or "",
+        "email": prospect.email or "",
+        "title": prospect.title or "",
+        "company": prospect.company or "",
+        "website": website,
+        "reply": (reply_text or "")[:1500],
+        "offer": offer or "",
     }
 
 
@@ -82,17 +89,19 @@ def _result_text(result) -> str:
     return "\n".join(parts).strip()[:MAX_RESULT_CHARS]
 
 
-async def call_tool(h, arguments: dict, env: dict | None = None) -> dict:
+async def call_tool(h, arguments: dict, env: Mapping[str, str] | None = None) -> dict:
     """Call ``h.tool`` with ``arguments`` on the configured server.
 
     Returns {"ok": True, "result": text} or {"ok": False, "error": why}.
     Never raises: a handoff that fails leaves the person on Conversations
     as "said yes to your offer", for you to act on."""
     from mcp import ClientSession
+
     env = env if env is not None else os.environ
     try:
         if h.mcp_url:
             from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
             headers = {}
             token = (env.get(h.token_env) or "").strip() if h.token_env else ""
             if h.token_env and not token:
@@ -103,16 +112,19 @@ async def call_tool(h, arguments: dict, env: dict | None = None) -> dict:
                 async with streamable_http_client(h.mcp_url, http_client=http) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
-                        result = await session.call_tool(h.tool, arguments,
-                                                         read_timeout_seconds=CALL_TIMEOUT)
+                        result = await session.call_tool(
+                            h.tool, arguments, read_timeout_seconds=CALL_TIMEOUT
+                        )
         else:
             from mcp.client.stdio import StdioServerParameters, stdio_client
+
             params = StdioServerParameters(command=h.mcp_command[0], args=list(h.mcp_command[1:]))
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    result = await session.call_tool(h.tool, arguments,
-                                                     read_timeout_seconds=CALL_TIMEOUT)
+                    result = await session.call_tool(
+                        h.tool, arguments, read_timeout_seconds=CALL_TIMEOUT
+                    )
     except Exception as e:  # any transport or server failure
         logger.warning(f"Handoff: calling {h.tool} failed: {e}")
         return {"ok": False, "error": f"couldn't reach the handoff server ({type(e).__name__})"}

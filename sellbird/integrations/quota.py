@@ -14,7 +14,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 import httpx
 
@@ -24,15 +23,15 @@ logger = logging.getLogger("sellbird.quota")
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 OAUTH_BETA_HEADER = "oauth-2025-04-20"
-CACHE_TTL_OK = 300.0     # seconds to reuse a good response
-CACHE_TTL_FAIL = 60.0    # seconds to back off after a failure
+CACHE_TTL_OK = 300.0  # seconds to reuse a good response
+CACHE_TTL_FAIL = 60.0  # seconds to back off after a failure
 REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0)
 
 # macOS keychain item Claude Code stores credentials under.
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 
 
-def _token_from_json_blob(blob: str) -> Optional[str]:
+def _token_from_json_blob(blob: str) -> str | None:
     try:
         data = json.loads(blob)
     except (json.JSONDecodeError, TypeError):
@@ -47,7 +46,7 @@ def _token_from_json_blob(blob: str) -> Optional[str]:
     return None
 
 
-def get_oauth_token() -> Optional[str]:
+def get_oauth_token() -> str | None:
     """Find the Claude Code OAuth access token on this machine.
 
     Tries the credentials file (Linux / CLAUDE_CONFIG_DIR overrides),
@@ -83,7 +82,9 @@ def get_oauth_token() -> Optional[str]:
             try:
                 result = subprocess.run(
                     ["security", "find-generic-password", "-s", service, "-w"],
-                    capture_output=True, text=True, timeout=5,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
                 )
             except (subprocess.TimeoutExpired, OSError) as e:
                 logger.debug(f"Keychain lookup failed for {service}: {e}")
@@ -102,7 +103,9 @@ def _keychain_services() -> list[str]:
     try:
         dump = subprocess.run(
             ["security", "dump-keychain"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         if dump.returncode == 0:
             for line in dump.stdout.splitlines():
@@ -117,7 +120,7 @@ def _keychain_services() -> list[str]:
     return services
 
 
-def _parse_window(value) -> Optional[dict]:
+def _parse_window(value) -> dict | None:
     """Normalize one utilization window to {'utilization': float, 'resets_at': str}."""
     if not isinstance(value, dict):
         return None
@@ -135,12 +138,12 @@ class QuotaClient:
     """Cached reader of Claude subscription utilization."""
 
     def __init__(self):
-        self._cache: Optional[dict] = None
+        self._cache: dict | None = None
         self._cache_at = 0.0
         self._cache_ttl = 0.0
         self._lock = asyncio.Lock()
 
-    async def get_utilization(self) -> Optional[dict]:
+    async def get_utilization(self) -> dict | None:
         """Return {'five_hour': {...}, 'seven_day': {...}} or None.
 
         Each window dict has 'utilization' (percent, 0-100) and
@@ -158,7 +161,7 @@ class QuotaClient:
             self._cache_ttl = CACHE_TTL_OK if result else CACHE_TTL_FAIL
             return result
 
-    async def _fetch(self) -> Optional[dict]:
+    async def _fetch(self) -> dict | None:
         token = await asyncio.get_event_loop().run_in_executor(None, get_oauth_token)
         if not token:
             logger.debug("Quota: no Claude OAuth token found; falling back.")

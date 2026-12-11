@@ -1,11 +1,6 @@
 """Tests for configuration loading."""
 
-import tempfile
-import os
-
-import yaml
-
-from sellbird.config import SellbirdConfig, EnvConfig, load_env
+from sellbird.config import EnvConfig, SellbirdConfig
 
 
 def test_config_from_dict():
@@ -52,8 +47,21 @@ def test_env_config_defaults():
 def test_offer_config_defaults():
     """OfferConfig defaults to book_call via calendar_link."""
     data = {
-        "persona": {"name": "H", "company": "A", "role": "B", "email": "e", "linkedin": "", "tone": "t"},
-        "product": {"name": "P", "description": "D", "pricing": "$1", "key_benefits": [], "objection_responses": {}},
+        "persona": {
+            "name": "H",
+            "company": "A",
+            "role": "B",
+            "email": "e",
+            "linkedin": "",
+            "tone": "t",
+        },
+        "product": {
+            "name": "P",
+            "description": "D",
+            "pricing": "$1",
+            "key_benefits": [],
+            "objection_responses": {},
+        },
         "icp": {"industries": [], "company_size": "", "titles": [], "geography": []},
     }
     config = SellbirdConfig(**data)

@@ -20,14 +20,13 @@ FINGERPRINTS: dict[str, list[str]] = {
     "WordPress": [r"wp-content/", r"wp-includes/", r'<meta name="generator" content="WordPress'],
     "Shopify": [r"cdn\.shopify\.com", r"myshopify\.com"],
     "Wix": [r"static\.parastorage\.com", r"wix\.com/website-builder"],
-    "Squarespace": [r"static1\.squarespace\.com", r'<!-- This is Squarespace'],
-    "Webflow": [r"assets\.website-files\.com", r'data-wf-domain'],
+    "Squarespace": [r"static1\.squarespace\.com", r"<!-- This is Squarespace"],
+    "Webflow": [r"assets\.website-files\.com", r"data-wf-domain"],
     "Framer": [r"framerusercontent\.com"],
     "Drupal": [r'<meta name="generator" content="Drupal', r"sites/default/files"],
     "Ghost": [r'<meta name="generator" content="Ghost'],
     "Next.js": [r"/_next/static/"],
     "Gatsby": [r"/page-data/app-data\.json", r"id=\"___gatsby\""],
-
     # Analytics / tracking
     "Google Analytics": [r"googletagmanager\.com/gtag", r"google-analytics\.com/analytics\.js"],
     "Google Tag Manager": [r"googletagmanager\.com/gtm\.js"],
@@ -36,7 +35,6 @@ FINGERPRINTS: dict[str, list[str]] = {
     "Hotjar": [r"static\.hotjar\.com"],
     "Plausible": [r"plausible\.io/js"],
     "Meta Pixel": [r"connect\.facebook\.net/[^\"']*fbevents\.js"],
-
     # Marketing / CRM
     "HubSpot": [r"js\.hs-scripts\.com", r"js\.hsforms\.net", r"hubspot\.com/api"],
     "Marketo": [r"munchkin\.marketo\.net"],
@@ -44,7 +42,6 @@ FINGERPRINTS: dict[str, list[str]] = {
     "Klaviyo": [r"static\.klaviyo\.com"],
     "ActiveCampaign": [r"trackcmp\.net"],
     "Salesforce": [r"force\.com", r"salesforce\.com/embeddedservice"],
-
     # Chat / support
     "Intercom": [r"widget\.intercom\.io", r"js\.intercomcdn\.com"],
     "Drift": [r"js\.driftt\.com"],
@@ -52,16 +49,13 @@ FINGERPRINTS: dict[str, list[str]] = {
     "Crisp": [r"client\.crisp\.chat"],
     "Tidio": [r"code\.tidio\.co"],
     "LiveChat": [r"cdn\.livechatinc\.com"],
-
     # Scheduling / payments
     "Calendly": [r"assets\.calendly\.com", r"calendly\.com/[\w\-]+/"],
     "Stripe": [r"js\.stripe\.com"],
     "Typeform": [r"embed\.typeform\.com"],
-
     # E-commerce (non-Shopify)
     "WooCommerce": [r"woocommerce", r"wc-ajax"],
     "BigCommerce": [r"cdn\d*\.bigcommerce\.com"],
-
     # Hosting/infra hints
     "Cloudflare": [r"/cdn-cgi/"],
     "Vercel": [r"vercel\.app", r"x-vercel"],

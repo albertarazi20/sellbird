@@ -12,12 +12,17 @@ from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect
 
 
 def inbox(**kw):
-    base = dict(email="info@acme.com", company="Acme Roofing", title="General inbox",
-                source=COMPANY_INBOX_SOURCE)
+    base = dict(
+        email="info@acme.com",
+        company="Acme Roofing",
+        title="General inbox",
+        source=COMPANY_INBOX_SOURCE,
+    )
     return Prospect(**{**base, **kw})
 
 
 # ── model ──
+
 
 def test_inbox_prospect_is_valid_without_a_name():
     p = inbox()
@@ -39,24 +44,31 @@ def test_render_greets_an_inbox_as_there():
 
 # ── verification ──
 
-@pytest.mark.parametrize("verdict, expected", [
-    ({"status": "safe"}, "verified"),
-    ({"status": "valid"}, "verified"),
-    ({"status": "spamtrap"}, "invalid"),
-    ({"status": "disposable"}, "invalid"),
-    ({"status": "unknown"}, None),
-    ({"status": "safe", "catch_all": True}, "risky"),
-])
+
+@pytest.mark.parametrize(
+    "verdict, expected",
+    [
+        ({"status": "safe"}, "verified"),
+        ({"status": "valid"}, "verified"),
+        ({"status": "spamtrap"}, "invalid"),
+        ({"status": "disposable"}, "invalid"),
+        ({"status": "unknown"}, None),
+        ({"status": "safe", "catch_all": True}, "risky"),
+    ],
+)
 def test_reoon_verdicts(verdict, expected):
     assert ef._status_from_verdict(verdict) == expected
 
 
-@pytest.mark.parametrize("graded, expected", [
-    ("verified", "verified"),
-    ("risky", "risky"),        # catch-all stays risky: send_to_risky decides
-    ("invalid", "invalid"),
-    (None, "guess"),           # inconclusive stays a guess: never sent
-])
+@pytest.mark.parametrize(
+    "graded, expected",
+    [
+        ("verified", "verified"),
+        ("risky", "risky"),  # catch-all stays risky: send_to_risky decides
+        ("invalid", "invalid"),
+        (None, "guess"),  # inconclusive stays a guess: never sent
+    ],
+)
 @pytest.mark.asyncio
 async def test_published_address_grading(monkeypatch, graded, expected):
     async def mx(domain):
@@ -79,7 +91,9 @@ async def test_published_address_without_mail_server_is_invalid(monkeypatch):
     assert await ef.verify_published_address("info@acme.com") == "invalid"
 
 
-@pytest.mark.parametrize("deliverable, expected", [(True, "valid"), ("false", "unknown"), (None, "unknown")])
+@pytest.mark.parametrize(
+    "deliverable, expected", [(True, "valid"), ("false", "unknown"), (None, "unknown")]
+)
 @pytest.mark.asyncio
 async def test_reoon_role_account_needs_a_real_deliverable_flag(monkeypatch, deliverable, expected):
     class Resp:
@@ -109,7 +123,9 @@ async def test_reoon_role_account_needs_a_real_deliverable_flag(monkeypatch, del
 # ── scout ──
 
 PAGES = {
-    "https://acme.com": '<a href="mailto:careers@acme.com">Jobs</a> <a href="mailto:info@acme.com">Email us</a>',
+    "https://acme.com": (
+        '<a href="mailto:careers@acme.com">Jobs</a> <a href="mailto:info@acme.com">Email us</a>'
+    ),
     "https://acme.com/contact": "Write to office@acme.com or partner@other.com",
 }
 
@@ -165,18 +181,25 @@ async def test_a_personal_address_is_not_a_company_inbox():
     assert await make_scout(pages)._find_inbox_address("acme.com") == ""
 
 
-@pytest.mark.parametrize("html", [
-    '<a href="mailto:%20info@acme.com">Email</a>',
-    '<a href="MAILTO:Info@Acme.com?subject=Quote">Email</a>',
-    "Email us at info@acme.com.",
-    "Email us at %20info@acme.com",
-])
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<a href="mailto:%20info@acme.com">Email</a>',
+        '<a href="MAILTO:Info@Acme.com?subject=Quote">Email</a>',
+        "Email us at info@acme.com.",
+        "Email us at %20info@acme.com",
+    ],
+)
 @pytest.mark.asyncio
 async def test_published_address_is_cleaned(html):
-    assert await make_scout({"https://acme.com": html})._find_inbox_address("acme.com") == "info@acme.com"
+    assert (
+        await make_scout({"https://acme.com": html})._find_inbox_address("acme.com")
+        == "info@acme.com"
+    )
 
 
 # ── fallback only when the company has nobody ──
+
 
 def fallback_scout(team, existing=(), duplicate=False):
     """A Scout whose team page, email resolution and DB are stand-ins."""
@@ -247,11 +270,17 @@ async def test_no_inbox_without_a_company_record():
 
 # ── writer ──
 
+
 def test_inbox_prospects_get_their_own_campaign():
     from sellbird.agents.writer import Writer
+
     writer = Writer.__new__(Writer)
-    writer.config = SimpleNamespace(channels=SimpleNamespace(email=SimpleNamespace(provider="gmail")))
-    named = Prospect(first_name="Jo", last_name="Li", title="Owner", industry="Roofing", email="jo@a.com")
+    writer.config = SimpleNamespace(
+        channels=SimpleNamespace(email=SimpleNamespace(provider="gmail"))
+    )
+    named = Prospect(
+        first_name="Jo", last_name="Li", title="Owner", industry="Roofing", email="jo@a.com"
+    )
     batches = writer._group_prospects([named, inbox(industry="Roofing")])
     assert set(batches) == {"Roofing-outreach", "Roofing-inbox-outreach"}
 
@@ -269,6 +298,7 @@ class SequenceBrain:
 
 def sequence_writer(steps):
     from sellbird.agents.writer import Writer
+
     writer = Writer.__new__(Writer)
     writer.brain = SequenceBrain(steps)
     writer.skills = ""
@@ -279,16 +309,34 @@ def sequence_writer(steps):
     return writer
 
 
-@pytest.mark.parametrize("var", [
-    "{{first_name}}", "{{last_name}}", "{{title}}",
-    "{{ first_name }}", "{{First_Name}}", "{{firstName}}", "{{Title}}",
-])
+@pytest.mark.parametrize(
+    "var",
+    [
+        "{{first_name}}",
+        "{{last_name}}",
+        "{{title}}",
+        "{{ first_name }}",
+        "{{First_Name}}",
+        "{{firstName}}",
+        "{{Title}}",
+    ],
+)
 @pytest.mark.asyncio
 async def test_inbox_sequence_using_a_person_variable_is_rejected(var):
     # "as General inbox at Acme" must never be rendered and sent.
     steps = [
-        {"step": 1, "subject": "quick one", "body": f"Hi {var}, who answers at {{{{company}}}}?", "delay_days": 0},
-        {"step": 2, "subject": "following up", "body": "Still curious about {{company}}?", "delay_days": 3},
+        {
+            "step": 1,
+            "subject": "quick one",
+            "body": f"Hi {var}, who answers at {{{{company}}}}?",
+            "delay_days": 0,
+        },
+        {
+            "step": 2,
+            "subject": "following up",
+            "body": "Still curious about {{company}}?",
+            "delay_days": 3,
+        },
     ]
     assert await sequence_writer(steps)._write_sequence([inbox(industry="Roofing")]) == []
 
@@ -296,7 +344,12 @@ async def test_inbox_sequence_using_a_person_variable_is_rejected(var):
 @pytest.mark.asyncio
 async def test_inbox_sequence_with_company_only_is_kept():
     steps = [
-        {"step": 1, "subject": "quick one", "body": "Hi there, who answers at {{company}}?", "delay_days": 0},
+        {
+            "step": 1,
+            "subject": "quick one",
+            "body": "Hi there, who answers at {{company}}?",
+            "delay_days": 0,
+        },
     ]
     out = await sequence_writer(steps)._write_sequence([inbox(industry="Roofing")])
     # Sellbird signs it with the persona's first name.

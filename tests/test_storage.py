@@ -40,8 +40,16 @@ def backend(tmp_path):
     storage.unregister_backend("rec")
 
 
-@pytest.mark.parametrize("locator", ["data/sellbird.db", "/abs/sellbird.db", ":memory:",
-                                     r"C:\Users\x\sellbird.db", "C:/x/sellbird.db"])
+@pytest.mark.parametrize(
+    "locator",
+    [
+        "data/sellbird.db",
+        "/abs/sellbird.db",
+        ":memory:",
+        r"C:\Users\x\sellbird.db",
+        "C:/x/sellbird.db",
+    ],
+)
 def test_paths_are_sqlite(locator):
     assert storage.split(locator) == (None, locator)
     assert not storage.manages_schema(locator)
@@ -86,7 +94,7 @@ async def test_state_on_a_backend_checks_the_schema_and_never_migrates(backend):
     state = StateManager(db_path="rec:acme")
     await state.init_db()
     assert backend.checked == ["acme"]
-    assert backend.opened == []          # no SQLite migrations ran against it
+    assert backend.opened == []  # no SQLite migrations ran against it
 
 
 @pytest.mark.asyncio
@@ -134,8 +142,9 @@ def test_entry_point_backends_load_on_first_use(monkeypatch, tmp_path):
             return Factory
 
     monkeypatch.setattr(storage, "_ENTRY_POINTS_LOADED", False)
-    monkeypatch.setattr(storage, "entry_points", lambda group: [EP()] if group ==
-                        storage.ENTRY_POINT_GROUP else [])
+    monkeypatch.setattr(
+        storage, "entry_points", lambda group: [EP()] if group == storage.ENTRY_POINT_GROUP else []
+    )
     monkeypatch.setattr(storage, "_BACKENDS", {})
     assert storage.exists("epb:anything") and len(made) == 1
     assert storage.exists("epb:again") and len(made) == 1

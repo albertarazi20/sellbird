@@ -28,7 +28,9 @@ class FakeDashboard:
         if request.headers.get("authorization") != f"Bearer {self.token}":
             return httpx.Response(401, json={"error": "unauthorized"})
         if path == "/api/sellbird/status":
-            return httpx.Response(200, json={"running": self.running, "sending_paused": self.paused})
+            return httpx.Response(
+                200, json={"running": self.running, "sending_paused": self.paused}
+            )
         if path == "/api/sellbird/start":
             self.running = True
             return httpx.Response(200, json={"success": True})
@@ -49,12 +51,17 @@ def setup(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     from sellbird.dashboard_auth import load_or_create_token
+
     fake = FakeDashboard(token=load_or_create_token(data / "dashboard-token"))
     opened, launched = [], []
     controller = tray.TrayController(
-        data, port=5600, transport=httpx.MockTransport(fake.handler),
+        data,
+        port=5600,
+        transport=httpx.MockTransport(fake.handler),
         launcher=lambda argv, log: launched.append((argv, log)),
-        opener=opened.append, sleep=lambda s: None)
+        opener=opened.append,
+        sleep=lambda s: None,
+    )
     return data, fake, controller, opened, launched
 
 
@@ -154,8 +161,9 @@ def test_actions_run_off_the_menu_thread_and_refresh(setup):
             def __init__(self, label, action, checked=None, enabled=True):
                 self.label, self.action, self.enabled = label, action, enabled
 
-    app = tray.TrayApp(c, Py, autostart=lambda: False, spawn=lambda fn: (ran.append(fn), fn()),
-                       ui=lambda fn: None)
+    app = tray.TrayApp(
+        c, Py, autostart=lambda: False, spawn=lambda fn: (ran.append(fn), fn()), ui=lambda fn: None
+    )
     app.refresh()
     items = app.menu_items()
     start = next(i for i in items if i.label == "Start Sellbird")
@@ -180,8 +188,11 @@ def test_no_tray_without_pystray(tmp_path, monkeypatch):
 def test_status_prints_no_link_or_token(setup, capsys):
     data, fake, c, _, _ = setup
     _publish(data)
-    cmd_tray(argparse.Namespace(status=True, port=5600), data_dir=data,
-             transport=httpx.MockTransport(fake.handler))
+    cmd_tray(
+        argparse.Namespace(status=True, port=5600),
+        data_dir=data,
+        transport=httpx.MockTransport(fake.handler),
+    )
     out = capsys.readouterr().out
     assert "Sellbird: stopped" in out and fake.token not in out and "http" not in out
 
@@ -190,6 +201,7 @@ def test_status_prints_no_link_or_token(setup, capsys):
 def test_the_start_log_is_owner_only(tmp_path, monkeypatch):
     import os
     import subprocess
+
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: None)
     log = tmp_path / "data" / tray.START_LOG
     tray.default_launcher(["true"], log)
@@ -209,8 +221,8 @@ def test_icon_is_the_bird_with_a_state_dot():
         assert image.getpixel((0, 0))[3] == 0
     for state, hex_ in COLORS.items():
         dot = make_icon(state, True).getpixel((47, 47))
-        want = tuple(int(hex_[i:i + 2], 16) for i in (1, 3, 5))
-        assert all(abs(a - b) < 12 for a, b in zip(dot[:3], want)), state
+        want = tuple(int(hex_[i : i + 2], 16) for i in (1, 3, 5))
+        assert all(abs(a - b) < 12 for a, b in zip(dot[:3], want, strict=True)), state
 
 
 def test_menubar_icon_is_drawn_at_retina_size():

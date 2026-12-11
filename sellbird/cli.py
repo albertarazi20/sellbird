@@ -7,7 +7,6 @@ import sys
 import textwrap
 from pathlib import Path
 
-
 MIN_PYTHON = (3, 11)
 
 
@@ -44,6 +43,7 @@ def cmd_install(args):
     # An installed app (pipx, pip) already has its packages; only a checkout
     # installs them, from the checkout (not the home folder).
     from sellbird.paths import PACKAGE_ROOT, is_checkout
+
     checkout = is_checkout(PACKAGE_ROOT)
     if checkout:
         print("  [1/2] Installing Python packages...")
@@ -56,8 +56,10 @@ def cmd_install(args):
         )
         if result.returncode != 0:
             print("\n  Failed to install Python packages.")
-            print("  Tip: make sure you're inside a virtualenv "
-                  "(python3 -m venv .venv && source .venv/bin/activate).")
+            print(
+                "  Tip: make sure you're inside a virtualenv "
+                "(python3 -m venv .venv && source .venv/bin/activate)."
+            )
             sys.exit(1)
         print("  ✓ Python packages installed.\n")
     else:
@@ -94,13 +96,15 @@ def _ensure_importable(project_root: str):
     """
     check = subprocess.run(
         [sys.executable, "-c", "import sellbird"],
-        cwd="/", capture_output=True,
+        cwd="/",
+        capture_output=True,
     )
     if check.returncode == 0:
         return
 
     try:
         import site
+
         site_packages = Path(site.getsitepackages()[0])
         link = site_packages / "sellbird"
         target = Path(project_root) / "sellbird"
@@ -108,11 +112,14 @@ def _ensure_importable(project_root: str):
             link.symlink_to(target)
             recheck = subprocess.run(
                 [sys.executable, "-c", "import sellbird"],
-                cwd="/", capture_output=True,
+                cwd="/",
+                capture_output=True,
             )
             if recheck.returncode == 0:
-                print("  ✓ Fixed package visibility (editable .pth was being "
-                      "ignored; linked the package directly).\n")
+                print(
+                    "  ✓ Fixed package visibility (editable .pth was being "
+                    "ignored; linked the package directly).\n"
+                )
                 return
     except OSError as e:
         print(f"  Could not apply import fix: {e}")
@@ -150,16 +157,19 @@ def cmd_train(args):
         sys.exit(2)
 
     from pydantic import ValidationError
+
     from sellbird.config import BrainConfig, ConfigError, load_brain_config
 
     try:
         brain_config = load_brain_config()
         overrides = {
-            k: v for k, v in (
+            k: v
+            for k, v in (
                 ("provider", args.provider),
                 ("model", args.model),
                 ("reasoning_effort", args.reasoning_effort),
-            ) if v is not None
+            )
+            if v is not None
         }
         if overrides:
             if "provider" in overrides and overrides["provider"] != brain_config.provider:
@@ -180,11 +190,17 @@ def cmd_mcp(args):
     # `sellbird mcp install|uninstall [claude|codex]` and --print.
     if getattr(args, "mcp_action", None):
         from sellbird import mcp_install
-        sys.exit(mcp_install.run_command(args.mcp_action, args.client,
-                                         print_only=args.print_config, yes=args.yes))
+
+        sys.exit(
+            mcp_install.run_command(
+                args.mcp_action, args.client, print_only=args.print_config, yes=args.yes
+            )
+        )
     if getattr(args, "print_config", False) or getattr(args, "yes", False):
-        print("  --print and --yes go with install or uninstall, "
-              "e.g. sellbird mcp install --print", file=sys.stderr)
+        print(
+            "  --print and --yes go with install or uninstall, e.g. sellbird mcp install --print",
+            file=sys.stderr,
+        )
         sys.exit(2)
     from sellbird.mcp_server import run_stdio
 
@@ -194,6 +210,7 @@ def cmd_mcp(args):
 def cmd_connect(args):
     """Add Sellbird to every agent on this machine (Claude Code, Claude desktop, Codex)."""
     from sellbird import connect
+
     sys.exit(connect.run_command(args.agent, remove=args.remove, yes=args.yes))
 
 
@@ -232,16 +249,22 @@ def cmd_status(args):
         total = sum(by_status.values())
         detail = ", ".join(f"{status} {n}" for status, n in sorted(by_status.items()) if n)
         print(f"  Prospects:            {total}" + (f" ({detail})" if detail else ""))
-        print(f"  Ready to write for:   {summary.get('writable_prospects', 0)} "
-              "(new, with a verified or catch-all email)")
+        print(
+            f"  Ready to write for:   {summary.get('writable_prospects', 0)} "
+            "(new, with a verified or catch-all email)"
+        )
         write_failed = (summary.get("prospects") or {}).get("write_failed", 0)
         if write_failed:
-            print(f"  Couldn't write for:   {write_failed} (the model's drafts kept coming back "
-                  "unusable; `sellbird retry-writes` tries again)")
+            print(
+                f"  Couldn't write for:   {write_failed} (the model's drafts kept coming back "
+                "unusable; `sellbird retry-writes` tries again)"
+            )
         no_tip = (summary.get("prospects") or {}).get("no_tip", 0)
         if no_tip:
-            print(f"  Nothing to write about: {no_tip} (writer.require_tip skipped them; "
-                  "`sellbird retry-writes --no-tip` tries again once more is known)")
+            print(
+                f"  Nothing to write about: {no_tip} (writer.require_tip skipped them; "
+                "`sellbird retry-writes --no-tip` tries again once more is known)"
+            )
         print(f"  Draft campaigns:      {summary['draft_campaigns']}")
         print(f"  Active campaigns:     {summary['active_campaigns']}")
         print(f"  Open conversations:   {summary['open_conversations']}")
@@ -249,6 +272,7 @@ def cmd_status(args):
         print(f"  Claude calls today:   {by_provider.get('claude', summary['usage_today'])}")
         print(f"  Codex calls today:    {by_provider.get('codex', 0)}")
         from sellbird.config import compliance_notice, load_config, sending_notice
+
         loaded = None
         try:
             loaded = load_config()
@@ -259,41 +283,78 @@ def cmd_status(args):
             # when people run it. The --check path reports config errors.
             notice = address_notice = ""
         from sellbird.main import unusable_backlog_notice
+
         backlog = unusable_backlog_notice(summary)
         if backlog:
             print("  Prospecting:          PAUSED")
-            print(textwrap.fill(backlog, width=72, initial_indent="                        ",
-                                subsequent_indent="                        "))
+            print(
+                textwrap.fill(
+                    backlog,
+                    width=72,
+                    initial_indent="                        ",
+                    subsequent_indent="                        ",
+                )
+            )
         if notice:
             print("  Sending:              HELD")
-            print(textwrap.fill(notice, width=72, initial_indent="                        ",
-                                subsequent_indent="                        "))
+            print(
+                textwrap.fill(
+                    notice,
+                    width=72,
+                    initial_indent="                        ",
+                    subsequent_indent="                        ",
+                )
+            )
         from sellbird.agents.writer import EMAIL_RULES_PROBLEM_KEY
+
         rules_problem = await state.get_setting(EMAIL_RULES_PROBLEM_KEY)
         if rules_problem:
             print(f"  Writing:              STOPPED (writer.email_rules: {rules_problem})")
         hold = await state.current_sends_held()
         if hold:
             from sellbird.sending_mode import held_message
+
             waiting = len(await state.get_outbox(status="approved", limit=500))
             title, detail = held_message(hold, waiting=waiting)
             print(f"  Sending:              NOT SENDING ({title.split(': ', 1)[-1]})")
-            print(textwrap.fill(detail, width=72, initial_indent="                        ",
-                                subsequent_indent="                        "))
+            print(
+                textwrap.fill(
+                    detail,
+                    width=72,
+                    initial_indent="                        ",
+                    subsequent_indent="                        ",
+                )
+            )
         from sellbird.integrations.precleared import current_hold, hold_message
+
         precleared_hold = await current_hold(state, loaded)
         if precleared_hold:
             message = hold_message(precleared_hold)
-            print(f"  Precleared:           HOLDING COLD EMAIL since {precleared_hold.get('since', '?')}")
-            print(textwrap.fill(f"{message['title']}. {message['detail']}", width=72,
-                                initial_indent="                        ",
-                                subsequent_indent="                        "))
+            print(
+                "  Precleared:           HOLDING COLD EMAIL since "
+                f"{precleared_hold.get('since', '?')}"
+            )
+            print(
+                textwrap.fill(
+                    f"{message['title']}. {message['detail']}",
+                    width=72,
+                    initial_indent="                        ",
+                    subsequent_indent="                        ",
+                )
+            )
         if address_notice:
             print("  Postal address:       MISSING")
-            print(textwrap.fill(address_notice, width=72, initial_indent="                        ",
-                                subsequent_indent="                        "))
+            print(
+                textwrap.fill(
+                    address_notice,
+                    width=72,
+                    initial_indent="                        ",
+                    subsequent_indent="                        ",
+                )
+            )
         from sellbird.brain import BRAIN_STATUS_KEY, Brain, active_brain_status
         from sellbird.config import ConfigError, load_brain_config
+
         try:
             brain_config = load_brain_config()
         except ConfigError as e:
@@ -301,8 +362,8 @@ def cmd_status(args):
         # Only the configured provider's health: an old Codex pause says
         # nothing once sellbird.yaml has switched to Claude.
         brain_status = active_brain_status(
-            await state.get_setting(BRAIN_STATUS_KEY),
-            brain_config.provider if brain_config else "")
+            await state.get_setting(BRAIN_STATUS_KEY), brain_config.provider if brain_config else ""
+        )
         healthy = True
         if getattr(args, "check", False):
             if brain_config is None:
@@ -317,13 +378,19 @@ def cmd_status(args):
                     print(f"  Brain:                {label} NOT READY")
                     print(f"                        {problem}")
                 elif brain.provider == "codex":
-                    print(f"  Brain:                {label} ready (CLI, isolation, login, "
-                          "model and account checked; no prompt sent)")
+                    print(
+                        f"  Brain:                {label} ready (CLI, isolation, login, "
+                        "model and account checked; no prompt sent)"
+                    )
                 else:
-                    print(f"  Brain:                {label} CLI isolation flags present "
-                          "(login not checked: Claude is checked by its first call)")
+                    print(
+                        f"  Brain:                {label} CLI isolation flags present "
+                        "(login not checked: Claude is checked by its first call)"
+                    )
         elif brain_status.get("status") == "paused":
-            label = {"claude": "Claude", "codex": "Codex"}.get(brain_status.get("provider"), "Brain")
+            label = {"claude": "Claude", "codex": "Codex"}.get(
+                brain_status.get("provider") or "", "Brain"
+            )
             print(f"  Brain:                {label} PAUSED since {brain_status.get('since', '?')}")
             print(f"                        {brain_status.get('reason', '')}")
         print()
@@ -336,8 +403,8 @@ def cmd_status(args):
 
 def cmd_usage(args):
     """Show brain usage: active provider's quota, totals, breakdowns."""
-    from sellbird.state import StateManager
     from sellbird.config import ConfigError, load_brain_config
+    from sellbird.state import StateManager
 
     async def _usage():
         state = StateManager()
@@ -355,28 +422,36 @@ def cmd_usage(args):
         windows = None
         provider = brain_config.provider if brain_config else None
         try:
-            if provider == "codex":
+            if brain_config is not None and provider == "codex":
                 from sellbird.codex import CodexClient, CodexQuotaClient
+
                 windows = await CodexQuotaClient(
-                    CodexClient(model=brain_config.model)).get_utilization()
+                    CodexClient(model=brain_config.model)
+                ).get_utilization()
             elif provider == "claude":
                 from sellbird.integrations.quota import QuotaClient
+
                 windows = await QuotaClient().get_utilization()
         except Exception:
             pass
 
-        label = {"claude": "Claude", "codex": "Codex"}.get(provider, "Brain")
+        label = {"claude": "Claude", "codex": "Codex"}.get(provider or "", "Brain")
         print(f"\n  {label} Usage")
         print("  " + "=" * 52)
         if windows:
-            labels = {"five_hour": "5-hour window", "seven_day": "Weekly",
-                      "limit_reached": "Usage limit"}
+            labels = {
+                "five_hour": "5-hour window",
+                "seven_day": "Weekly",
+                "limit_reached": "Usage limit",
+            }
             for key, w in windows.items():
                 resets = f"  (resets {w['resets_at']})" if w.get("resets_at") else ""
                 print(f"  {labels.get(key, key):<16} {w['utilization']:5.1f}% used{resets}")
         elif provider == "codex":
-            print("  Quota gauge unavailable (check 'codex login', the Codex CLI "
-                  "version, and network).")
+            print(
+                "  Quota gauge unavailable (check 'codex login', the Codex CLI "
+                "version, and network)."
+            )
         elif provider == "claude":
             print("  Quota gauge unavailable (run 'claude login' or check network).")
 
@@ -429,6 +504,7 @@ def cmd_companies(args):
     """Write the company register to a CSV and summarise it."""
     from collections import Counter
     from datetime import date
+
     from sellbird.config import load_config
     from sellbird.paths import PROJECT_ROOT
     from sellbird.register import build_register, sqlite_query, to_csv
@@ -438,8 +514,11 @@ def cmd_companies(args):
         print("\n  No database yet: run 'sellbird discover' or 'sellbird run' first.\n")
         return
     rows = asyncio.run(build_register(sqlite_query(DB_PATH), load_config()))
-    out = Path(args.out) if args.out else (
-        PROJECT_ROOT / "data" / "exports" / f"company-register-{date.today():%Y-%m-%d}.csv")
+    out = (
+        Path(args.out)
+        if args.out
+        else (PROJECT_ROOT / "data" / "exports" / f"company-register-{date.today():%Y-%m-%d}.csv")
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     # utf-8-sig so spreadsheet apps open non-ASCII company names correctly.
     out.write_text(to_csv(rows), encoding="utf-8-sig")
@@ -451,8 +530,8 @@ def cmd_companies(args):
 
 def cmd_export(args):
     """Export the prospect list as a sequencer-ready CSV."""
-    from sellbird.state import StateManager
     from sellbird.export import export_prospects_csv
+    from sellbird.state import StateManager
 
     async def _export():
         state = StateManager()
@@ -473,9 +552,13 @@ def cmd_export(args):
             statuses=statuses,
             include_all=args.all,
         )
-        scope = "all prospects" if args.all else (
-            f"email status {email_statuses or ['verified', 'risky']}"
-            + (f", score >= {args.min_score}" if args.min_score else "")
+        scope = (
+            "all prospects"
+            if args.all
+            else (
+                f"email status {email_statuses or ['verified', 'risky']}"
+                + (f", score >= {args.min_score}" if args.min_score else "")
+            )
         )
         print(f"\n  Exported {count} prospect(s) to {args.out}  ({scope})")
         if count == 0 and not args.all:
@@ -494,6 +577,7 @@ def cmd_gmail(args):
     env = load_env()
     if args.gmail_action == "auth":
         from sellbird.integrations.gmail import run_auth_flow
+
         ok = run_auth_flow(env.gmail_client_id, env.gmail_client_secret)
         sys.exit(0 if ok else 1)
 
@@ -506,6 +590,7 @@ def cmd_gmail(args):
             ok, detail = await provider.test_connection()
             print(f"\n  {'✓' if ok else '✗'} {detail}\n")
             sys.exit(0 if ok else 1)
+
         asyncio.run(_test())
 
 
@@ -516,6 +601,7 @@ def cmd_microsoft(args):
     env = load_env()
     if args.microsoft_action == "auth":
         from sellbird.integrations.microsoft import run_auth_flow
+
         ok = run_auth_flow(env.m365_client_id, env.m365_tenant_id)
         sys.exit(0 if ok else 1)
 
@@ -528,6 +614,7 @@ def cmd_microsoft(args):
             ok, detail = await provider.test_connection()
             print(f"\n  {'✓' if ok else '✗'} {detail}\n")
             sys.exit(0 if ok else 1)
+
         asyncio.run(_test())
 
 
@@ -554,7 +641,12 @@ def cmd_outbox(args):
             return
         if args.reject:
             n = await state.reject_outbox_item(args.reject)
-            print(f"\n  {'Rejected.' if n else 'Nothing waiting to send with that id (already sending or sent?).'}\n")
+            answer = (
+                "Rejected."
+                if n
+                else "Nothing waiting to send with that id (already sending or sent?)."
+            )
+            print(f"\n  {answer}\n")
             return
 
         paused = await state.get_setting("sending_paused")
@@ -564,18 +656,22 @@ def cmd_outbox(args):
 
         pending = await state.get_outbox(status="pending_review", limit=50)
         approved = await state.get_outbox(status="approved", limit=10)
-        print(f"\n  Outbox — {len(pending)} awaiting approval, "
-              f"{len(approved)}+ approved/scheduled")
+        print(f"\n  Outbox — {len(pending)} awaiting approval, {len(approved)}+ approved/scheduled")
         print("  " + "=" * 60)
         for item in pending:
-            print(f"\n  [{item['id']}] step {item['step']} ({item['kind']}) "
-                  f"→ {item['to_email']}  (send {item['send_at'][:16]})")
+            print(
+                f"\n  [{item['id']}] step {item['step']} ({item['kind']}) "
+                f"→ {item['to_email']}  (send {item['send_at'][:16]})"
+            )
             print(f"  Subject: {item['subject']}")
             body_preview = (item["body"][:200] + "...") if len(item["body"]) > 200 else item["body"]
             for line in body_preview.splitlines():
                 print(f"    {line}")
         if pending:
-            print("\n  Approve: sellbird outbox --approve <id>   |   all: sellbird outbox --approve-all")
+            print(
+                "\n  Approve: sellbird outbox --approve <id>   |   "
+                "all: sellbird outbox --approve-all"
+            )
             print("  Reject:  sellbird outbox --reject <id>\n")
         else:
             print("  Nothing awaiting review.\n")
@@ -585,8 +681,8 @@ def cmd_outbox(args):
 
 def cmd_profile(args):
     """Read what companies' own websites say about them. Free, no Claude calls."""
-    from sellbird.state import StateManager
     from sellbird.pipeline import run_profile_stage
+    from sellbird.state import StateManager
 
     async def _profile():
         state = StateManager()
@@ -594,19 +690,19 @@ def cmd_profile(args):
 
         pending = await state.count_companies_needing_profile(args.stale_days)
         if not pending:
-            print("\n  Nothing to profile. Every company with a website has "
-                  "been read recently.\n")
+            print("\n  Nothing to profile. Every company with a website has been read recently.\n")
             return
 
-        print(f"\n  {pending} companies need profiling. Reading up to "
-              f"{args.limit}...\n")
+        print(f"\n  {pending} companies need profiling. Reading up to {args.limit}...\n")
         try:
             from sellbird.config import load_config
+
             config = load_config()
         except Exception:
-            config = None   # still profiles; no role is singled out as hiring intent
+            config = None  # still profiles; no role is singled out as hiring intent
         companies, observations, _ = await run_profile_stage(
-            state, limit=args.limit, stale_days=args.stale_days, config=config)
+            state, limit=args.limit, stale_days=args.stale_days, config=config
+        )
         print(f"  Read {companies} sites → {observations} observations (free)")
         print("\n  See what turned up: sellbird dashboard → Signals\n")
 
@@ -615,11 +711,15 @@ def cmd_profile(args):
 
 def cmd_discover(args):
     """Find businesses. The only stage that spends money, so it estimates first."""
-    from sellbird.state import StateManager
-    from sellbird.config import load_config, load_env
     from sellbird.collectors.discover import (
-        PROVIDERS, build_queries, preset_problem, provider_menu, run_discovery,
+        PROVIDERS,
+        build_queries,
+        preset_problem,
+        provider_menu,
+        run_discovery,
     )
+    from sellbird.config import load_config, load_env
+    from sellbird.state import StateManager
 
     async def _discover():
         if args.providers:
@@ -632,16 +732,17 @@ def cmd_discover(args):
                 print(f"    Cost: {m['cost_note']}")
                 print(f"    Free: {m['free_tier']}")
                 if m["env_keys"]:
-                    print(f"    Needs: {', '.join(m['env_keys'])} in .env. Sign up: {m['signup_url']}"
-                          + (f" {m['signup_tag']}" if m.get("signup_tag") else ""))
+                    print(
+                        f"    Needs: {', '.join(m['env_keys'])} in .env. Sign up: {m['signup_url']}"
+                        + (f" {m['signup_tag']}" if m.get("signup_tag") else "")
+                    )
                 if m["caveat"]:
                     print(f"    Note: {m['caveat']}")
             print("\n  Run one with: sellbird discover --provider <key> --estimate\n")
             return
 
         if args.provider not in PROVIDERS:
-            print(f"\n  Unknown provider {args.provider!r}. "
-                  f"See: sellbird discover --providers\n")
+            print(f"\n  Unknown provider {args.provider!r}. See: sellbird discover --providers\n")
             return
 
         # Fail before collection; estimates need no credentials.
@@ -653,11 +754,12 @@ def cmd_discover(args):
         if missing and not args.estimate:
             names = ", ".join(k.upper() for k in missing)
             print("\n  " + "!" * 68)
-            print(f"  ERROR: provider skipped: missing key - "
-                  f"{provider.label} is not configured, 0 queries can run.")
+            print(
+                f"  ERROR: provider skipped: missing key - "
+                f"{provider.label} is not configured, 0 queries can run."
+            )
             print(f"  Missing or empty: {names}")
-            print("  Put a real value in .env (template placeholders don't"
-                  " count), then retry.")
+            print("  Put a real value in .env (template placeholders don't count), then retry.")
             print("  All providers and their keys: sellbird discover --providers")
             print("  " + "!" * 68 + "\n")
             raise SystemExit(1)
@@ -673,19 +775,26 @@ def cmd_discover(args):
         if problem:
             print(f"\n  {problem}\n")
             sys.exit(2)
-        queries = build_queries(config, cities=cities,
-                                depth=args.depth, limit=args.limit, preset=preset)
+        queries = build_queries(
+            config, cities=cities, depth=args.depth, limit=args.limit, preset=preset
+        )
 
-        report = await run_discovery(state, config, args.provider, queries,
-                                     max_spend=args.max_spend, dry_run=True)
+        report = await run_discovery(
+            state, config, args.provider, queries, max_spend=args.max_spend, dry_run=True
+        )
         print(f"\n  {len(queries)} queries via {PROVIDERS[args.provider].label}")
         for q in queries[:8]:
-            print(f"    - {q.keyword()}" + ("" if q.coordinate else
-                  "   (no coordinates — add icp.geo_coordinates for radius search)"))
+            print(
+                f"    - {q.keyword()}"
+                + (
+                    ""
+                    if q.coordinate
+                    else "   (no coordinates — add icp.geo_coordinates for radius search)"
+                )
+            )
         if len(queries) > 8:
             print(f"    ... and {len(queries) - 8} more")
-        print(f"\n  Estimated cost: ${report.estimated_cost:.4f}"
-              f"   (cap: ${args.max_spend:.2f})")
+        print(f"\n  Estimated cost: ${report.estimated_cost:.4f}   (cap: ${args.max_spend:.2f})")
 
         if args.estimate:
             print("\n  Estimate only. Re-run without --estimate to collect.\n")
@@ -695,15 +804,23 @@ def cmd_discover(args):
         from sellbird.pipeline import run_prospecting
 
         result = await run_prospecting(
-            state, config, args.provider, queries,
-            max_spend=args.max_spend, profile=not args.no_profile,
+            state,
+            config,
+            args.provider,
+            queries,
+            max_spend=args.max_spend,
+            profile=not args.no_profile,
         )
         r = result.discover or {}
         ran = r.get("queries_ran", 0)
-        print(f"  DISCOVER — {r.get('found', 0)} results across "
-              f"{ran} of {r.get('queries', 0)} queries")
-        print(f"    {r.get('new_companies', 0)} new companies, "
-              f"{r.get('known_companies', 0)} already known")
+        print(
+            f"  DISCOVER — {r.get('found', 0)} results across "
+            f"{ran} of {r.get('queries', 0)} queries"
+        )
+        print(
+            f"    {r.get('new_companies', 0)} new companies, "
+            f"{r.get('known_companies', 0)} already known"
+        )
         print(f"    {r.get('junk', 0)} filtered out as directories/aggregators")
         # Only when it happened: a "0 skipped" line every run teaches people to
         # stop reading the block, and this is the line worth noticing.
@@ -717,8 +834,10 @@ def cmd_discover(args):
         if args.no_profile:
             print("\n  PROFILE — skipped (--no-profile)")
         else:
-            print(f"\n  PROFILE — {result.profiled_companies} sites read, "
-                  f"{result.profile_observations} observations  (free)")
+            print(
+                f"\n  PROFILE — {result.profiled_companies} sites read, "
+                f"{result.profile_observations} observations  (free)"
+            )
 
         for err in result.errors[:5]:
             print(f"    ! {err}")
@@ -727,8 +846,10 @@ def cmd_discover(args):
         # Partial success remains usable and exits zero.
         if r.get("queries_succeeded", 0) == 0:
             print("\n  " + "=" * 68)
-            print(f"  DISCOVERY COMPLETED NO QUERIES ({r.get('stopped') or 'no queries succeeded'})"
-                  " — exiting non-zero")
+            print(
+                f"  DISCOVERY COMPLETED NO QUERIES ({r.get('stopped') or 'no queries succeeded'})"
+                " — exiting non-zero"
+            )
             for err in (r.get("errors") or [])[:3]:
                 print(f"    - {err}")
             print("  " + "=" * 68 + "\n")
@@ -745,16 +866,17 @@ def cmd_signals(args):
     Nothing is collected until a signal is confirmed, so a fresh install
     prospects against nothing until someone makes these decisions.
     """
-    from sellbird.state import StateManager
     from sellbird.signals import seed_signal_catalog
+    from sellbird.state import StateManager
 
     async def _signals():
         state = StateManager()
         await state.init_db()
         await seed_signal_catalog(state)
 
-        codes = [a.strip().upper() for a in (args.confirm or args.reject or "").split(",")
-                 if a.strip()]
+        codes = [
+            a.strip().upper() for a in (args.confirm or args.reject or "").split(",") if a.strip()
+        ]
         if codes:
             status = "confirmed" if args.confirm else "rejected"
             if codes == ["ALL"]:
@@ -763,11 +885,12 @@ def cmd_signals(args):
                 # Only signals whose cost note STARTS with free/included. A
                 # substring match would sweep in "1 credit (free tiers
                 # available)", which is not free.
-                codes = [c["code"] for c in await state.get_signal_codes()
-                         if (c["cost_note"] or "").lower().startswith(("free", "included"))]
-            changed = sum(
-                [1 for c in codes if await state.set_signal_status(c, status)]
-            )
+                codes = [
+                    c["code"]
+                    for c in await state.get_signal_codes()
+                    if (c["cost_note"] or "").lower().startswith(("free", "included"))
+                ]
+            changed = sum([1 for c in codes if await state.set_signal_status(c, status)])
             print(f"\n  {changed} signal(s) {status}.\n")
             return
 
@@ -777,8 +900,10 @@ def cmd_signals(args):
         for r in rows:
             by_status[r["status"]] = by_status.get(r["status"], 0) + 1
 
-        print(f"\n  Signals — {by_status['confirmed']} confirmed, "
-              f"{by_status['proposed']} awaiting you, {by_status['rejected']} off")
+        print(
+            f"\n  Signals — {by_status['confirmed']} confirmed, "
+            f"{by_status['proposed']} awaiting you, {by_status['rejected']} off"
+        )
         print("  " + "=" * 66)
         mark = {"confirmed": "[on] ", "proposed": "[ ? ]", "rejected": "[off]"}
         current = None
@@ -788,8 +913,7 @@ def cmd_signals(args):
                 print(f"\n  {current.upper()}")
             seen = counts.get(r["code"], {}).get("companies", 0)
             seen_txt = f"  ({seen} companies)" if seen else ""
-            print(f"    {mark.get(r['status'], '     ')} {r['code']:<22} "
-                  f"{r['label']}{seen_txt}")
+            print(f"    {mark.get(r['status'], '     ')} {r['code']:<22} {r['label']}{seen_txt}")
             print(f"          {r['cost_note']}")
 
         if by_status["proposed"]:
@@ -813,15 +937,19 @@ def cmd_retry_writes(args):
         if getattr(args, "no_tip", False):
             count = await state.retry_no_tip()
             if count:
-                print(f"\n  {count} prospect(s) are back in line. With writer.require_tip "
-                      "on, anyone still without something concrete is skipped again.\n")
+                print(
+                    f"\n  {count} prospect(s) are back in line. With writer.require_tip "
+                    "on, anyone still without something concrete is skipped again.\n"
+                )
             else:
                 print("\n  No prospects were skipped for having nothing to write about.\n")
             return
         count = await state.retry_write_failed()
         if count:
-            print(f"\n  {count} prospect(s) are back in line. The Writer will try each "
-                  f"up to {MAX_WRITE_ATTEMPTS} more times.\n")
+            print(
+                f"\n  {count} prospect(s) are back in line. The Writer will try each "
+                f"up to {MAX_WRITE_ATTEMPTS} more times.\n"
+            )
         else:
             print("\n  No prospects are waiting on a retry.\n")
 
@@ -845,14 +973,16 @@ def cmd_warmup(args):
         config = load_config()
     except ConfigError as e:
         print(f"\n  {e}\n")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     email = config.channels.email
     smtp_user = os.getenv("SMTP_USERNAME", "").strip() if email.provider == "smtp" else ""
     sender = smtp_user if "@" in smtp_user else config.persona.email
     domain = (args.domain or sender.rpartition("@")[2]).strip().lower().rstrip(".")
-    if not args.domain and domain == "yourcompany.com":     # the template's placeholder, not yours
-        print("\n  No sending address set yet (persona.email is still the example)."
-              "\n  Run 'sellbird setup', or pass your domain: sellbird warmup yourdomain.com\n")
+    if not args.domain and domain == "yourcompany.com":  # the template's placeholder, not yours
+        print(
+            "\n  No sending address set yet (persona.email is still the example)."
+            "\n  Run 'sellbird setup', or pass your domain: sellbird warmup yourdomain.com\n"
+        )
         raise SystemExit(1)
     if not d.DOMAIN_RE.match(domain):
         print("\n  No valid sending domain found. Pass one: sellbird warmup yourdomain.com\n")
@@ -861,22 +991,37 @@ def cmd_warmup(args):
     async def _history():
         state = StateManager()
         await state.init_db()
-        return (await state.count_outbox_sent(),
-                int(await state.get_setting(BOUNCE_COUNT_KEY) or 0))
+        return (
+            await state.count_outbox_sent(),
+            int(await state.get_setting(BOUNCE_COUNT_KEY) or 0),
+        )
 
     smtp_host = os.getenv("SMTP_HOST", "").strip() if email.provider == "smtp" else ""
     print(f"\n  Deliverability check - {domain}")
     print("  " + "=" * 56)
     sections = [
-        ("Authentication", [d.check_mx(domain), d.check_spf(domain),
-                            d.check_dkim(domain, email.warmup.dkim_selector),
-                            d.check_dmarc(domain)]),
-        ("Reputation", [d.check_domain_age(domain), *d.check_domain_blocklists(domain)]
-         + (d.check_ip_blocklists(smtp_host) if smtp_host else [])),
-        ("Warmup & sending", [d.check_warmup(email.warmup, email.max_daily_sends,
-                                             provider=email.provider),
-                              _warmup_service_check(sender, email.warmup),
-                              d.check_send_history(*asyncio.run(_history()))]),
+        (
+            "Authentication",
+            [
+                d.check_mx(domain),
+                d.check_spf(domain),
+                d.check_dkim(domain, email.warmup.dkim_selector),
+                d.check_dmarc(domain),
+            ],
+        ),
+        (
+            "Reputation",
+            [d.check_domain_age(domain), *d.check_domain_blocklists(domain)]
+            + (d.check_ip_blocklists(smtp_host) if smtp_host else []),
+        ),
+        (
+            "Warmup & sending",
+            [
+                d.check_warmup(email.warmup, email.max_daily_sends, provider=email.provider),
+                _warmup_service_check(sender, email.warmup),
+                d.check_send_history(*asyncio.run(_history())),
+            ],
+        ),
     ]
     icons = {d.OK: "OK  ", d.WARN: "WARN", d.FAIL: "FAIL", d.INFO: "info"}
     failed = warned = unknown = 0
@@ -920,6 +1065,7 @@ def _warmup_service_check(address: str, warmup):
         health, error = await ti.current_health(address)
         other = health is None and not error and await ti.get_choice(state) == "other"
         return d.check_warmup_service(health, warmup, error=error, other_service=other)
+
     return asyncio.run(_run())
 
 
@@ -940,7 +1086,7 @@ def cmd_trulyinbox(args):
         config = load_config()
     except ConfigError as e:
         print(f"\n  {e}\n")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     address = ti.sending_address(config)
     warmup = config.channels.email.warmup
 
@@ -949,11 +1095,15 @@ def cmd_trulyinbox(args):
         await state.init_db()
         if args.trulyinbox_action == "other":
             await ti.set_choice(state, "other")
-            print("\n  Noted: you use another warmup service. Sellbird won't ask about "
-                  "TrulyInbox again.\n")
+            print(
+                "\n  Noted: you use another warmup service. Sellbird won't ask about "
+                "TrulyInbox again.\n"
+            )
             return 0
         if args.trulyinbox_action == "connect":
-            print(f"\n  Connect TrulyInbox. Don't have it yet? {ti.AFFILIATE_URL} {ti.AFFILIATE_TAG}")
+            print(
+                f"\n  Connect TrulyInbox. Don't have it yet? {ti.AFFILIATE_URL} {ti.AFFILIATE_TAG}"
+            )
             print("  You need Starter or higher. In TrulyInbox, open Settings > API keys and")
             print("  create a workspace key with accounts:read, warmup:read, analytics:read")
             print("  and workspace:read.\n")
@@ -973,6 +1123,7 @@ def cmd_trulyinbox(args):
                 print(f"\n  {e}\n")
                 return 1
             from sellbird.dashboard import _write_env_file
+
             updates = {"TRULYINBOX_API_KEY": key}
             if not workspace:
                 updates["TRULYINBOX_WORKSPACE_ID"] = client.workspace_id
@@ -985,10 +1136,11 @@ def cmd_trulyinbox(args):
             print("\n  Connected. " + d.check_warmup_service(health, warmup).detail + "\n")
             return 0
         choice = await ti.get_choice(state)
-        health, error = await ti.current_health(address)
-        print(f"\n  TrulyInbox: {ti.describe_status(health, error, choice)}")
-        check = d.check_warmup_service(health, warmup, error=error,
-                                       other_service=choice == "other")
+        current, error = await ti.current_health(address)
+        print(f"\n  TrulyInbox: {ti.describe_status(current, error, choice)}")
+        check = d.check_warmup_service(
+            current, warmup, error=error, other_service=choice == "other"
+        )
         print(f"  {check.detail}\n")
         return 0
 
@@ -1012,8 +1164,10 @@ def cmd_precleared_key(args):
     from sellbird.setup import _read_env_file
 
     load_dotenv(PROJECT_ROOT / ".env")
-    if (_read_env_file().get("PRECLEARED_API_KEY", "").strip("'\" ")
-            or os.getenv("PRECLEARED_API_KEY", "").strip()):
+    if (
+        _read_env_file().get("PRECLEARED_API_KEY", "").strip("'\" ")
+        or os.getenv("PRECLEARED_API_KEY", "").strip()
+    ):
         print("\n  You already have a Precleared key (PRECLEARED_API_KEY), so Sellbird kept it.")
         print("  To get a new one, delete that line from .env and run this again.\n")
         raise SystemExit(0)
@@ -1021,6 +1175,7 @@ def cmd_precleared_key(args):
     enabled, country = None, ""
     try:
         from sellbird.config import load_config
+
         settings = load_config().compliance.precleared
         enabled = settings.enabled is True
         country = settings.sender_country if enabled else ""
@@ -1036,7 +1191,7 @@ def cmd_precleared_key(args):
             email = input("\n  → Email address for the key: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
-            raise SystemExit(1)
+            raise SystemExit(1) from None
         if not email:
             print("\n  No email address entered.\n")
             raise SystemExit(1)
@@ -1051,7 +1206,7 @@ def cmd_precleared_key(args):
     except OSError as e:
         print(f"\n  Precleared made the key, but Sellbird couldn't save it to .env ({e}).")
         print(f"  Fix that and run this again, or get a key at {GET_KEY_URL}.\n")
-        raise SystemExit(1)
+        raise SystemExit(1) from e
     print("\n  Done: your free Precleared key is saved in .env as PRECLEARED_API_KEY.")
     print("  It gives Sellbird 100 checks a day for 14 days, then 25 a day.")
     if enabled is False:
@@ -1086,11 +1241,14 @@ def _carry_over_from_harvey():
     """Move a Harvey-era install's files to their new names and say so once."""
     import sellbird
     from sellbird.legacy import migrate_files
+
     notes = migrate_files()
     if sellbird.LEGACY_ENV:
-        notes.append("Using your HARVEY_* settings as "
-                     + ", ".join(sellbird.LEGACY_ENV)
-                     + ". Rename them when convenient.")
+        notes.append(
+            "Using your HARVEY_* settings as "
+            + ", ".join(sellbird.LEGACY_ENV)
+            + ". Rename them when convenient."
+        )
     for note in notes:
         print(f"Sellbird (formerly Harvey): {note}", file=sys.stderr)
 
@@ -1127,20 +1285,25 @@ def cmd_import(args):
             return await verify_published_address(email, env)
 
         return await importer.import_people(
-            state, people, check=None if args.no_check else check, dry_run=args.dry_run)
+            state, people, check=None if args.no_check else check, dry_run=args.dry_run
+        )
 
     counts = asyncio.run(_run())
     verb = "Would add" if args.dry_run else "Added"
     print(f"\n  {verb} {counts['added']} of {len(people)} people.")
     if not args.dry_run and counts["added"]:
-        print(f"    {counts['verified']} verified, {counts['risky']} catch-all, "
-              f"{counts['guess']} not checked (a guess is never sent to)")
-    for key, words in (("already_here", "already in People"),
-                       ("never_email", "on your never-email list, left out"),
-                       ("invalid", "address does not exist, left out")):
+        print(
+            f"    {counts['verified']} verified, {counts['risky']} catch-all, "
+            f"{counts['guess']} not checked (a guess is never sent to)"
+        )
+    for key, words in (
+        ("already_here", "already in People"),
+        ("never_email", "on your never-email list, left out"),
+        ("invalid", "address does not exist, left out"),
+    ):
         if counts[key]:
             print(f"    {counts[key]} {words}")
-    print("  Nobody was emailed. They are in People with the source \"import\".\n")
+    print('  Nobody was emailed. They are in People with the source "import".\n')
 
 
 def cmd_suppressions(args):
@@ -1163,14 +1326,20 @@ def cmd_suppressions(args):
             if await state.remove_suppression(args.value):
                 print("\n  Removed. Sellbird may email them again.\n")
             else:
-                print(f"\n  No suppression with id {args.value}. Run `sellbird suppressions` to see ids.\n")
+                print(
+                    f"\n  No suppression with id {args.value}. "
+                    "Run `sellbird suppressions` to see ids.\n"
+                )
                 return 1
         else:
             rows = await state.list_suppressions(limit=1000)
             if not rows:
                 print("\n  Nobody is suppressed.\n")
             for r in rows:
-                print(f"  {r['id']}  {r['kind']:<7} {r['value']:<40} {r['reason']:<10} {r['created_at']}")
+                print(
+                    f"  {r['id']}  {r['kind']:<7} {r['value']:<40} "
+                    f"{r['reason']:<10} {r['created_at']}"
+                )
         return 0
 
     code = asyncio.run(_run())
@@ -1193,8 +1362,17 @@ def cmd_leads(args):
             except Exception:
                 config = None
             return await leads.add_lead(
-                state, config, email=args.email, phone=args.phone, name=args.name, company=args.company,
-                message=args.message, form_name=args.form, source=args.source, via="cli")
+                state,
+                config,
+                email=args.email,
+                phone=args.phone,
+                name=args.name,
+                company=args.company,
+                message=args.message,
+                form_name=args.form,
+                source=args.source,
+                via="cli",
+            )
         return await state.get_leads(limit=args.limit)
 
     result = asyncio.run(_run())
@@ -1204,18 +1382,36 @@ def cmd_leads(args):
             sys.exit(1)
         return
     if not result:
-        print("\n  No leads yet. Add one with 'sellbird leads add --email ...', or point your form\n"
-              "  tool's notification emails at an inbox Sellbird reads (docs/inbound-leads.md).\n")
+        print(
+            "\n  No leads yet. Add one with 'sellbird leads add --email ...', or point your form\n"
+            "  tool's notification emails at an inbox Sellbird reads (docs/inbound-leads.md).\n"
+        )
         return
-    words = {"pending_review": "answer waits for you", "approved": "answer approved", "sent": "answered",
-             "rejected": "answer rejected", "cancelled": "answer cancelled"}
+    words = {
+        "pending_review": "answer waits for you",
+        "approved": "answer approved",
+        "sent": "answered",
+        "rejected": "answer rejected",
+        "cancelled": "answer cancelled",
+    }
     print(f"\n  {len(result)} lead(s), newest first:\n")
     for lead in result:
-        who = lead["name"] or " ".join(x for x in (lead.get("first_name"), lead.get("last_name")) if x) \
-            or lead["email"] or lead["phone"] or "(nobody found)"
+        who = (
+            lead["name"]
+            or " ".join(x for x in (lead.get("first_name"), lead.get("last_name")) if x)
+            or lead["email"]
+            or lead["phone"]
+            or "(nobody found)"
+        )
         state_ = words.get(lead.get("answer_status") or "", "") or {
-            "unreadable": "could not be read", "held": "held", "dismissed": "set aside"}.get(lead["status"], "no answer yet")
-        print(f"  {str(lead['created_at'])[:16]}  {leads.source_label(lead['source']):<9} {who[:40]:<40} {state_}")
+            "unreadable": "could not be read",
+            "held": "held",
+            "dismissed": "set aside",
+        }.get(lead["status"], "no answer yet")
+        print(
+            f"  {str(lead['created_at'])[:16]}  {leads.source_label(lead['source']):<9} "
+            f"{who[:40]:<40} {state_}"
+        )
     print()
 
 
@@ -1234,11 +1430,23 @@ def cmd_mentions(args):
         if args.mention_action == "check":
             wait = await mentions.minutes_until_allowed(state)
             if wait:
-                return {"success": False, "message": f"A check ran a moment ago. Try again in {wait} minute(s)."}
+                return {
+                    "success": False,
+                    "message": f"A check ran a moment ago. Try again in {wait} minute(s).",
+                }
             if not await state.get_mention_watches(active_only=True):
-                return {"success": False, "message": "Nothing is being watched. Add a term: sellbird mentions watch \"Your Company\""}
+                return {
+                    "success": False,
+                    "message": (
+                        "Nothing is being watched. "
+                        'Add a term: sellbird mentions watch "Your Company"'
+                    ),
+                }
             return {"success": True, **await mentions.check(state, load_config())}
-        return {"watches": await state.get_mention_watches(), "mentions": await state.get_mentions(limit=args.limit)}
+        return {
+            "watches": await state.get_mention_watches(),
+            "mentions": await state.get_mentions(limit=args.limit),
+        }
 
     result = asyncio.run(_run())
     if args.mention_action == "watch":
@@ -1257,16 +1465,22 @@ def cmd_mentions(args):
         return
     watches = result["watches"]
     if not watches:
-        print("\n  Nothing is being watched. Start with your own name:\n"
-              "    sellbird mentions watch \"Your Company\"\n  See docs/mentions.md.\n")
+        print(
+            "\n  Nothing is being watched. Start with your own name:\n"
+            '    sellbird mentions watch "Your Company"\n  See docs/mentions.md.\n'
+        )
         return
     print("\n  Watching:")
     for w in watches:
-        print(f"    {'on ' if w['active'] else 'off'}  {mentions.WATCH_KIND_WORDS.get(w['kind'], w['kind']):<22} {w['term']}")
+        kind = mentions.WATCH_KIND_WORDS.get(w["kind"], w["kind"])
+        print(f"    {'on ' if w['active'] else 'off'}  {kind:<22} {w['term']}")
     print(f"\n  {len(result['mentions'])} mention(s), newest first:\n")
     for m in result["mentions"]:
-        print(f"  {str(m['found_at'])[:16]}  {m['status']:<8} {mentions.SOURCES.get(m['source'], {}).get('label', m['source']):<14} "
-              f"{(m['title'] or m['body'])[:60]}")
+        source = mentions.SOURCES.get(m["source"], {}).get("label", m["source"])
+        print(
+            f"  {str(m['found_at'])[:16]}  {m['status']:<8} {source:<14} "
+            f"{(m['title'] or m['body'])[:60]}"
+        )
         print(f"                    {m['url']}")
     print()
 
@@ -1296,7 +1510,10 @@ def cmd_social(args):
         return
     print("\n  Playbooks:")
     for book in result["playbooks"]:
-        print(f"    {'on ' if book['active'] else 'off'}  {book['key']:<22} {book['name']}  ({', '.join(book['platforms'])})")
+        print(
+            f"    {'on ' if book['active'] else 'off'}  {book['key']:<22} {book['name']}  "
+            f"({', '.join(book['platforms'])})"
+        )
     for title, key in (("Waiting for you", "waiting"), ("Approved, not posted yet", "approved")):
         if result[key]:
             print(f"\n  {title}:")
@@ -1325,8 +1542,10 @@ def cmd_recommended(args):
 
 def main():
     from sellbird.textio import utf8_stdio
+
     utf8_stdio()
     from sellbird.paths import PROJECT_ROOT
+
     project_root = str(PROJECT_ROOT)
 
     parser = argparse.ArgumentParser(
@@ -1358,66 +1577,93 @@ def main():
         help="Max pages to crawl (default: 100)",
     )
     sub.add_argument(
-        "--provider", choices=["claude", "codex"], default=None,
+        "--provider",
+        choices=["claude", "codex"],
+        default=None,
         help="Subscription to think with (default: the one in your config, else claude)",
     )
-    sub.add_argument("--model", default=None, help="Model for this provider (default: provider default)")
     sub.add_argument(
-        "--reasoning-effort", default=None,
+        "--model", default=None, help="Model for this provider (default: provider default)"
+    )
+    sub.add_argument(
+        "--reasoning-effort",
+        default=None,
         help="Codex reasoning effort (minimal/low/medium/high/xhigh)",
     )
     sub.set_defaults(func=cmd_train)
 
     # sellbird dashboard
     sub = subparsers.add_parser("dashboard", help="Open the web dashboard")
-    sub.add_argument("--host", default="127.0.0.1",
-                     help="Loopback address to listen on (default: 127.0.0.1; "
-                          "other addresses are refused)")
+    sub.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Loopback address to listen on (default: 127.0.0.1; other addresses are refused)",
+    )
     sub.add_argument("--port", type=int, default=5555, help="Port (default: 5555)")
-    sub.add_argument("--url", action="store_true",
-                     help="Print the unlock link (with its token) and exit")
+    sub.add_argument(
+        "--url", action="store_true", help="Print the unlock link (with its token) and exit"
+    )
     sub.set_defaults(func=cmd_dashboard)
 
     # sellbird status
     sub = subparsers.add_parser("status", help="Show pipeline status")
     sub.add_argument(
-        "--check", action="store_true",
+        "--check",
+        action="store_true",
         help="Also check the configured brain now (Codex: CLI version, isolation "
-             "and login; Claude: CLI isolation flags; no model call)",
+        "and login; Claude: CLI isolation flags; no model call)",
     )
     sub.set_defaults(func=cmd_status)
 
     # sellbird export
-    sub = subparsers.add_parser(
-        "export", help="Export prospects as a sequencer-ready CSV"
-    )
+    sub = subparsers.add_parser("export", help="Export prospects as a sequencer-ready CSV")
     sub.add_argument("--out", default="prospects.csv", help="Output file (default: prospects.csv)")
     sub.add_argument(
-        "--email-status", default="",
+        "--email-status",
+        default="",
         help="Comma-separated statuses to include (default: verified,risky)",
     )
     sub.add_argument("--min-score", type=int, default=0, help="Minimum ICP score")
-    sub.add_argument("--status", default="", help="Comma-separated pipeline statuses (e.g. new,queued); opted-out contacts stay excluded")
-    sub.add_argument("--all", action="store_true", help="Export the raw list without filters, including opted-out contacts (not for outreach)")
+    sub.add_argument(
+        "--status",
+        default="",
+        help=(
+            "Comma-separated pipeline statuses (e.g. new,queued); opted-out contacts stay excluded"
+        ),
+    )
+    sub.add_argument(
+        "--all",
+        action="store_true",
+        help="Export the raw list without filters, including opted-out contacts (not for outreach)",
+    )
     sub.set_defaults(func=cmd_export)
 
     # sellbird companies
     sub = subparsers.add_parser(
-        "companies", help="Export the company register: every company, why it fits, and why it wasn't contacted"
+        "companies",
+        help="Export the company register: every company, why it fits, and why it wasn't contacted",
     )
-    sub.add_argument("--out", default="", help="Output file (default: data/exports/company-register-<date>.csv)")
+    sub.add_argument(
+        "--out", default="", help="Output file (default: data/exports/company-register-<date>.csv)"
+    )
     sub.set_defaults(func=cmd_companies)
 
     # sellbird gmail auth|test
     sub = subparsers.add_parser("gmail", help="Gmail provider setup")
-    sub.add_argument("gmail_action", choices=["auth", "test"],
-                     help="auth: one-time OAuth; test: verify connection")
+    sub.add_argument(
+        "gmail_action",
+        choices=["auth", "test"],
+        help="auth: one-time OAuth; test: verify connection",
+    )
     sub.set_defaults(func=cmd_gmail)
 
     # sellbird microsoft auth|test
     sub = subparsers.add_parser("microsoft", help="Microsoft 365 provider setup")
-    sub.add_argument("microsoft_action", choices=["auth", "test"],
-                     help="auth: one-time sign-in; test: verify connection")
+    sub.add_argument(
+        "microsoft_action",
+        choices=["auth", "test"],
+        help="auth: one-time sign-in; test: verify connection",
+    )
     sub.set_defaults(func=cmd_microsoft)
 
     # sellbird outbox
@@ -1429,80 +1675,123 @@ def main():
 
     # sellbird sending pause|resume|status
     sub = subparsers.add_parser("discover", help="Find businesses matching your ICP")
-    sub.add_argument("--provider", default="osm",
-                     help="Discovery provider (default: osm — free, no account)")
-    sub.add_argument("--providers", action="store_true",
-                     help="List every provider with cost and setup, then exit")
-    sub.add_argument("--estimate", action="store_true",
-                     help="Print projected spend and exit without calling anything")
-    sub.add_argument("--city", default="",
-                     help='Semicolon-separated cities, e.g. "Denver, CO;Dallas, TX" '
-                          '(default: icp.geography)')
-    sub.add_argument("--depth", type=int, default=30,
-                     help="SERP depth (default: 30 — depth 100 costs 10x since Sept 2025)")
-    sub.add_argument("--limit", type=int, default=100,
-                     help="Max records per query (default: 100)")
-    sub.add_argument("--max-spend", type=float, default=1.0,
-                     help="Hard cap in dollars (default: 1.00)")
-    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "accelerator", "funding"],
-                     help="A built-in search instead of your ICP's industries "
-                          "(each needs a search provider like tinyfish, serper or dataforseo_serp). "
-                          "yc: startups whose own site says they're YC-backed; "
-                          "hiring: companies whose own careers pages list one of "
-                          "your hiring_signals roles (else ICP titles); "
-                          "accelerator: ones backed by Techstars, Antler, EF, SPC, 500 Global, "
-                          "Neo, AI Grant, a16z speedrun or Plug and Play; "
-                          "funding: companies announcing a raise on their own site in the last 18 months")
-    sub.add_argument("--no-profile", action="store_true",
-                     help="Don't profile what was found (profiling is free)")
+    sub.add_argument(
+        "--provider", default="osm", help="Discovery provider (default: osm — free, no account)"
+    )
+    sub.add_argument(
+        "--providers",
+        action="store_true",
+        help="List every provider with cost and setup, then exit",
+    )
+    sub.add_argument(
+        "--estimate",
+        action="store_true",
+        help="Print projected spend and exit without calling anything",
+    )
+    sub.add_argument(
+        "--city",
+        default="",
+        help='Semicolon-separated cities, e.g. "Denver, CO;Dallas, TX" (default: icp.geography)',
+    )
+    sub.add_argument(
+        "--depth",
+        type=int,
+        default=30,
+        help="SERP depth (default: 30 — depth 100 costs 10x since Sept 2025)",
+    )
+    sub.add_argument("--limit", type=int, default=100, help="Max records per query (default: 100)")
+    sub.add_argument(
+        "--max-spend", type=float, default=1.0, help="Hard cap in dollars (default: 1.00)"
+    )
+    sub.add_argument(
+        "--preset",
+        default="",
+        choices=["", "yc", "hiring", "accelerator", "funding"],
+        help="A built-in search instead of your ICP's industries "
+        "(each needs a search provider like tinyfish, serper or dataforseo_serp). "
+        "yc: startups whose own site says they're YC-backed; "
+        "hiring: companies whose own careers pages list one of "
+        "your hiring_signals roles (else ICP titles); "
+        "accelerator: ones backed by Techstars, Antler, EF, SPC, 500 Global, "
+        "Neo, AI Grant, a16z speedrun or Plug and Play; "
+        "funding: companies announcing a raise on their own site in the last 18 months",
+    )
+    sub.add_argument(
+        "--no-profile", action="store_true", help="Don't profile what was found (profiling is free)"
+    )
     sub.set_defaults(func=cmd_discover)
 
     sub = subparsers.add_parser(
-        "profile", help="Read discovered companies' websites (free, no Claude)")
-    sub.add_argument("--limit", type=int, default=200,
-                     help="Max sites to read (default: 200)")
-    sub.add_argument("--stale-days", type=int, default=90,
-                     help="Re-read a site after this many days (default: 90)")
+        "profile", help="Read discovered companies' websites (free, no Claude)"
+    )
+    sub.add_argument("--limit", type=int, default=200, help="Max sites to read (default: 200)")
+    sub.add_argument(
+        "--stale-days",
+        type=int,
+        default=90,
+        help="Re-read a site after this many days (default: 90)",
+    )
     sub.set_defaults(func=cmd_profile)
 
     sub = subparsers.add_parser(
-        "signals", help="Review/confirm which signals Sellbird prospects against")
-    sub.add_argument("--confirm", metavar="CODES", default="",
-                     help="Comma-separated codes to confirm ('all' or 'free' accepted)")
-    sub.add_argument("--reject", metavar="CODES", default="",
-                     help="Comma-separated codes to turn off")
+        "signals", help="Review/confirm which signals Sellbird prospects against"
+    )
+    sub.add_argument(
+        "--confirm",
+        metavar="CODES",
+        default="",
+        help="Comma-separated codes to confirm ('all' or 'free' accepted)",
+    )
+    sub.add_argument(
+        "--reject", metavar="CODES", default="", help="Comma-separated codes to turn off"
+    )
     sub.set_defaults(func=cmd_signals)
 
     sub = subparsers.add_parser(
-        "retry-writes", help="Retry prospects the Writer couldn't write an email for")
-    sub.add_argument("--no-tip", action="store_true",
-                     help="Retry the prospects writer.require_tip skipped (status no_tip) instead")
+        "retry-writes", help="Retry prospects the Writer couldn't write an email for"
+    )
+    sub.add_argument(
+        "--no-tip",
+        action="store_true",
+        help="Retry the prospects writer.require_tip skipped (status no_tip) instead",
+    )
     sub.set_defaults(func=cmd_retry_writes)
 
     sub = subparsers.add_parser("sending", help="Kill switch: pause/resume sending")
-    sub.add_argument("sending_action", nargs="?", default="status",
-                     choices=["pause", "resume", "status"])
+    sub.add_argument(
+        "sending_action", nargs="?", default="status", choices=["pause", "resume", "status"]
+    )
     sub.set_defaults(func=cmd_sending)
 
     sub = subparsers.add_parser(
-        "warmup", help="Check if your sending domain is set up and warmed up for cold email")
-    sub.add_argument("domain", nargs="?", default="",
-                     help="Domain to check (default: your sending mailbox's domain)")
+        "warmup", help="Check if your sending domain is set up and warmed up for cold email"
+    )
+    sub.add_argument(
+        "domain",
+        nargs="?",
+        default="",
+        help="Domain to check (default: your sending mailbox's domain)",
+    )
     sub.set_defaults(func=cmd_warmup)
 
     sub = subparsers.add_parser(
-        "trulyinbox", help="Warmup service: connect TrulyInbox so Sellbird can read the inbox rate")
-    sub.add_argument("trulyinbox_action", nargs="?", default="status",
-                     choices=["status", "connect", "other"],
-                     help="connect a key, 'other' if you use another warmup service, "
-                          "or show the status (default)")
+        "trulyinbox", help="Warmup service: connect TrulyInbox so Sellbird can read the inbox rate"
+    )
+    sub.add_argument(
+        "trulyinbox_action",
+        nargs="?",
+        default="status",
+        choices=["status", "connect", "other"],
+        help="connect a key, 'other' if you use another warmup service, "
+        "or show the status (default)",
+    )
     sub.set_defaults(func=cmd_trulyinbox)
 
     sub = subparsers.add_parser(
         "precleared-key",
-        help="Get a free Precleared key for the cold-email check and save it to .env")
-    sub.add_argument("--email", default="",
-                     help="Email address for the key (asked if not given)")
+        help="Get a free Precleared key for the cold-email check and save it to .env",
+    )
+    sub.add_argument("--email", default="", help="Email address for the key (asked if not given)")
     sub.set_defaults(func=cmd_precleared_key)
 
     # sellbird usage
@@ -1511,39 +1800,66 @@ def main():
     sub.set_defaults(func=cmd_usage)
 
     sub = subparsers.add_parser(
-        "mcp", help="MCP server for your coding agent (launched by it, over stdio)")
-    sub.add_argument("mcp_action", nargs="?", choices=["install", "uninstall"],
-                     help="Add or remove the server in your coding agent's config")
-    sub.add_argument("client", nargs="?", choices=["claude", "claude-desktop", "codex"],
-                     help="Which agent (default: Claude Code only; sellbird connect does all)")
-    sub.add_argument("--print", dest="print_config", action="store_true",
-                     help="Print the config to add by hand; change nothing")
+        "mcp", help="MCP server for your coding agent (launched by it, over stdio)"
+    )
+    sub.add_argument(
+        "mcp_action",
+        nargs="?",
+        choices=["install", "uninstall"],
+        help="Add or remove the server in your coding agent's config",
+    )
+    sub.add_argument(
+        "client",
+        nargs="?",
+        choices=["claude", "claude-desktop", "codex"],
+        help="Which agent (default: Claude Code only; sellbird connect does all)",
+    )
+    sub.add_argument(
+        "--print",
+        dest="print_config",
+        action="store_true",
+        help="Print the config to add by hand; change nothing",
+    )
     sub.add_argument("--yes", action="store_true", help="Apply without asking")
     sub.set_defaults(func=cmd_mcp)
 
     sub = subparsers.add_parser(
-        "connect", help="Add Sellbird to Claude Code, Claude desktop and Codex in one step")
-    sub.add_argument("agent", nargs="?", choices=["claude", "claude-desktop", "codex"],
-                     help="Just this one (default: every agent found here)")
+        "connect", help="Add Sellbird to Claude Code, Claude desktop and Codex in one step"
+    )
+    sub.add_argument(
+        "agent",
+        nargs="?",
+        choices=["claude", "claude-desktop", "codex"],
+        help="Just this one (default: every agent found here)",
+    )
     sub.add_argument("--remove", action="store_true", help="Take Sellbird out again")
     sub.add_argument("--yes", action="store_true", help="Apply without asking")
     sub.set_defaults(func=cmd_connect)
 
     from sellbird.inbox_cli import register as register_inboxes
+
     register_inboxes(subparsers)
 
     from sellbird import desktop_cli
+
     desktop_cli.register_desktop_commands(subparsers)
     desktop_cli.register(subparsers)
 
     sub = subparsers.add_parser("import", help="Bring your own list in from a CSV (emails nobody)")
     sub.add_argument("file", help="A CSV with a header row; one column must be email")
-    sub.add_argument("--no-check", action="store_true",
-                     help="Skip checking each address; every one stays a guess and is never sent to")
-    sub.add_argument("--dry-run", action="store_true", help="Count what would be added; change nothing")
+    sub.add_argument(
+        "--no-check",
+        action="store_true",
+        help="Skip checking each address; every one stays a guess and is never sent to",
+    )
+    sub.add_argument(
+        "--dry-run", action="store_true", help="Count what would be added; change nothing"
+    )
     sub.set_defaults(func=cmd_import)
 
-    sub = subparsers.add_parser("leads", help="Leads that came to you; 'leads add' records one (emails nobody)")
+    sub = subparsers.add_parser(
+        "leads", help="Leads that came to you; 'leads add' records one (emails nobody)"
+    )
     sub.add_argument("lead_action", nargs="?", default="list", choices=["list", "add"])
     sub.add_argument("--email", default="")
     sub.add_argument("--phone", default="")
@@ -1551,37 +1867,56 @@ def main():
     sub.add_argument("--company", default="")
     sub.add_argument("--message", default="", help="What they said or asked")
     sub.add_argument("--form", default="", help="The form or place they came from")
-    sub.add_argument("--source", default="form", choices=["form", "call", "text", "mention", "referral", "other"])
+    sub.add_argument(
+        "--source", default="form", choices=["form", "call", "text", "mention", "referral", "other"]
+    )
     sub.add_argument("--limit", type=int, default=50)
     sub.set_defaults(func=cmd_leads)
 
-    sub = subparsers.add_parser("mentions", help="Brand mentions: what was found; 'watch TERM' adds a term; 'check' searches now")
-    sub.add_argument("mention_action", nargs="?", default="list", choices=["list", "watch", "check"])
+    sub = subparsers.add_parser(
+        "mentions",
+        help="Brand mentions: what was found; 'watch TERM' adds a term; 'check' searches now",
+    )
+    sub.add_argument(
+        "mention_action", nargs="?", default="list", choices=["list", "watch", "check"]
+    )
     sub.add_argument("term", nargs="?", default="", help="watch: the name or phrase to look for")
     sub.add_argument("--kind", default="brand", choices=["brand", "competitor", "topic"])
     sub.add_argument("--limit", type=int, default=30)
     sub.set_defaults(func=cmd_mentions)
 
-    sub = subparsers.add_parser("social", help="Social playbooks and post drafts; on|off PLAYBOOK, approve|skip POST_ID")
-    sub.add_argument("social_action", nargs="?", default="list", choices=["list", "on", "off", "approve", "skip"])
+    sub = subparsers.add_parser(
+        "social", help="Social playbooks and post drafts; on|off PLAYBOOK, approve|skip POST_ID"
+    )
+    sub.add_argument(
+        "social_action", nargs="?", default="list", choices=["list", "on", "off", "approve", "skip"]
+    )
     sub.add_argument("target", nargs="?", default="", help="A playbook's key, or a post's id")
     sub.set_defaults(func=cmd_social)
 
-    sub = subparsers.add_parser("recommended", help="The service Sellbird recommends for each job, with its link")
+    sub = subparsers.add_parser(
+        "recommended", help="The service Sellbird recommends for each job, with its link"
+    )
     sub.set_defaults(func=cmd_recommended)
 
     sub = subparsers.add_parser("suppressions", help="Addresses and domains Sellbird never emails")
-    sub.add_argument("suppression_action", nargs="?", default="list", choices=["list", "add", "remove"])
-    sub.add_argument("value", nargs="?", default="", help="add: an address or domain; remove: its id")
+    sub.add_argument(
+        "suppression_action", nargs="?", default="list", choices=["list", "add", "remove"]
+    )
+    sub.add_argument(
+        "value", nargs="?", default="", help="add: an address or domain; remove: its id"
+    )
     sub.set_defaults(func=cmd_suppressions)
 
     # Commands that installed extensions add (sellbird.extensions). A name the
     # built-in CLI already uses is refused, so an extension never hides one.
     from sellbird import extensions
+
     for name, (help_text, configure) in extensions.registry().cli_commands.items():
         if name in subparsers.choices:
             raise extensions.ExtensionError(
-                f"an extension's command {name!r} clashes with a built-in command")
+                f"an extension's command {name!r} clashes with a built-in command"
+            )
         sub = subparsers.add_parser(name, help=help_text)
         sub.set_defaults(func=configure(sub))
 
@@ -1594,6 +1929,7 @@ def main():
     # still runs where it can.
     from sellbird import home
     from sellbird.paths import PROJECT_ROOT as home_root
+
     try:
         home.seed_home(home_root, home.bundled_defaults())
     except Exception as e:

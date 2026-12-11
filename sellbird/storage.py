@@ -21,10 +21,11 @@ running the SQLite migrations.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any, AsyncIterator, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 BUSY_TIMEOUT_SECONDS = 30.0
 ENTRY_POINT_GROUP = "sellbird.storage"

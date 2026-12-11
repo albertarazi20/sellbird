@@ -8,25 +8,28 @@ and only once, however many senders run.
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from sellbird.state import MANUAL_SEND_KEY
-from tests.test_outbox_native import (  # noqa: F401  (state is a fixture)
-    FakeProvider, make_sender, seed_prospect, state,
-)
+from tests.helpers.outbox import FakeProvider, make_sender, seed_prospect
 
 
 def _now_iso():
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 async def _approved(state, pid, step=2):
     return await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.com", subject="hello there",
-        body="A short, plain note. Question?", send_at=_now_iso(),
-        status="approved", campaign_id="c1", step=step,
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="hello there",
+        body="A short, plain note. Question?",
+        send_at=_now_iso(),
+        status="approved",
+        campaign_id="c1",
+        step=step,
     )
 
 
@@ -46,6 +49,7 @@ async def test_a_cancel_after_the_checks_is_never_overwritten_by_a_send(state, m
         # The reply is processed after the Sender's checks, before its claim.
         await _reply_lands(state, pid)
         return await real_claim(item_id)
+
     monkeypatch.setattr(state, "claim_outbox_item", claim_after_reply)
 
     provider = FakeProvider()
@@ -65,6 +69,7 @@ async def test_a_reply_recorded_just_after_the_claim_still_stops_the_send(state,
         claimed = await real_claim(item_id)
         await _reply_lands(state, pid)  # the cancel can't touch a claimed row
         return claimed
+
     monkeypatch.setattr(state, "claim_outbox_item", claim_then_reply)
 
     provider = FakeProvider()
@@ -85,6 +90,7 @@ async def test_a_hand_send_recorded_just_after_the_claim_still_stops_the_send(st
         claimed = await real_claim(item_id)
         await state.set_setting(MANUAL_SEND_KEY + pid, "queued")
         return claimed
+
     monkeypatch.setattr(state, "claim_outbox_item", claim_then_hand_send)
 
     provider = FakeProvider()
@@ -104,6 +110,7 @@ async def test_a_bounce_recorded_just_after_the_claim_still_stops_the_send(state
         prospect = await state.get_prospect(pid)
         await state.update_prospect_email(pid, prospect.email, "invalid")
         return claimed
+
     monkeypatch.setattr(state, "claim_outbox_item", claim_then_bounce)
 
     provider = FakeProvider()
@@ -121,6 +128,7 @@ async def test_two_senders_at_once_send_each_email_once(state):
         async def send_email(self, *a, **kw):
             await asyncio.sleep(0.05)  # both drains are inside the loop now
             return await super().send_email(*a, **kw)
+
     provider = SlowProvider()
     await asyncio.gather(
         make_sender(state, provider)._drain_due(),
@@ -149,6 +157,7 @@ async def test_a_send_that_raises_is_failed_not_retried(state):
     class BrokenProvider(FakeProvider):
         async def send_email(self, *a, **kw):
             raise RuntimeError("connection reset")
+
     await make_sender(state, BrokenProvider())._drain_due()
     item = await state.get_outbox_item(item_id)
     # It may have gone out before the error, so it is never sent again.
@@ -163,8 +172,7 @@ async def test_an_email_stuck_sending_is_failed_after_a_while_never_resent(state
     fresh = await _approved(state, pid, step=3)
     await state.claim_outbox_item(stuck)
     await state.claim_outbox_item(fresh)
-    long_ago = (datetime.now(timezone.utc).replace(tzinfo=None)
-                - timedelta(hours=1)).isoformat()
+    long_ago = (datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)).isoformat()
     async with state._connect() as db:  # backdate the claim (Sellbird crashed)
         await db.execute("UPDATE outbox SET updated_at = ? WHERE id = ?", (long_ago, stuck))
         await db.commit()
@@ -189,20 +197,24 @@ async def test_the_send_uses_the_text_as_it_is_when_claimed(state, monkeypatch):
 
     async def edited_before_its_turn(item_id):
         await state.update_outbox_item(
-            item_id, subject="edited subject", body="Edited, plain note. Question?")
+            item_id, subject="edited subject", body="Edited, plain note. Question?"
+        )
         return await real_claim(item_id)
+
     monkeypatch.setattr(state, "claim_outbox_item", edited_before_its_turn)
 
     provider = FakeProvider()
     await make_sender(state, provider)._drain_due()
     assert [(m["subject"], m["body"].split("\n\n")[0]) for m in provider.sent] == [
-        ("edited subject", "Edited, plain note. Question?")]
+        ("edited subject", "Edited, plain note. Question?")
+    ]
+    row = await state.get_outbox_item(item_id)
+    assert row["status"] == "sent" and row["subject"] == "edited subject"
 
 
 async def _stuck_since(state, item_id, hours=1):
     await state.claim_outbox_item(item_id)
-    long_ago = (datetime.now(timezone.utc).replace(tzinfo=None)
-                - timedelta(hours=hours)).isoformat()
+    long_ago = (datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=hours)).isoformat()
     async with state._connect() as db:
         await db.execute("UPDATE outbox SET updated_at = ? WHERE id = ?", (long_ago, item_id))
         await db.commit()
@@ -227,6 +239,7 @@ async def test_a_stuck_email_is_surfaced_even_with_no_mailbox_connected(state):
     class Unconfigured(FakeProvider):
         def is_configured(self):
             return False
+
     await make_sender(state, Unconfigured())._run_native()
     assert (await state.get_outbox_item(stuck))["status"] == "failed"
 
@@ -239,8 +252,14 @@ async def test_reject_never_touches_mail_already_sending_or_sent(state):
     sent = await _approved(state, pid, step=3)
     await state.update_outbox_item(sent, status="sent")
     pending = await state.add_outbox_item(
-        prospect_id=pid, to_email="jane@acme.com", subject="s", body="b",
-        send_at=_now_iso(), campaign_id="c1", step=4)
+        prospect_id=pid,
+        to_email="jane@acme.com",
+        subject="s",
+        body="b",
+        send_at=_now_iso(),
+        campaign_id="c1",
+        step=4,
+    )
     assert await state.reject_outbox_item(sending) == 0
     assert await state.reject_outbox_item(sent) == 0
     assert await state.reject_outbox_item(pending) == 1
@@ -254,7 +273,7 @@ async def test_claim_refuses_an_email_not_due_yet(state):
     # Rescheduled since the queue was read: it waits for its new time.
     pid = await seed_prospect(state, status="contacted")
     item_id = await _approved(state, pid)
-    later = (datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1)).isoformat()
+    later = (datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1)).isoformat()
     await state.update_outbox_item(item_id, send_at=later)
     assert await state.claim_outbox_item(item_id) is False
     assert (await state.get_outbox_item(item_id))["status"] == "approved"
@@ -267,7 +286,8 @@ async def test_a_fresh_claim_is_never_swept_whatever_the_timestamp_format(state)
     await state.claim_outbox_item(item_id)
     async with state._connect() as db:  # SQLite's own format: space, not 'T'
         await db.execute(
-            "UPDATE outbox SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (item_id,))
+            "UPDATE outbox SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (item_id,)
+        )
         await db.commit()
     assert await state.fail_stale_sending_outbox() == 0
     assert (await state.get_outbox_item(item_id))["status"] == "sending"

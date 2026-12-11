@@ -30,8 +30,8 @@ NATIVE_PROVIDERS = ("gmail", "smtp", "microsoft")
 @dataclass
 class SendResult:
     ok: bool
-    message_id: str = ""     # RFC Message-ID (or provider id) of the sent mail
-    thread_ref: str = ""     # provider thread handle (Gmail threadId, etc.)
+    message_id: str = ""  # RFC Message-ID (or provider id) of the sent mail
+    thread_ref: str = ""  # provider thread handle (Gmail threadId, etc.)
     error: str = ""
     # The provider may have accepted the message (timeout, dropped connection,
     # 5xx after the request went out). Never retry: the Sender marks it unknown.
@@ -81,9 +81,12 @@ def missing_token_text(tokens, main_mailbox_text: str) -> str:
     return reason() if reason else INBOX_NOT_CONNECTED
 
 
-def save_if_signed_in_as(record: dict, expected_address: str | None,
-                         read_address: Callable[[], str],
-                         save: Callable[[dict], None]) -> bool:
+def save_if_signed_in_as(
+    record: dict,
+    expected_address: str | None,
+    read_address: Callable[[], str],
+    save: Callable[[dict], None],
+) -> bool:
     """End of an OAuth sign-in: save the token dict, unless it belongs to a
     different account than the inbox being connected (say, the admin who
     happened to be signed in). Nothing is saved on a mismatch."""
@@ -95,8 +98,10 @@ def save_if_signed_in_as(record: dict, expected_address: str | None,
             print(f"  Could not read which account signed in: {type(e).__name__}")
             return False
         if got != expected:
-            print(f"  Signed in as {got}, but this inbox is {expected}. "
-                  f"Run it again and sign in as {expected}.")
+            print(
+                f"  Signed in as {got}, but this inbox is {expected}. "
+                f"Run it again and sign in as {expected}."
+            )
             return False
     save(record)
     return True
@@ -104,12 +109,12 @@ def save_if_signed_in_as(record: dict, expected_address: str | None,
 
 @dataclass
 class InboundMessage:
-    provider_id: str         # provider-unique id, used for reply dedup
+    provider_id: str  # provider-unique id, used for reply dedup
     from_email: str
     subject: str = ""
     body: str = ""
-    message_id: str = ""     # RFC Message-ID header
-    in_reply_to: str = ""    # RFC In-Reply-To header (bounce/thread matching)
+    message_id: str = ""  # RFC Message-ID header
+    in_reply_to: str = ""  # RFC In-Reply-To header (bounce/thread matching)
     thread_ref: str = ""
     date: str = ""
     is_bounce: bool = False
@@ -118,9 +123,14 @@ class InboundMessage:
 
 BOUNCE_SENDERS = ("mailer-daemon", "postmaster", "mail delivery subsystem")
 BOUNCE_SUBJECTS = (
-    "delivery status notification", "undeliverable", "returned mail",
-    "delivery failure", "failure notice", "could not be delivered",
-    "delivery incomplete", "address not found",
+    "delivery status notification",
+    "undeliverable",
+    "returned mail",
+    "delivery failure",
+    "failure notice",
+    "could not be delivered",
+    "delivery incomplete",
+    "address not found",
 )
 
 
@@ -132,20 +142,27 @@ _ATTRIBUTION_HEADERS = (
     # Gmail / Apple Mail, and the Spanish, German and French equivalents
     re.compile(r"^[ \t]*On\b[^\n]{0,300}(?:\n[^\n]{0,300})?\bwrote:[ \t]*$", re.MULTILINE),
     re.compile(r"^[ \t]*El\b[^\n]{0,300}(?:\n[^\n]{0,300})?\bescribi[oó]:[ \t]*$", re.MULTILINE),
-    re.compile(r"^[ \t]*Am\b[^\n]{0,300}(?:\n[^\n]{0,300})?\bschrieb[^\n]{0,100}:[ \t]*$", re.MULTILINE),
-    re.compile(r"^[ \t]*Le\b[^\n]{0,300}(?:\n[^\n]{0,300})?\ba [ée]crit[ \t]*:[ \t]*$", re.MULTILINE),
+    re.compile(
+        r"^[ \t]*Am\b[^\n]{0,300}(?:\n[^\n]{0,300})?\bschrieb[^\n]{0,100}:[ \t]*$", re.MULTILINE
+    ),
+    re.compile(
+        r"^[ \t]*Le\b[^\n]{0,300}(?:\n[^\n]{0,300})?\ba [ée]crit[ \t]*:[ \t]*$", re.MULTILINE
+    ),
 )
 # Outlook-style blocks: the quoted email follows unmarked, so everything
 # from here on is cut.
 _BLOCK_HEADERS = (
     re.compile(r"^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^[ \t]*(?:_{10,}[ \t]*\n[ \t]*)?(?:From|Von|De):[^\n]*\n[ \t]*"
-               r"(?:Sent|Date|Gesendet|Enviado|Envoy[ée]):", re.MULTILINE),
+    re.compile(
+        r"^[ \t]*(?:_{10,}[ \t]*\n[ \t]*)?(?:From|Von|De):[^\n]*\n[ \t]*"
+        r"(?:Sent|Date|Gesendet|Enviado|Envoy[ée]):",
+        re.MULTILINE,
+    ),
 )
 
 
 def _unquoted(text: str) -> str:
-    return "\n".join(l for l in text.split("\n") if not l.lstrip().startswith(">"))
+    return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(">"))
 
 
 def strip_quoted_reply(body: str) -> str:
@@ -164,14 +181,14 @@ def strip_quoted_reply(body: str) -> str:
         m = pattern.search(text)
         if m and m.start() < cut:
             cut = m.start()
-    head, tail = text[:cut], ""
+    head = text[:cut]
     for pattern in _ATTRIBUTION_HEADERS:
         m = pattern.search(head)
         if not m:
             continue
-        below = head[m.end():]
-        marked = any(l.lstrip().startswith(">") for l in below.split("\n"))
-        head = head[:m.start()] + ("\n" + below if marked else "")
+        below = head[m.end() :]
+        marked = any(line.lstrip().startswith(">") for line in below.split("\n"))
+        head = head[: m.start()] + ("\n" + below if marked else "")
     kept = _unquoted(head).strip() or _unquoted(text).strip()
     return re.sub(r"\n{3,}", "\n\n", kept)
 
@@ -215,6 +232,7 @@ class MailProvider(ABC):
         """Every reply the last get_replies returned was handled. A provider
         that reads incrementally (Gmail's history) moves on from them only
         now; the others need do nothing."""
+        return None
 
     @abstractmethod
     async def test_connection(self) -> tuple[bool, str]:
@@ -226,11 +244,14 @@ def get_mail_provider(config, env) -> MailProvider | None:
     provider = (config.channels.email.provider or "").strip().lower()
     if provider == "gmail":
         from sellbird.integrations.gmail import GmailProvider
+
         return GmailProvider(config, env)
     if provider == "smtp":
         from sellbird.integrations.smtp_mail import SmtpImapProvider
+
         return SmtpImapProvider(config, env)
     if provider == "microsoft":
         from sellbird.integrations.microsoft import MicrosoftProvider
+
         return MicrosoftProvider(config, env)
     return None

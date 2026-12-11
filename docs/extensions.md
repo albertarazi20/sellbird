@@ -42,17 +42,18 @@ async def hello():
     return {"hello": "world"}
 
 
-async def sync(ctx):              # ctx.config, ctx.state (a StateManager)
+async def sync(ctx):  # ctx.config, ctx.state (a StateManager)
     ...
 
 
-def configure(parser):            # add arguments, return the function to run
+def configure(parser):  # add arguments, return the function to run
     parser.add_argument("--dry-run", action="store_true")
     return lambda args: print("ran", args.dry_run)
 
 
-async def warm_enough(check):     # check.item, check.prospect, check.config, check.state
+async def warm_enough(check):  # check.item, check.prospect, check.config, check.state
     from sellbird.send_hooks import Hold
+
     return Hold("still warming") if check.cold and not await is_warm(check) else None
 
 
@@ -61,8 +62,9 @@ def install(registry):
     registry.add_tick_step("myext.sync", sync)
     registry.add_cli_command("myext", configure, help="Run myext")
     registry.add_send_rule("myext.warm", warm_enough)
-    registry.add_send_headers("myext.unsubscribe",
-                              lambda item: [("List-Unsubscribe", "<mailto:stop@example.org>")])
+    registry.add_send_headers(
+        "myext.unsubscribe", lambda item: [("List-Unsubscribe", "<mailto:stop@example.org>")]
+    )
     # Inboxes whose `connection` is "myext" send and read through your MailProvider.
     registry.add_mailbox_connection("myext", lambda row, *, config, env, secrets: MyProvider(row))
 ```

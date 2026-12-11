@@ -56,9 +56,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+# Sellbird is imported from this checkout (see describe and main).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from sellbird.collectors.discover import OpenStreetMap  # noqa: E402
 
 # The smallest valid Overpass query there is: one node, by id, no area filter.
 QUERY = "[out:json][timeout:10];node(1);out;"
@@ -67,10 +66,10 @@ QUERY = "[out:json][timeout:10];node(1);out;"
 # answer "roofers in Denver" with an empty list — the one failure this
 # provider must never produce. ``out count`` returns a tally, not the data,
 # so asking is cheap: a few cafes in downtown Denver, 1km radius.
-COVERAGE = ("[out:json][timeout:25];"
-            "node[amenity=cafe](around:1000,39.7392,-104.9903);out count;")
-HEADERS = {"User-Agent": "Sellbird/0.1 diagnostics (one-off mirror probe; "
-                         "github.com/ethanplusai/sellbird)"}
+COVERAGE = "[out:json][timeout:25];node[amenity=cafe](around:1000,39.7392,-104.9903);out count;"
+HEADERS = {
+    "User-Agent": "Sellbird/0.1 diagnostics (one-off mirror probe; github.com/ethanplusai/sellbird)"
+}
 
 
 def resolve(host):
@@ -125,9 +124,14 @@ def query_once(client, url, query=QUERY):
 
 def describe(r):
     """What the answer tells us, beyond the number."""
+    from sellbird.collectors.discover import OpenStreetMap
+
     retryable = r.status_code in OpenStreetMap.RETRY_STATUSES
-    verdict = ("Sellbird treats this as transient and walks to the next mirror"
-               if retryable else "Sellbird fails the query here, by design")
+    verdict = (
+        "Sellbird treats this as transient and walks to the next mirror"
+        if retryable
+        else "Sellbird fails the query here, by design"
+    )
     if r.status_code == 200:
         try:
             body = r.json()
@@ -137,35 +141,51 @@ def describe(r):
         els = body.get("elements") or []
         if len(els) == 1 and els[0].get("type") == "count":
             total = (els[0].get("tags") or {}).get("total", "?")
-            verdict = ("holds data outside Europe — full planet"
-                       if total not in ("0", "?") else
-                       "NO data for that area — a regional extract, unusable "
-                       "as a mirror")
+            verdict = (
+                "holds data outside Europe — full planet"
+                if total not in ("0", "?")
+                else "NO data for that area — a regional extract, unusable as a mirror"
+            )
             return f"HTTP 200, count={total} — {verdict}"
-        out = (f"HTTP 200, valid JSON, {len(els)} element(s) — this instance "
-               f"is answering")
+        out = f"HTTP 200, valid JSON, {len(els)} element(s) — this instance is answering"
         return f"{out}; server remark: {remark}" if remark else out
     first = " ".join((r.text or "").split())[:140]
     return f"HTTP {r.status_code} — {verdict}" + (f"; body: {first}" if first else "")
 
 
 def main():
+    from sellbird.collectors.discover import OpenStreetMap
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dns-only", action="store_true",
-                    help="resolve and group the mirrors, send nothing")
-    ap.add_argument("--read-timeout", type=float, default=20.0,
-                    help="seconds to wait for a response body (default 20)")
-    ap.add_argument("--coverage", action="store_true",
-                    help="ask for a tally of cafes in Denver instead of one "
-                         "node, to tell a full-planet instance from a "
-                         "regional extract")
-    ap.add_argument("--only", default="",
-                    help="probe only the endpoints whose URL contains this "
-                         "text, so checking one mirror costs the others "
-                         "nothing")
-    ap.add_argument("extra", nargs="*",
-                    help="candidate endpoint URLs to probe as well as the "
-                         "configured ones (each costs one more query)")
+    ap.add_argument(
+        "--dns-only", action="store_true", help="resolve and group the mirrors, send nothing"
+    )
+    ap.add_argument(
+        "--read-timeout",
+        type=float,
+        default=20.0,
+        help="seconds to wait for a response body (default 20)",
+    )
+    ap.add_argument(
+        "--coverage",
+        action="store_true",
+        help="ask for a tally of cafes in Denver instead of one "
+        "node, to tell a full-planet instance from a "
+        "regional extract",
+    )
+    ap.add_argument(
+        "--only",
+        default="",
+        help="probe only the endpoints whose URL contains this "
+        "text, so checking one mirror costs the others "
+        "nothing",
+    )
+    ap.add_argument(
+        "extra",
+        nargs="*",
+        help="candidate endpoint URLs to probe as well as the "
+        "configured ones (each costs one more query)",
+    )
     args = ap.parse_args()
 
     endpoints = list(OpenStreetMap.ENDPOINTS) + list(args.extra)
@@ -174,11 +194,15 @@ def main():
         if not endpoints:
             print(f"No configured or given endpoint contains {args.only!r}.")
             return 2
-        print(f"--only {args.only!r}: probing {len(endpoints)} endpoint(s); "
-              f"the others are left alone.")
-    print(f"Configured endpoints ({len(OpenStreetMap.ENDPOINTS)}) "
-          f"+ extra ({len(args.extra)}); retryable statuses: "
-          f"{sorted(OpenStreetMap.RETRY_STATUSES)}\n")
+        print(
+            f"--only {args.only!r}: probing {len(endpoints)} endpoint(s); "
+            f"the others are left alone."
+        )
+    print(
+        f"Configured endpoints ({len(OpenStreetMap.ENDPOINTS)}) "
+        f"+ extra ({len(args.extra)}); retryable statuses: "
+        f"{sorted(OpenStreetMap.RETRY_STATUSES)}\n"
+    )
 
     # ── resolve first, so that aliases are never probed twice ──
     rows = []
@@ -188,7 +212,8 @@ def main():
         rows.append({"url": url, "host": host, "ips": ips, "dns_error": err})
         print(f"  {host:<34} {err or ', '.join(ips)}")
 
-    groups, order = {}, []
+    groups: dict[frozenset[str] | str, list[dict]] = {}
+    order: list[frozenset[str] | str] = []
     for row in rows:
         key = frozenset(row["ips"]) if row["ips"] else f"unresolved:{row['host']}"
         if key not in groups:
@@ -196,21 +221,21 @@ def main():
             order.append(key)
         groups[key].append(row)
 
-    print(f"\n{len(order)} apparently independent instance(s) behind "
-          f"{len(rows)} URL(s):")
+    print(f"\n{len(order)} apparently independent instance(s) behind {len(rows)} URL(s):")
     for key in order:
         members = groups[key]
         names = ", ".join(m["host"] for m in members)
-        print(f"  - {names}" + ("  (same addresses -> one instance, probed once)"
-                                if len(members) > 1 else ""))
+        print(
+            f"  - {names}"
+            + ("  (same addresses -> one instance, probed once)" if len(members) > 1 else "")
+        )
     if args.dns_only:
         print("\n--dns-only: no TCP connection and no query was sent.")
         return 0
 
     # ── one TCP connect and one query per instance ──
     print()
-    timeout = httpx.Timeout(connect=5.0, read=args.read_timeout,
-                            write=5.0, pool=5.0)
+    timeout = httpx.Timeout(connect=5.0, read=args.read_timeout, write=5.0, pool=5.0)
     results = []
     with httpx.Client(timeout=timeout, follow_redirects=True) as client:
         for key in order:
@@ -226,8 +251,7 @@ def main():
             print(f"   dns   {', '.join(row['ips'])}")
             tcp, tcp_s = tcp_probe(row["ips"][0])
             print(f"   tcp   {tcp}  ({tcp_s:.2f}s, port 443 — not an API check)")
-            r, err, secs = query_once(client, url,
-                                      COVERAGE if args.coverage else QUERY)
+            r, err, secs = query_once(client, url, COVERAGE if args.coverage else QUERY)
             outcome = err or describe(r)
             print(f"   api   {outcome}  ({secs:.2f}s)\n")
             results.append((host, outcome))
@@ -235,8 +259,10 @@ def main():
     print("Summary (one sample each, taken just now, from this machine):")
     for host, outcome in results:
         print(f"  {host:<34} {outcome[:96]}")
-    print("\nA single failure is a snapshot, not a verdict: re-run in a few "
-          "minutes before concluding that a mirror is down.")
+    print(
+        "\nA single failure is a snapshot, not a verdict: re-run in a few "
+        "minutes before concluding that a mirror is down."
+    )
     return 0
 
 

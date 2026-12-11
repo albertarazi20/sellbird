@@ -6,26 +6,34 @@ from pydantic import ValidationError
 
 from sellbird.config import (
     ConfigError,
-    SellbirdConfig,
     EnvConfig,
     QuietHoursConfig,
+    SellbirdConfig,
     load_config,
     load_env,
 )
 
-
 MINIMAL = {
     "persona": {
-        "name": "H", "company": "A", "role": "B",
-        "email": "h@a.com", "linkedin": "", "tone": "casual",
+        "name": "H",
+        "company": "A",
+        "role": "B",
+        "email": "h@a.com",
+        "linkedin": "",
+        "tone": "casual",
     },
     "product": {
-        "name": "P", "description": "D", "pricing": "$1",
-        "key_benefits": ["x"], "objection_responses": {},
+        "name": "P",
+        "description": "D",
+        "pricing": "$1",
+        "key_benefits": ["x"],
+        "objection_responses": {},
     },
     "icp": {
-        "industries": ["SaaS"], "company_size": "10-50",
-        "titles": ["CEO"], "geography": ["US"],
+        "industries": ["SaaS"],
+        "company_size": "10-50",
+        "titles": ["CEO"],
+        "geography": ["US"],
     },
 }
 
@@ -84,8 +92,10 @@ def test_config_missing_required_persona_field():
 def test_config_wrong_type_raises():
     data = dict(MINIMAL)
     data["icp"] = {
-        "industries": "not-a-list", "company_size": "1",
-        "titles": [], "geography": [],
+        "industries": "not-a-list",
+        "company_size": "1",
+        "titles": [],
+        "geography": [],
     }
     with pytest.raises(ValidationError):
         SellbirdConfig(**data)

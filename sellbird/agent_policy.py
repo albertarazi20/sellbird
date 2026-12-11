@@ -45,50 +45,53 @@ AGENT_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", r"/api/signals"),
     ("GET", r"/api/discover/providers"),
     ("GET", r"/api/inboxes"),
-    ("POST", r"/api/discover/estimate"),   # computes a price, runs nothing
-    ("POST", r"/api/sending/pause"),       # never resume: that's yours
+    ("POST", r"/api/discover/estimate"),  # computes a price, runs nothing
+    ("POST", r"/api/sending/pause"),  # never resume: that's yours
     ("GET", r"/api/company"),
     ("GET", r"/api/offers/accepted"),
-    ("POST", r"/api/offer/suggest"),       # ideas only, saves nothing you'd send
-    ("POST", r"/api/offer/preview"),       # writes a sample, saves and sends nothing
-    ("POST", r"/api/offer/propose"),       # you confirm it on Your company
-    ("POST", r"/api/inboxes/[^/]+/pause"), # one inbox; resuming is yours too
+    ("POST", r"/api/offer/suggest"),  # ideas only, saves nothing you'd send
+    ("POST", r"/api/offer/preview"),  # writes a sample, saves and sends nothing
+    ("POST", r"/api/offer/propose"),  # you confirm it on Your company
+    ("POST", r"/api/inboxes/[^/]+/pause"),  # one inbox; resuming is yours too
     ("GET", r"/api/calendar"),
     ("GET", r"/api/numbers"),
-    ("GET", r"/api/agent/report"),              # what it did and where things stand; for its cards
+    ("GET", r"/api/agent/report"),  # what it did and where things stand; for its cards
     ("GET", r"/api/stat/[^/]+"),
     ("GET", r"/api/pipeline"),
     ("GET", r"/api/events"),
     ("GET", r"/api/texting"),
-    ("POST", r"/api/texts"),            # a draft; only you approve it
-    ("POST", r"/api/consent/check"),    # asks the gate, sends nothing
-    ("POST", r"/api/phone-blocks"),     # can only stop contact
+    ("POST", r"/api/texts"),  # a draft; only you approve it
+    ("POST", r"/api/consent/check"),  # asks the gate, sends nothing
+    ("POST", r"/api/phone-blocks"),  # can only stop contact
     ("GET", r"/api/prospects/[^/]+/stage"),
-    ("POST", r"/api/prospects/[^/]+/stage"),    # where a person stands; sends nothing
+    ("POST", r"/api/prospects/[^/]+/stage"),  # where a person stands; sends nothing
     ("POST", r"/api/prospects/[^/]+/meeting"),  # a booking only ever stops follow-ups
-    ("GET", r"/api/prospects/[^/]+"),            # one person's record
-    ("POST", r"/api/prospects/[^/]+/deal"),      # value, next step, notes; sends nothing
+    ("GET", r"/api/prospects/[^/]+"),  # one person's record
+    ("POST", r"/api/prospects/[^/]+/deal"),  # value, next step, notes; sends nothing
     ("GET", r"/api/email-records"),
     ("GET", r"/api/suppressions"),
     ("GET", r"/api/limits"),
     ("GET", r"/api/recommended"),
     ("GET", r"/api/suite"),
     ("GET", r"/api/campaigns/[^/]+/report"),
-    ("POST", r"/api/pane/code"),                # a one-use sign-in link for its browser pane; never the token
-    ("POST", r"/api/navigate"),                 # shows a page in a dashboard tab you have open; changes nothing
-    ("POST", r"/api/navigate/pass"),            # a card's pass: it can only switch the page of an open tab
+    ("POST", r"/api/pane/code"),  # a one-use sign-in link for its browser pane; never the token
+    ("POST", r"/api/navigate"),  # shows a page in a dashboard tab you have open; changes nothing
+    ("POST", r"/api/navigate/pass"),  # a card's pass: it can only switch the page of an open tab
     ("GET", r"/api/leads"),
-    ("POST", r"/api/leads"),                    # a person and a record; sends nothing
-    ("POST", r"/api/leads/[^/]+/answer"),       # a draft; only you approve it
+    ("POST", r"/api/leads"),  # a person and a record; sends nothing
+    ("POST", r"/api/leads/[^/]+/answer"),  # a draft; only you approve it
     ("GET", r"/api/mentions"),
-    ("POST", r"/api/mentions/watches"),         # a proposal; off until you turn it on
-    ("POST", r"/api/mentions/check"),           # searches only; never a source that spends credits
-    ("POST", r"/api/mentions/(?!watches$|check$)[^/]+"),   # sort it, note it, draft a reply to copy
-    ("POST", r"/api/mentions/(?!watches/)[^/]+/lead"),     # a person in People; sends nothing
+    ("POST", r"/api/mentions/watches"),  # a proposal; off until you turn it on
+    ("POST", r"/api/mentions/check"),  # searches only; never a source that spends credits
+    ("POST", r"/api/mentions/(?!watches$|check$)[^/]+"),  # sort it, note it, draft a reply to copy
+    ("POST", r"/api/mentions/(?!watches/)[^/]+/lead"),  # a person in People; sends nothing
     ("GET", r"/api/social"),
     ("GET", r"/api/social/playbooks/[^/]+"),
-    ("POST", r"/api/social/posts"),                # a draft; only you approve it
-    ("POST", r"/api/social/posts/[^/]+/posted"),   # records an approved post as posted; refused otherwise
+    ("POST", r"/api/social/posts"),  # a draft; only you approve it
+    (
+        "POST",
+        r"/api/social/posts/[^/]+/posted",
+    ),  # records an approved post as posted; refused otherwise
 )
 
 # What each route is, in the words the Your agent screen and its log use.
@@ -150,7 +153,10 @@ ROUTE_WORDS: tuple[tuple[str, str], ...] = (
     (r"/api/mentions", "Read brand mentions"),
     (r"/api/mentions/watches", "Propose a term to watch (off until you turn it on)"),
     (r"/api/mentions/check", "Search for new mentions (free sources only)"),
-    (r"/api/mentions/(?!watches$|check$)[^/]+", "Sort a mention, note it, or draft a reply for you to copy"),
+    (
+        r"/api/mentions/(?!watches$|check$)[^/]+",
+        "Sort a mention, note it, or draft a reply for you to copy",
+    ),
     (r"/api/mentions/(?!watches/)[^/]+/lead", "Make the person behind a mention a lead"),
     (r"/api/social", "Read social playbooks and posts"),
     (r"/api/social/playbooks/[^/]+", "Read one social playbook"),
@@ -193,7 +199,7 @@ def agent_may(method: str, path: str, extra=()) -> bool:
 AGENT_OFF = {
     "error": "agent_off",
     "message": "The user has switched agent access off in the Sellbird dashboard "
-               "(Set up, Your agent). Only they can switch it back on.",
+    "(Set up, Your agent). Only they can switch it back on.",
 }
 
 
@@ -219,9 +225,16 @@ class AgentPolicy:
 
     async def _refuse(self, scope, send, payload: dict) -> None:
         body = json.dumps(payload).encode()
-        await send({"type": "http.response.start", "status": 403,
-                    "headers": [(b"content-type", b"application/json"),
-                                (b"content-length", str(len(body)).encode())]})
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": body})
         await self._note(scope, 403)
 
@@ -233,10 +246,11 @@ class AgentPolicy:
             try:
                 off = bool(await self.is_off())
             except Exception:
-                off = True   # can't tell: closed is the safe answer for an off switch
+                off = True  # can't tell: closed is the safe answer for an off switch
         if off:
             return await self._refuse(scope, send, AGENT_OFF)
         from sellbird import extensions
+
         extra = _compile(extensions.registry().agent_routes)
         if not agent_may(scope["method"], scope["path"], extra):
             return await self._refuse(scope, send, USER_ONLY)

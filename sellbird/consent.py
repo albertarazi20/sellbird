@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, time, timezone
+from datetime import UTC, datetime, time
 
 import pytz
 
@@ -49,10 +49,15 @@ class Decision:
     allowed: bool
     code: str = ""
     reason: str = ""
-    retry: bool = False     # True when waiting fixes it (quiet hours)
+    retry: bool = False  # True when waiting fixes it (quiet hours)
 
     def as_dict(self) -> dict:
-        return {"allowed": self.allowed, "code": self.code, "reason": self.reason, "retry": self.retry}
+        return {
+            "allowed": self.allowed,
+            "code": self.code,
+            "reason": self.reason,
+            "retry": self.retry,
+        }
 
 
 ALLOWED = Decision(True)
@@ -96,8 +101,10 @@ def _clock(value, fallback: time) -> time:
 
 def quiet_window(config) -> tuple[time, time]:
     quiet = getattr(getattr(config, "texting", None), "quiet_hours", None)
-    return (_clock(getattr(quiet, "start", None), DEFAULT_QUIET_START),
-            _clock(getattr(quiet, "end", None), DEFAULT_QUIET_END))
+    return (
+        _clock(getattr(quiet, "start", None), DEFAULT_QUIET_START),
+        _clock(getattr(quiet, "end", None), DEFAULT_QUIET_END),
+    )
 
 
 def in_quiet_hours(config, now: datetime, zone: str) -> bool:
@@ -109,20 +116,22 @@ def in_quiet_hours(config, now: datetime, zone: str) -> bool:
         tz = pytz.timezone(zone or "UTC")
     except pytz.UnknownTimeZoneError:
         tz = pytz.UTC
-    aware = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    aware = now if now.tzinfo else now.replace(tzinfo=UTC)
     local = aware.astimezone(tz).time()
     if start < end:
         return start <= local < end
-    return local >= start or local < end      # the usual case: over midnight
+    return local >= start or local < end  # the usual case: over midnight
 
 
-async def check(state, config, *, channel: str, phone: str, prospect_id: str = "",
-                now: datetime | None = None) -> Decision:
+async def check(
+    state, config, *, channel: str, phone: str, prospect_id: str = "", now: datetime | None = None
+) -> Decision:
     """May we contact ``phone`` on ``channel`` right now? See the module docstring.
 
     ``state`` is a StateManager. The answer is never cached: a STOP that
     arrived a second ago counts."""
     from sellbird.config import operator_timezone
+
     if channel not in CHANNELS:
         return Decision(False, "bad_channel", f"{channel!r} is not a channel Sellbird knows")
     country = getattr(getattr(config, "texting", None), "default_country_code", "1")
@@ -135,25 +144,38 @@ async def check(state, config, *, channel: str, phone: str, prospect_id: str = "
         person = await state.get_prospect(prospect_id)
         if person is not None:
             if person.status == "opted_out":
-                return Decision(False, OPTED_OUT, "they opted out, so nothing more goes to them on any channel")
+                return Decision(
+                    False, OPTED_OUT, "they opted out, so nothing more goes to them on any channel"
+                )
             zone = person.timezone or ""
     blocked = await state.phone_blocked(number)
     if blocked:
-        why = "they replied STOP" if blocked == "opted_out" else "the number is on your do-not-contact list"
+        why = (
+            "they replied STOP"
+            if blocked == "opted_out"
+            else "the number is on your do-not-contact list"
+        )
         return Decision(False, DO_NOT_CONTACT, why)
 
     consent = await state.current_consent(number, channel)
     if consent is None or consent["status"] != "granted":
         what = "text" if channel == "sms" else "call"
         if consent is None:
-            return Decision(False, NO_CONSENT, f"there is no stored yes to {what}s from this number, "
-                                               f"and Sellbird never sends a first {what} without one")
+            return Decision(
+                False,
+                NO_CONSENT,
+                f"there is no stored yes to {what}s from this number, "
+                f"and Sellbird never sends a first {what} without one",
+            )
         return Decision(False, NO_CONSENT, f"they took back their yes to {what}s")
 
-    moment = now or datetime.now(timezone.utc)
+    moment = now or datetime.now(UTC)
     if in_quiet_hours(config, moment, zone or operator_timezone(config)):
         start, end = quiet_window(config)
-        return Decision(False, QUIET_HOURS,
-                        f"it is quiet hours for them ({start:%H:%M} to {end:%H:%M}); it waits until then",
-                        retry=True)
+        return Decision(
+            False,
+            QUIET_HOURS,
+            f"it is quiet hours for them ({start:%H:%M} to {end:%H:%M}); it waits until then",
+            retry=True,
+        )
     return ALLOWED

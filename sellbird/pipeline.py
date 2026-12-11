@@ -51,8 +51,9 @@ class PipelineReport:
         if self.discover:
             parts.append(f"{self.discover.get('new_companies', 0)} new companies")
         if self.profiled_companies:
-            parts.append(f"{self.profiled_companies} profiled "
-                         f"({self.profile_observations} observations)")
+            parts.append(
+                f"{self.profiled_companies} profiled ({self.profile_observations} observations)"
+            )
         return ", ".join(parts) or "nothing to do"
 
 
@@ -71,8 +72,7 @@ async def run_profile_stage(
     """
     from sellbird.collectors.profile import profile_companies
 
-    pending = await state.companies_needing_profile(limit=limit,
-                                                    stale_days=stale_days)
+    pending = await state.companies_needing_profile(limit=limit, stale_days=stale_days)
     if not pending:
         return 0, 0, ""
 
@@ -102,8 +102,12 @@ async def run_prospecting(
     report = PipelineReport()
 
     discovery = await run_discovery(
-        state, config, provider or DEFAULT_PROVIDER, queries,
-        max_spend=max_spend, dry_run=dry_run,
+        state,
+        config,
+        provider or DEFAULT_PROVIDER,
+        queries,
+        max_spend=max_spend,
+        dry_run=dry_run,
     )
     report.discover = discovery.as_dict()
     report.errors.extend(discovery.errors)
@@ -119,7 +123,8 @@ async def run_prospecting(
     # have been interrupted, and observations go stale on a schedule.
     try:
         companies, observations, run_id = await run_profile_stage(
-            state, limit=profile_limit, config=config)
+            state, limit=profile_limit, config=config
+        )
         report.profiled_companies = companies
         report.profile_observations = observations
         report.profile_run_id = run_id

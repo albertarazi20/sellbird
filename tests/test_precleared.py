@@ -4,94 +4,29 @@ unavailable check holds cold email without failing it, replies are never
 checked. No network: every Precleared call goes to an httpx.MockTransport."""
 
 import json
-import os
-import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import aiosqlite
 import httpx
 import pytest
-import pytest_asyncio
 from pydantic import ValidationError
 
 from sellbird.config import PRECLEARED_SENDER_COUNTRIES, PreclearedConfig
 from sellbird.integrations.precleared import SENDER_COUNTRIES, SETTINGS_PREFIX, PreclearedClient
 from sellbird.models.company import Company
 from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect
-from sellbird.state import StateManager
-from tests.test_outbox_native import (
-    Cfg,
-    Env,
-    FakeProvider,
-    _now_iso,
-    make_sender,
-    seed_prospect,
+from tests.helpers.outbox import Cfg, Env, FakeProvider, make_sender, seed_prospect
+from tests.helpers.precleared import (
+    CONSENT_BODY,
+    OK_BODY,
+    days_pass,
+    mock_precleared,
+    mock_raw,
+    mock_status,
+    queue,
+    with_check,
 )
-
-
-@pytest_asyncio.fixture
-async def state():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        sm = StateManager(os.path.join(tmpdir, "test.db"))
-        await sm.init_db()
-        yield sm
-
-
-OK_BODY = {
-    "verdict": "ok_to_email",
-    "confidence": "high",
-    "reasons": [{
-        "rule_key": "gb_corporate_ok",
-        "text": "Corporate subscribers need no prior consent.",
-        "source_title": "PECR reg. 22",
-    }],
-    "next_step": "Send, with a footer that says who you are and how to opt out.",
-    "receipt": {"id": "cc_rcpt_OK0000000001"},
-}
-
-CONSENT_BODY = {
-    "verdict": "consent_needed",
-    "confidence": "high",
-    "reasons": [{
-        "rule_key": "gb_individual_consent",
-        "text": "Sole traders count as individuals, so consent is needed.",
-        "source_title": "PECR reg. 22(2)",
-    }],
-    "next_step": "Do not send cold email. Get consent first.",
-    "receipt": {"id": "cc_rcpt_NO0000000001"},
-}
-
-
-def mock_precleared(calls, body=None, status=200):
-    """A Precleared stand-in that records each request."""
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append({"json": json.loads(request.content), "headers": dict(request.headers)})
-        if status != 200:
-            return httpx.Response(status, json={"error": "daily_limit", "message": "Limit reached."})
-        return httpx.Response(200, json=body)
-    return httpx.MockTransport(handler)
-
-
-def with_check(sender, transport, api_key=""):
-    sender.precleared = PreclearedClient(sender_country="GB", api_key=api_key, transport=transport)
-    return sender
-
-
-async def queue(state, pid, step=1, kind="sequence", to="jane@acme.com", campaign="c1"):
-    return await state.add_outbox_item(
-        prospect_id=pid, to_email=to, subject="hello",
-        body="Fine body. Question?", send_at=_now_iso(), status="approved",
-        campaign_id=campaign if kind == "sequence" else "", step=step, kind=kind,
-    )
-
-
-async def days_pass(state, days=4):
-    """Move every sent email back in time, so a follow-up's gap has passed."""
-    async with aiosqlite.connect(state.db_path) as db:
-        await db.execute("UPDATE outbox SET sent_at = datetime(sent_at, ?) "
-                         "WHERE status = 'sent'", (f"-{days} days",))
-        await db.commit()
 
 
 async def logged_receipts(state):
@@ -138,7 +73,21 @@ def test_config_needs_a_sender_country_when_enabled():
 
 def test_config_takes_a_sender_in_any_of_precleared_s_fourteen_countries():
     assert PRECLEARED_SENDER_COUNTRIES == (
-        "GB", "US", "CA", "DE", "FR", "AU", "IE", "NL", "ES", "IT", "LV", "AE", "EG", "QA")
+        "GB",
+        "US",
+        "CA",
+        "DE",
+        "FR",
+        "AU",
+        "IE",
+        "NL",
+        "ES",
+        "IT",
+        "LV",
+        "AE",
+        "EG",
+        "QA",
+    )
     assert SENDER_COUNTRIES == PRECLEARED_SENDER_COUNTRIES
     for code in PRECLEARED_SENDER_COUNTRIES:
         assert PreclearedConfig(enabled=True, sender_country=code.lower()).sender_country == code
@@ -155,12 +104,18 @@ def test_config_takes_a_sender_in_any_of_precleared_s_fourteen_countries():
 
 def test_from_config_reads_settings_key_and_pitch():
     config = SimpleNamespace(
-        compliance=SimpleNamespace(precleared=PreclearedConfig(
-            enabled=True, sender_country="US", address_source="published",
-        )),
+        compliance=SimpleNamespace(
+            precleared=PreclearedConfig(
+                enabled=True,
+                sender_country="US",
+                address_source="published",
+            )
+        ),
         product=SimpleNamespace(description="Route planning for delivery firms"),
     )
-    client = PreclearedClient.from_config(config, SimpleNamespace(precleared_api_key="pc_live_test"))
+    client = PreclearedClient.from_config(
+        config, SimpleNamespace(precleared_api_key="pc_live_test")
+    )
     assert client.sender_country == "US"
     assert client.address_source == "published"
     assert client.api_key == "pc_live_test"
@@ -193,9 +148,13 @@ def test_client_normalises_prospect_country_like_the_config():
 
 def test_from_config_reads_prospect_country():
     config = SimpleNamespace(
-        compliance=SimpleNamespace(precleared=PreclearedConfig(
-            enabled=True, sender_country="US", prospect_country="US",
-        )),
+        compliance=SimpleNamespace(
+            precleared=PreclearedConfig(
+                enabled=True,
+                sender_country="US",
+                prospect_country="US",
+            )
+        ),
         product=SimpleNamespace(description=""),
     )
     client = PreclearedClient.from_config(config, SimpleNamespace(precleared_api_key=""))
@@ -211,7 +170,9 @@ async def test_prospect_country_is_sent_as_a_fallback_only_when_set(state):
     assert "recipient_country" not in calls[0]["json"]
 
     with_country = PreclearedClient(
-        "US", prospect_country="US", transport=mock_precleared(calls, OK_BODY),
+        "US",
+        prospect_country="US",
+        transport=mock_precleared(calls, OK_BODY),
     )
     await with_country.clear("john@acme.com", state)
     assert calls[1]["json"]["default_recipient_country"] == "US"
@@ -223,9 +184,13 @@ async def test_setting_prospect_country_forces_a_fresh_check_then_caches(state):
     # A verdict cached before the setting existed was decided without the
     # fallback country, so it must not be reused once the setting is on.
     calls = []
-    await PreclearedClient("US", transport=mock_precleared(calls, OK_BODY)).clear("jane@acme.com", state)
+    await PreclearedClient("US", transport=mock_precleared(calls, OK_BODY)).clear(
+        "jane@acme.com", state
+    )
     with_country = PreclearedClient(
-        "US", prospect_country="US", transport=mock_precleared(calls, OK_BODY),
+        "US",
+        prospect_country="US",
+        transport=mock_precleared(calls, OK_BODY),
     )
     await with_country.clear("jane@acme.com", state)
     await with_country.clear("jane@acme.com", state)
@@ -239,17 +204,40 @@ def test_prospect_country_loads_from_sellbird_yaml(tmp_path):
     from sellbird.config import load_config
 
     path = tmp_path / "sellbird.yaml"
-    path.write_text(yaml.safe_dump({
-        "persona": {"name": "H", "company": "A", "role": "B",
-                    "email": "h@a.com", "linkedin": "", "tone": "casual"},
-        "product": {"name": "P", "description": "D", "pricing": "$1",
-                    "key_benefits": ["x"], "objection_responses": {}},
-        "icp": {"industries": ["SaaS"], "company_size": "10-50",
-                "titles": ["CEO"], "geography": ["US"]},
-        "compliance": {"precleared": {
-            "enabled": True, "sender_country": "US", "prospect_country": "usa",
-        }},
-    }))
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "persona": {
+                    "name": "H",
+                    "company": "A",
+                    "role": "B",
+                    "email": "h@a.com",
+                    "linkedin": "",
+                    "tone": "casual",
+                },
+                "product": {
+                    "name": "P",
+                    "description": "D",
+                    "pricing": "$1",
+                    "key_benefits": ["x"],
+                    "objection_responses": {},
+                },
+                "icp": {
+                    "industries": ["SaaS"],
+                    "company_size": "10-50",
+                    "titles": ["CEO"],
+                    "geography": ["US"],
+                },
+                "compliance": {
+                    "precleared": {
+                        "enabled": True,
+                        "sender_country": "US",
+                        "prospect_country": "usa",
+                    }
+                },
+            }
+        )
+    )
     assert load_config(str(path)).compliance.precleared.prospect_country == "US"
 
 
@@ -268,7 +256,9 @@ FOUND_GB = {**OK_BODY, "facts": {"recipient_country": "GB", "country_source": "d
 @pytest.mark.asyncio
 async def test_confident_country_is_sent_as_recipient_country(state):
     calls = []
-    client = PreclearedClient("GB", prospect_country="GB", transport=mock_precleared(calls, OK_BODY))
+    client = PreclearedClient(
+        "GB", prospect_country="GB", transport=mock_precleared(calls, OK_BODY)
+    )
     await client.clear("jane@acme.com", state, country="US")
     assert calls[0]["json"]["recipient_country"] == "US"
     # Never both: the default is for when nobody knows the country.
@@ -279,8 +269,11 @@ async def test_confident_country_is_sent_as_recipient_country(state):
 
 def _config(geography, prospect_country=""):
     return SimpleNamespace(
-        compliance=SimpleNamespace(precleared=PreclearedConfig(
-            enabled=True, sender_country="US", prospect_country=prospect_country)),
+        compliance=SimpleNamespace(
+            precleared=PreclearedConfig(
+                enabled=True, sender_country="US", prospect_country=prospect_country
+            )
+        ),
         product=SimpleNamespace(description=""),
         icp=SimpleNamespace(geography=geography, geo_coordinates={}),
     )
@@ -290,14 +283,19 @@ def test_icp_country_is_the_default_when_prospect_country_is_unset():
     env = SimpleNamespace(precleared_api_key="")
     one = PreclearedClient.from_config(_config(["Austin, TX", "Denver, Colorado"]), env)
     assert one.default_country == "US" and one.prospect_country == ""
-    assert PreclearedClient.from_config(_config(["Austin, TX", "Toronto, ON"]), env).default_country == ""
+    assert (
+        PreclearedClient.from_config(_config(["Austin, TX", "Toronto, ON"]), env).default_country
+        == ""
+    )
     assert PreclearedClient.from_config(_config([]), env).default_country == ""
     # prospect_country wins when both exist.
     both = PreclearedClient.from_config(_config(["Austin, TX"], prospect_country="GB"), env)
     assert both.prospect_country == "GB" and both.default_country == "GB"
     # Built directly (the tests' configs have no ICP), the same normalising.
     assert PreclearedClient("US", default_country="uk").default_country == "GB"
-    assert PreclearedClient("US", prospect_country="GB", default_country="US").default_country == "GB"
+    assert (
+        PreclearedClient("US", prospect_country="GB", default_country="US").default_country == "GB"
+    )
 
 
 @pytest.mark.asyncio
@@ -319,12 +317,16 @@ def test_country_changes_the_fingerprint_only_when_set():
     assert client._fingerprint("GB") != base
     assert client._fingerprint("GB") != client._fingerprint("US")
     # A default is no part of the question once the country is known.
-    assert PreclearedClient("US", prospect_country="GB")._fingerprint("US") == client._fingerprint("US")
+    assert PreclearedClient("US", prospect_country="GB")._fingerprint("US") == client._fingerprint(
+        "US"
+    )
     # The ICP's country counts only while it stands in for prospect_country,
     # so verdicts cached under prospect_country are untouched by it.
     assert PreclearedClient("US", default_country="US")._fingerprint() != base
-    assert (PreclearedClient("US", prospect_country="GB", default_country="US")._fingerprint()
-            == PreclearedClient("US", prospect_country="GB")._fingerprint())
+    assert (
+        PreclearedClient("US", prospect_country="GB", default_country="US")._fingerprint()
+        == PreclearedClient("US", prospect_country="GB")._fingerprint()
+    )
 
 
 @pytest.mark.asyncio
@@ -372,7 +374,7 @@ async def test_known_country_uses_the_same_fingerprint_as_clear(state):
     client = PreclearedClient("GB", transport=mock_precleared(calls, found_us))
     await client.clear("jane@acme.com", state, country="US")
     assert await client.known_country("jane@acme.com", state, "US") == "US"
-    assert await client.known_country("jane@acme.com", state) == ""   # a different question
+    assert await client.known_country("jane@acme.com", state) == ""  # a different question
     assert await client.known_country("jane@acme.com", state, "GB") == ""
     assert len(calls) == 1
 
@@ -429,7 +431,9 @@ def test_names_change_the_fingerprint_only_when_set():
     assert client._fingerprint("", "", "") == base
     assert client._fingerprint("", "Acme") != base
     assert client._fingerprint("", "", "Jane Doe") != base
-    assert client._fingerprint("", "Acme", "Jane Doe") != client._fingerprint("", "Acme", "John Roe")
+    assert client._fingerprint("", "Acme", "Jane Doe") != client._fingerprint(
+        "", "Acme", "John Roe"
+    )
     assert client._fingerprint("GB", "Acme") != client._fingerprint("", "Acme")
 
 
@@ -466,22 +470,44 @@ async def test_a_verdict_with_names_keeps_the_country_precleared_found(state):
     calls = []
     client = PreclearedClient("GB", transport=mock_precleared(calls, FOUND_GB))
     await client.clear("jane@acme.com", state, company="Acme", name="Jane Doe")
-    assert await client.known_country("jane@acme.com", state, company="Acme", name="Jane Doe") == "GB"
+    assert (
+        await client.known_country("jane@acme.com", state, company="Acme", name="Jane Doe") == "GB"
+    )
     # Sellbird later sure of the same country: the same question, still cached.
-    again = await client.clear("jane@acme.com", state, country="GB", company="Acme", name="Jane Doe")
+    again = await client.clear(
+        "jane@acme.com", state, country="GB", company="Acme", name="Jane Doe"
+    )
     assert again.cached and len(calls) == 1
 
 
-async def seed_named(state, *, company_record="", company_field="", first="Sam", last="Lee",
-                     source="", email="sam@acme-widgets.example"):
+async def seed_named(
+    state,
+    *,
+    company_record="",
+    company_field="",
+    first="Sam",
+    last="Lee",
+    source="",
+    email="sam@acme-widgets.example",
+):
     company_id = ""
     if company_record:
-        company_id = await state.add_company(Company(
-            name=company_record, domain=email.split("@")[1]))
-    return await state.add_prospect(Prospect(
-        company_id=company_id, first_name=first, last_name=last, title="Owner",
-        company=company_field, email=email, email_status="verified",
-        email_verified=True, source=source))
+        company_id = await state.add_company(
+            Company(name=company_record, domain=email.split("@")[1])
+        )
+    return await state.add_prospect(
+        Prospect(
+            company_id=company_id,
+            first_name=first,
+            last_name=last,
+            title="Owner",
+            company=company_field,
+            email=email,
+            email_status="verified",
+            email_verified=True,
+            source=source,
+        )
+    )
 
 
 async def checked_send(state, pid, to="sam@acme-widgets.example"):
@@ -494,8 +520,9 @@ async def checked_send(state, pid, to="sam@acme-widgets.example"):
 
 @pytest.mark.asyncio
 async def test_sender_sends_the_company_records_name_and_the_person(state):
-    pid = await seed_named(state, company_record="Acme Widgets Ltd",
-                           company_field="acme-widgets.example")
+    pid = await seed_named(
+        state, company_record="Acme Widgets Ltd", company_field="acme-widgets.example"
+    )
     calls, provider = await checked_send(state, pid)
     assert len(provider.sent) == 1
     assert calls[0]["json"]["company_name"] == "Acme Widgets Ltd"
@@ -511,8 +538,14 @@ async def test_sender_falls_back_to_the_prospects_company_field(state):
 
 @pytest.mark.asyncio
 async def test_sender_sends_no_person_for_a_company_inbox(state):
-    pid = await seed_named(state, company_field="Acme Widgets", first="", last="",
-                           source=COMPANY_INBOX_SOURCE, email="hello@acme-widgets.example")
+    pid = await seed_named(
+        state,
+        company_field="Acme Widgets",
+        first="",
+        last="",
+        source=COMPANY_INBOX_SOURCE,
+        email="hello@acme-widgets.example",
+    )
     calls, _ = await checked_send(state, pid, to="hello@acme-widgets.example")
     assert len(calls) == 1
     assert calls[0]["json"]["company_name"] == "Acme Widgets"
@@ -525,6 +558,7 @@ async def test_a_company_lookup_failure_does_not_stop_the_drain(state, monkeypat
 
     async def boom(company_id):
         raise RuntimeError("company lookup failed")
+
     monkeypatch.setattr(state, "get_company", boom)
     calls, provider = await checked_send(state, pid)
     assert len(provider.sent) == 1
@@ -563,8 +597,9 @@ async def test_api_key_is_sent_as_bearer(state):
     pid = await seed_prospect(state)
     await queue(state, pid)
     calls = []
-    sender = with_check(make_sender(state, FakeProvider()),
-                        mock_precleared(calls, OK_BODY), api_key="pc_live_test")
+    sender = with_check(
+        make_sender(state, FakeProvider()), mock_precleared(calls, OK_BODY), api_key="pc_live_test"
+    )
     await sender._drain_due()
     assert calls[0]["headers"]["authorization"] == "Bearer pc_live_test"
 
@@ -687,12 +722,20 @@ async def test_replies_are_never_checked(state):
 @pytest.mark.asyncio
 async def test_changed_decision_inputs_require_a_new_check(state):
     calls = []
-    initial = PreclearedClient("US", address_source="published", pitch="Delivery software",
-                               transport=mock_precleared(calls, OK_BODY))
+    initial = PreclearedClient(
+        "US",
+        address_source="published",
+        pitch="Delivery software",
+        transport=mock_precleared(calls, OK_BODY),
+    )
     assert (await initial.clear("person@example.com", state)).allowed
 
-    updated = PreclearedClient("GB", address_source="unknown", pitch="Unrelated offer",
-                               transport=mock_precleared(calls, CONSENT_BODY))
+    updated = PreclearedClient(
+        "GB",
+        address_source="unknown",
+        pitch="Unrelated offer",
+        transport=mock_precleared(calls, CONSENT_BODY),
+    )
     result = await updated.clear("person@example.com", state)
 
     assert not result.allowed, f"Stale approval reused; upstream calls={len(calls)}"
@@ -706,10 +749,17 @@ async def test_changed_decision_inputs_require_a_new_check(state):
 
 @pytest.mark.asyncio
 async def test_legacy_address_only_cache_entry_is_not_reused(state):
-    await state.set_setting(SETTINGS_PREFIX + "person@example.com", json.dumps({
-        "verdict": "ok_to_email", "reason": "", "receipt_id": "cc_rcpt_OLD0000000001",
-        "checked_at": datetime.now(timezone.utc).isoformat(),
-    }))
+    await state.set_setting(
+        SETTINGS_PREFIX + "person@example.com",
+        json.dumps(
+            {
+                "verdict": "ok_to_email",
+                "reason": "",
+                "receipt_id": "cc_rcpt_OLD0000000001",
+                "checked_at": datetime.now(UTC).isoformat(),
+            }
+        ),
+    )
     calls = []
     client = PreclearedClient("GB", transport=mock_precleared(calls, CONSENT_BODY))
 
@@ -777,16 +827,18 @@ async def test_unexpected_optional_field_shapes_are_ignored(state):
 # ── allowance messages ──
 
 
-def mock_status(status, body):
-    """A Precleared stand-in that answers every request with one status and body."""
-    return httpx.MockTransport(lambda request: httpx.Response(status, json=body))
-
-
 @pytest.mark.asyncio
 async def test_keyless_daily_limit_points_to_a_free_key(state):
-    client = PreclearedClient("GB", transport=mock_status(429, {
-        "error": "daily_limit", "get_key_url": "https://precleared.dev/get-key",
-    }))
+    client = PreclearedClient(
+        "GB",
+        transport=mock_status(
+            429,
+            {
+                "error": "daily_limit",
+                "get_key_url": "https://precleared.dev/get-key",
+            },
+        ),
+    )
 
     result = await client.clear("person@example.com", state)
 
@@ -798,11 +850,18 @@ async def test_keyless_daily_limit_points_to_a_free_key(state):
 @pytest.mark.asyncio
 async def test_key_out_of_checks_points_to_its_checkout_link_not_a_free_key(state):
     checkout = "https://checkout.stripe.com/c/pay/cs_test_example123#fidexample"
-    client = PreclearedClient("GB", api_key="pc_live_test", transport=mock_status(402, {
-        "error": "payment_required",
-        "message": "This key has no checks left today. Buy a pack to continue.",
-        "buy_url": checkout,
-    }))
+    client = PreclearedClient(
+        "GB",
+        api_key="pc_live_test",
+        transport=mock_status(
+            402,
+            {
+                "error": "payment_required",
+                "message": "This key has no checks left today. Buy a pack to continue.",
+                "buy_url": checkout,
+            },
+        ),
+    )
 
     result = await client.clear("person@example.com", state)
 
@@ -816,26 +875,32 @@ async def test_key_out_of_checks_points_to_its_checkout_link_not_a_free_key(stat
     assert await state.get_setting(SETTINGS_PREFIX + "person@example.com") == ""
 
 
-def mock_raw(status, content):
-    """A Precleared stand-in that answers every request with raw bytes."""
-    return httpx.MockTransport(lambda request: httpx.Response(
-        status, content=content, headers={"Content-Type": "application/json"},
-    ))
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("content", [
-    b"",
-    b"Payment required",
-    b"[]",
-    json.dumps({"error": "payment_required"}).encode(),
-    json.dumps({"buy_url": "http://precleared.dev/buy"}).encode(),
-    json.dumps({"buy_url": "javascript:alert(1)"}).encode(),
-    json.dumps({"buy_url": 42}).encode(),
-    json.dumps({"buy_url": "https://precleared.dev/buy\nSecond line"}).encode(),
-    json.dumps({"buy_url": "https://precleared.dev/" + "a" * 2100}).encode(),
-], ids=["empty", "plain-text", "json-list", "no-link", "http", "javascript",
-        "not-a-string", "newline", "too-long"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"Payment required",
+        b"[]",
+        json.dumps({"error": "payment_required"}).encode(),
+        json.dumps({"buy_url": "http://precleared.dev/buy"}).encode(),
+        json.dumps({"buy_url": "javascript:alert(1)"}).encode(),
+        json.dumps({"buy_url": 42}).encode(),
+        json.dumps({"buy_url": "https://precleared.dev/buy\nSecond line"}).encode(),
+        json.dumps({"buy_url": "https://precleared.dev/" + "a" * 2100}).encode(),
+    ],
+    ids=[
+        "empty",
+        "plain-text",
+        "json-list",
+        "no-link",
+        "http",
+        "javascript",
+        "not-a-string",
+        "newline",
+        "too-long",
+    ],
+)
 async def test_key_out_of_checks_without_a_usable_link_falls_back_to_the_buy_page(state, content):
     client = PreclearedClient("GB", api_key="pc_live_test", transport=mock_raw(402, content))
 
@@ -849,9 +914,16 @@ async def test_key_out_of_checks_without_a_usable_link_falls_back_to_the_buy_pag
 
 @pytest.mark.asyncio
 async def test_checkout_link_never_carries_the_api_key_into_the_reason(state):
-    client = PreclearedClient("GB", api_key="pc_live_secret123", transport=mock_status(402, {
-        "buy_url": "https://precleared.dev/buy?key=pc_live_secret123",
-    }))
+    client = PreclearedClient(
+        "GB",
+        api_key="pc_live_secret123",
+        transport=mock_status(
+            402,
+            {
+                "buy_url": "https://precleared.dev/buy?key=pc_live_secret123",
+            },
+        ),
+    )
 
     result = await client.clear("person@example.com", state)
 

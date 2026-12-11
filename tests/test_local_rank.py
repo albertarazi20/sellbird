@@ -51,55 +51,122 @@ def _client(handler):
 
 
 def _envelope(items, cost=0.006, task_status=20000, message="Ok."):
-    return {"status_code": 20000, "cost": cost, "tasks": [{
-        "status_code": task_status, "status_message": message,
-        "result": [{"items": items}] if items is not None else None}]}
+    return {
+        "status_code": 20000,
+        "cost": cost,
+        "tasks": [
+            {
+                "status_code": task_status,
+                "status_message": message,
+                "result": [{"items": items}] if items is not None else None,
+            }
+        ],
+    }
 
 
-ORGANIC_WITH_PACK = _envelope([
-    {"type": "local_pack", "rank_group": 1, "rank_absolute": 1, "position": "left",
-     "title": "Sponsored Roofing", "domain": "adroofing.com", "is_paid": True,
-     "cid": "111"},
-    {"type": "local_pack", "rank_group": 2, "rank_absolute": 2, "position": "left",
-     "title": "Kettleman Roofing", "domain": "kettlemanroofing.com",
-     "url": "https://kettlemanroofing.com/", "phone": "+1 555-0100",
-     "is_paid": False, "cid": "222",
-     "rating": {"rating_type": "Max5", "value": 4.8, "votes_count": 210,
-                "rating_max": 5}},
-    {"type": "local_pack", "rank_group": 3, "rank_absolute": 3, "position": "left",
-     "title": "Bob's Roof Fix", "domain": None, "url": None,
-     "phone": "+1 555-0199", "is_paid": False, "cid": "333",
-     "rating": {"rating_type": "Max5", "value": 4.1, "votes_count": 9,
-                "rating_max": 5}},
-    {"type": "organic", "rank_group": 1, "rank_absolute": 4, "position": "left",
-     "domain": "northvaleroofing.com", "url": "https://northvaleroofing.com/",
-     "title": "Northvale Roofing"},
-    {"type": "organic", "rank_group": 14, "rank_absolute": 20, "position": "left",
-     "domain": "kettlemanroofing.com", "url": "https://kettlemanroofing.com/denver",
-     "title": "Kettleman Roofing | Denver"},
-])
+ORGANIC_WITH_PACK = _envelope(
+    [
+        {
+            "type": "local_pack",
+            "rank_group": 1,
+            "rank_absolute": 1,
+            "position": "left",
+            "title": "Sponsored Roofing",
+            "domain": "adroofing.com",
+            "is_paid": True,
+            "cid": "111",
+        },
+        {
+            "type": "local_pack",
+            "rank_group": 2,
+            "rank_absolute": 2,
+            "position": "left",
+            "title": "Kettleman Roofing",
+            "domain": "kettlemanroofing.com",
+            "url": "https://kettlemanroofing.com/",
+            "phone": "+1 555-0100",
+            "is_paid": False,
+            "cid": "222",
+            "rating": {"rating_type": "Max5", "value": 4.8, "votes_count": 210, "rating_max": 5},
+        },
+        {
+            "type": "local_pack",
+            "rank_group": 3,
+            "rank_absolute": 3,
+            "position": "left",
+            "title": "Bob's Roof Fix",
+            "domain": None,
+            "url": None,
+            "phone": "+1 555-0199",
+            "is_paid": False,
+            "cid": "333",
+            "rating": {"rating_type": "Max5", "value": 4.1, "votes_count": 9, "rating_max": 5},
+        },
+        {
+            "type": "organic",
+            "rank_group": 1,
+            "rank_absolute": 4,
+            "position": "left",
+            "domain": "northvaleroofing.com",
+            "url": "https://northvaleroofing.com/",
+            "title": "Northvale Roofing",
+        },
+        {
+            "type": "organic",
+            "rank_group": 14,
+            "rank_absolute": 20,
+            "position": "left",
+            "domain": "kettlemanroofing.com",
+            "url": "https://kettlemanroofing.com/denver",
+            "title": "Kettleman Roofing | Denver",
+        },
+    ]
+)
 
-MAPS = _envelope([
-    {"type": "maps_paid_item", "rank_group": 1, "rank_absolute": 1,
-     "domain": "adroofing.com", "title": "Sponsored Roofing"},
-    {"type": "maps_search", "rank_group": 1, "rank_absolute": 2,
-     "domain": "kettlemanroofing.com", "title": "Kettleman Roofing",
-     "url": "https://kettlemanroofing.com/", "phone": "+1 555-0100",
-     "rating": {"rating_type": "Max5", "value": 4.8, "votes_count": 210,
-                "rating_max": 5},
-     "address": "1 Main St, Denver, CO 80202",
-     "address_info": {"city": "Denver", "region": "CO", "country_code": "US"},
-     "place_id": "ChIJkettle", "cid": "222", "feature_id": "0x1:0x2",
-     "category": "Roofing contractor", "is_claimed": True},
-    {"type": "maps_search", "rank_group": 7, "rank_absolute": 8,
-     "domain": None, "title": "Bob's Roof Fix", "url": None,
-     "phone": "+1 555-0199",
-     "rating": {"rating_type": "Max5", "value": 4.1, "votes_count": 9,
-                "rating_max": 5},
-     "address_info": {"city": "Aurora", "region": "CO"},
-     "place_id": "ChIJbob", "cid": "333", "category": "Roofer",
-     "is_claimed": False},
-], cost=0.002)
+MAPS = _envelope(
+    [
+        {
+            "type": "maps_paid_item",
+            "rank_group": 1,
+            "rank_absolute": 1,
+            "domain": "adroofing.com",
+            "title": "Sponsored Roofing",
+        },
+        {
+            "type": "maps_search",
+            "rank_group": 1,
+            "rank_absolute": 2,
+            "domain": "kettlemanroofing.com",
+            "title": "Kettleman Roofing",
+            "url": "https://kettlemanroofing.com/",
+            "phone": "+1 555-0100",
+            "rating": {"rating_type": "Max5", "value": 4.8, "votes_count": 210, "rating_max": 5},
+            "address": "1 Main St, Denver, CO 80202",
+            "address_info": {"city": "Denver", "region": "CO", "country_code": "US"},
+            "place_id": "ChIJkettle",
+            "cid": "222",
+            "feature_id": "0x1:0x2",
+            "category": "Roofing contractor",
+            "is_claimed": True,
+        },
+        {
+            "type": "maps_search",
+            "rank_group": 7,
+            "rank_absolute": 8,
+            "domain": None,
+            "title": "Bob's Roof Fix",
+            "url": None,
+            "phone": "+1 555-0199",
+            "rating": {"rating_type": "Max5", "value": 4.1, "votes_count": 9, "rating_max": 5},
+            "address_info": {"city": "Aurora", "region": "CO"},
+            "place_id": "ChIJbob",
+            "cid": "333",
+            "category": "Roofer",
+            "is_claimed": False,
+        },
+    ],
+    cost=0.002,
+)
 
 
 # ── The request: DataForSEO requires a location ──
@@ -120,8 +187,10 @@ async def _capture(provider, query, payload=ORGANIC_WITH_PACK):
 
 @pytest.mark.asyncio
 async def test_organic_sends_the_geocoded_point_not_just_the_city_in_the_keyword():
-    seen, _ = await _capture(D.DataForSEOSerp(), D.DiscoveryQuery(
-        term="roofer", location="Denver, CO", coordinate="39.7392,-104.9903,40"))
+    seen, _ = await _capture(
+        D.DataForSEOSerp(),
+        D.DiscoveryQuery(term="roofer", location="Denver, CO", coordinate="39.7392,-104.9903,40"),
+    )
     body = seen["body"]
     assert seen["url"].endswith("/serp/google/organic/live/advanced")
     # The configured radius is km for listings; the SERP point is the city
@@ -133,18 +202,22 @@ async def test_organic_sends_the_geocoded_point_not_just_the_city_in_the_keyword
 
 @pytest.mark.asyncio
 async def test_organic_falls_back_to_a_dataforseo_location_name():
-    seen, _ = await _capture(D.DataForSEOSerp(), D.DiscoveryQuery(
-        term="roofer", location="Denver, CO"))
+    seen, _ = await _capture(
+        D.DataForSEOSerp(), D.DiscoveryQuery(term="roofer", location="Denver, CO")
+    )
     assert seen["body"]["location_name"] == "Denver,Colorado,United States"
     assert "location_coordinate" not in seen["body"]
 
 
-@pytest.mark.parametrize("place,expected", [
-    ("Denver, CO", "Denver,Colorado,United States"),
-    ("Austin, Texas", "Austin,Texas,United States"),
-    ("London, England, United Kingdom", "London,England,United Kingdom"),
-    ("Toronto, Ontario, Canada", "Toronto,Ontario,Canada"),
-])
+@pytest.mark.parametrize(
+    "place,expected",
+    [
+        ("Denver, CO", "Denver,Colorado,United States"),
+        ("Austin, Texas", "Austin,Texas,United States"),
+        ("London, England, United Kingdom", "London,England,United Kingdom"),
+        ("Toronto, Ontario, Canada", "Toronto,Ontario,Canada"),
+    ],
+)
 def test_location_name_format(place, expected):
     assert D.dataforseo_location_name(place) == expected
 
@@ -192,8 +265,9 @@ def test_rank_cost_notes_match_live_pricing():
 
 @pytest.mark.asyncio
 async def test_local_pack_is_parsed_and_ads_are_dropped():
-    _, out = await _capture(D.DataForSEOSerp(), D.DiscoveryQuery(
-        term="roofer", location="Denver, CO"))
+    _, out = await _capture(
+        D.DataForSEOSerp(), D.DiscoveryQuery(term="roofer", location="Denver, CO")
+    )
     by_name = {b.name: b for b in out}
     assert "Sponsored Roofing" not in by_name, "is_paid pack entries are ads"
 
@@ -220,9 +294,11 @@ async def test_local_pack_is_parsed_and_ads_are_dropped():
 @pytest.mark.asyncio
 async def test_maps_adapter():
     provider = D.PROVIDERS["dataforseo_maps"]
-    seen, out = await _capture(provider, D.DiscoveryQuery(
-        term="roofer", location="Denver, CO", coordinate="39.7392,-104.9903,40"),
-        payload=MAPS)
+    seen, out = await _capture(
+        provider,
+        D.DiscoveryQuery(term="roofer", location="Denver, CO", coordinate="39.7392,-104.9903,40"),
+        payload=MAPS,
+    )
     assert seen["url"].endswith("/serp/google/maps/live/advanced")
     assert seen["body"]["location_coordinate"] == "39.7392,-104.9903,12z"
     assert seen["body"]["keyword"] == "roofer Denver, CO"
@@ -246,8 +322,11 @@ async def test_maps_adapter():
 
 @pytest.mark.asyncio
 async def test_maps_without_coordinates_uses_location_name():
-    seen, _ = await _capture(D.PROVIDERS["dataforseo_maps"], D.DiscoveryQuery(
-        term="roofer", location="Denver, CO"), payload=MAPS)
+    seen, _ = await _capture(
+        D.PROVIDERS["dataforseo_maps"],
+        D.DiscoveryQuery(term="roofer", location="Denver, CO"),
+        payload=MAPS,
+    )
     assert seen["body"]["location_name"] == "Denver,Colorado,United States"
 
 
@@ -276,10 +355,16 @@ def test_keyword_variants_multiply_terms_by_cities():
     config.icp.geography = ["Denver, CO", "Boulder, CO"]
     config.icp.keyword_variants = {"roofing contractor": ["roofer", "roof repair"]}
     queries = D.build_queries(config)
-    assert sorted(q.keyword() for q in queries) == sorted([
-        "roofing contractor Denver, CO", "roofer Denver, CO", "roof repair Denver, CO",
-        "roofing contractor Boulder, CO", "roofer Boulder, CO", "roof repair Boulder, CO",
-    ])
+    assert sorted(q.keyword() for q in queries) == sorted(
+        [
+            "roofing contractor Denver, CO",
+            "roofer Denver, CO",
+            "roof repair Denver, CO",
+            "roofing contractor Boulder, CO",
+            "roofer Boulder, CO",
+            "roof repair Boulder, CO",
+        ]
+    )
 
 
 def test_without_variants_each_industry_is_its_own_search():
@@ -287,8 +372,7 @@ def test_without_variants_each_industry_is_its_own_search():
     config.icp.industries = ["roofing contractor"]
     config.icp.geography = ["Denver, CO"]
     config.icp.keyword_variants = {}
-    assert [q.keyword() for q in D.build_queries(config)] == [
-        "roofing contractor Denver, CO"]
+    assert [q.keyword() for q in D.build_queries(config)] == ["roofing contractor Denver, CO"]
 
 
 # ── Observations carry the keyword, best rank per (business, keyword) ──
@@ -296,17 +380,25 @@ def test_without_variants_each_industry_is_its_own_search():
 
 def _install(monkeypatch, handler):
     real = REAL_CLIENT
-    monkeypatch.setattr(D.httpx, "AsyncClient", lambda **kw: real(
-        transport=httpx.MockTransport(handler), **kw))
-    monkeypatch.setattr("sellbird.config.load_env", lambda: EnvConfig(
-        dataforseo_login="dummy", dataforseo_password="dummy"))
+    monkeypatch.setattr(
+        D.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    monkeypatch.setattr(
+        "sellbird.config.load_env",
+        lambda: EnvConfig(dataforseo_login="dummy", dataforseo_password="dummy"),
+    )
 
 
 @pytest.mark.asyncio
 async def test_rank_observations_name_the_keyword(state, monkeypatch):
     _install(monkeypatch, lambda r: httpx.Response(200, json=ORGANIC_WITH_PACK))
-    report = await D.run_discovery(state, load_config(), "dataforseo_serp", [
-        D.DiscoveryQuery(term="roofer", location="Denver, CO")], max_spend=1.0)
+    report = await D.run_discovery(
+        state,
+        load_config(),
+        "dataforseo_serp",
+        [D.DiscoveryQuery(term="roofer", location="Denver, CO")],
+        max_spend=1.0,
+    )
     assert report.errors == []
     company = await state.get_company_by_domain("kettlemanroofing.com")
     rows = await state.get_observations(company_id=company.id)
@@ -328,15 +420,26 @@ async def test_each_keyword_gets_its_own_rank_and_duplicates_keep_the_best(state
     def handler(request):
         kw = json.loads(request.content)[0]["keyword"]
         rank = ranks[kw].pop(0)
-        return httpx.Response(200, json=_envelope([
-            {"type": "organic", "rank_group": rank, "domain": "kettlemanroofing.com",
-             "url": "https://kettlemanroofing.com/", "title": "Kettleman Roofing"}]))
+        return httpx.Response(
+            200,
+            json=_envelope(
+                [
+                    {
+                        "type": "organic",
+                        "rank_group": rank,
+                        "domain": "kettlemanroofing.com",
+                        "url": "https://kettlemanroofing.com/",
+                        "title": "Kettleman Roofing",
+                    }
+                ]
+            ),
+        )
 
     _install(monkeypatch, handler)
-    queries = [D.DiscoveryQuery(term=t, location="Denver, CO")
-               for t in ("roofer", "roof repair", "roofer")]
-    report = await D.run_discovery(state, load_config(), "dataforseo_serp",
-                                   queries, max_spend=1.0)
+    queries = [
+        D.DiscoveryQuery(term=t, location="Denver, CO") for t in ("roofer", "roof repair", "roofer")
+    ]
+    report = await D.run_discovery(state, load_config(), "dataforseo_serp", queries, max_spend=1.0)
     assert report.new_companies == 1
     company = await state.get_company_by_domain("kettlemanroofing.com")
     rows = await state.get_observations(company_id=company.id, signal_code="SERP_RANK")
@@ -352,8 +455,13 @@ async def test_each_keyword_gets_its_own_rank_and_duplicates_keep_the_best(state
 @pytest.mark.asyncio
 async def test_maps_run_records_maps_rank_and_no_website(state, monkeypatch):
     _install(monkeypatch, lambda r: httpx.Response(200, json=MAPS))
-    await D.run_discovery(state, load_config(), "dataforseo_maps", [
-        D.DiscoveryQuery(term="roofer", location="Denver, CO")], max_spend=1.0)
+    await D.run_discovery(
+        state,
+        load_config(),
+        "dataforseo_maps",
+        [D.DiscoveryQuery(term="roofer", location="Denver, CO")],
+        max_spend=1.0,
+    )
     bob = await state.get_company_by_external_id("dataforseo:cid:333")
     codes = {r["signal_code"]: r for r in await state.get_observations(company_id=bob.id)}
     assert codes["MAPS_RANK"]["value_num"] == 7
@@ -369,28 +477,31 @@ async def _ranked(state, rows):
     ids = {}
     for name, code, rank, kw in rows:
         if name not in ids:
-            ids[name] = await state.add_company(
-                Company(name=name, domain=f"{name.lower()}.com"))
-        await state.add_observation(code, company_id=ids[name], collector="discover",
-                                    value_num=rank, value_text=kw)
+            ids[name] = await state.add_company(Company(name=name, domain=f"{name.lower()}.com"))
+        await state.add_observation(
+            code, company_id=ids[name], collector="discover", value_num=rank, value_text=kw
+        )
     return ids
 
 
 @pytest.mark.asyncio
 async def test_cohort_range_selects_rank_11_to_30(state):
-    await _ranked(state, [
-        ("Top", "SERP_RANK", 3, "roofer Denver"),
-        ("Mid", "SERP_RANK", 14, "roofer Denver"),
-        ("Edge", "SERP_RANK", 30, "roofer Denver"),
-        ("Deep", "SERP_RANK", 45, "roofer Denver"),
-    ])
+    await _ranked(
+        state,
+        [
+            ("Top", "SERP_RANK", 3, "roofer Denver"),
+            ("Mid", "SERP_RANK", 14, "roofer Denver"),
+            ("Edge", "SERP_RANK", 30, "roofer Denver"),
+            ("Deep", "SERP_RANK", 45, "roofer Denver"),
+        ],
+    )
     size, rows = await state.cohort_companies(
-        ["SERP_RANK"], [], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}])
+        ["SERP_RANK"], [], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}]
+    )
     assert size == 2
     assert sorted(r["name"] for r in rows) == ["Edge", "Mid"]
     # Open-ended bounds.
-    size, _ = await state.cohort_companies(
-        [], [], ranges=[{"code": "SERP_RANK", "min": 31}])
+    size, _ = await state.cohort_companies([], [], ranges=[{"code": "SERP_RANK", "min": 31}])
     assert size == 1
 
 
@@ -399,35 +510,53 @@ async def test_cohort_range_reads_each_keywords_latest_rank(state):
     """A company ranks for several searches. Any one in range qualifies, and a
     keyword's newer rank replaces its older one."""
     ids = await _ranked(state, [("Multi", "SERP_RANK", 4, "roofer Denver")])
-    await state.add_observation("SERP_RANK", company_id=ids["Multi"], collector="discover",
-                                value_num=18, value_text="roof repair Denver",
-                                observed_at="2026-01-01 00:00:00")
+    await state.add_observation(
+        "SERP_RANK",
+        company_id=ids["Multi"],
+        collector="discover",
+        value_num=18,
+        value_text="roof repair Denver",
+        observed_at="2026-01-01 00:00:00",
+    )
     size, _ = await state.cohort_companies(
-        [], [], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}])
+        [], [], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}]
+    )
     assert size == 1
     # Later, that keyword improves to 6: no longer in 11-30.
-    await state.add_observation("SERP_RANK", company_id=ids["Multi"], collector="discover",
-                                value_num=6, value_text="roof repair Denver",
-                                observed_at="2026-06-01 00:00:00")
+    await state.add_observation(
+        "SERP_RANK",
+        company_id=ids["Multi"],
+        collector="discover",
+        value_num=6,
+        value_text="roof repair Denver",
+        observed_at="2026-06-01 00:00:00",
+    )
     size, _ = await state.cohort_companies(
-        [], [], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}])
+        [], [], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}]
+    )
     assert size == 0
 
 
 @pytest.mark.asyncio
 async def test_cohort_range_combines_with_require_and_exclude(state):
-    ids = await _ranked(state, [
-        ("Mid", "SERP_RANK", 14, "roofer Denver"),
-        ("Pack", "SERP_RANK", 15, "roofer Denver"),
-        ("Pack", "IN_LOCAL_PACK", 2, "roofer Denver"),
-    ])
-    await state.add_observation("RUNNING_GOOGLE_ADS", company_id=ids["Mid"],
-                                collector="profile", value_num=1)
+    ids = await _ranked(
+        state,
+        [
+            ("Mid", "SERP_RANK", 14, "roofer Denver"),
+            ("Pack", "SERP_RANK", 15, "roofer Denver"),
+            ("Pack", "IN_LOCAL_PACK", 2, "roofer Denver"),
+        ],
+    )
+    await state.add_observation(
+        "RUNNING_GOOGLE_ADS", company_id=ids["Mid"], collector="profile", value_num=1
+    )
     size, rows = await state.cohort_companies(
-        [], ["IN_LOCAL_PACK"], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}])
+        [], ["IN_LOCAL_PACK"], ranges=[{"code": "SERP_RANK", "min": 11, "max": 30}]
+    )
     assert [r["name"] for r in rows] == ["Mid"]
     size, rows = await state.cohort_companies(
-        ["RUNNING_GOOGLE_ADS"], [], ranges=[{"code": "SERP_RANK", "max": 20}])
+        ["RUNNING_GOOGLE_ADS"], [], ranges=[{"code": "SERP_RANK", "max": 20}]
+    )
     assert [r["name"] for r in rows] == ["Mid"]
 
 
@@ -443,14 +572,40 @@ async def test_a_repeat_search_never_overwrites_a_better_rank(state, monkeypatch
     """Second run of the same phrase: organic improves, pack slot gets worse.
     Only the improvement is written, so the pack slot's latest stays 1."""
     responses = [
-        [{"type": "local_pack", "rank_group": 1, "domain": "kettlemanroofing.com",
-          "title": "Kettleman Roofing", "is_paid": False, "cid": "222"},
-         {"type": "organic", "rank_group": 20, "domain": "kettlemanroofing.com",
-          "url": "https://kettlemanroofing.com/", "title": "Kettleman Roofing"}],
-        [{"type": "local_pack", "rank_group": 3, "domain": "kettlemanroofing.com",
-          "title": "Kettleman Roofing", "is_paid": False, "cid": "222"},
-         {"type": "organic", "rank_group": 12, "domain": "kettlemanroofing.com",
-          "url": "https://kettlemanroofing.com/", "title": "Kettleman Roofing"}],
+        [
+            {
+                "type": "local_pack",
+                "rank_group": 1,
+                "domain": "kettlemanroofing.com",
+                "title": "Kettleman Roofing",
+                "is_paid": False,
+                "cid": "222",
+            },
+            {
+                "type": "organic",
+                "rank_group": 20,
+                "domain": "kettlemanroofing.com",
+                "url": "https://kettlemanroofing.com/",
+                "title": "Kettleman Roofing",
+            },
+        ],
+        [
+            {
+                "type": "local_pack",
+                "rank_group": 3,
+                "domain": "kettlemanroofing.com",
+                "title": "Kettleman Roofing",
+                "is_paid": False,
+                "cid": "222",
+            },
+            {
+                "type": "organic",
+                "rank_group": 12,
+                "domain": "kettlemanroofing.com",
+                "url": "https://kettlemanroofing.com/",
+                "title": "Kettleman Roofing",
+            },
+        ],
     ]
     _install(monkeypatch, lambda r: httpx.Response(200, json=_envelope(responses.pop(0))))
     q = [D.DiscoveryQuery(term="roofer", location="Denver, CO") for _ in range(2)]
@@ -466,29 +621,38 @@ async def test_a_repeat_search_never_overwrites_a_better_rank(state, monkeypatch
 
 
 def _organic(rank, domain="kettlemanroofing.com"):
-    return {"type": "organic", "rank_group": rank, "domain": domain,
-            "url": f"https://{domain}/", "title": "Kettleman Roofing"}
+    return {
+        "type": "organic",
+        "rank_group": rank,
+        "domain": domain,
+        "url": f"https://{domain}/",
+        "title": "Kettleman Roofing",
+    }
 
 
 def _pack(slot, cid="222", domain="kettlemanroofing.com"):
-    return {"type": "local_pack", "rank_group": slot, "domain": domain,
-            "title": "Kettleman Roofing", "is_paid": False, "cid": cid}
+    return {
+        "type": "local_pack",
+        "rank_group": slot,
+        "domain": domain,
+        "title": "Kettleman Roofing",
+        "is_paid": False,
+        "cid": cid,
+    }
 
 
 async def _run(state, monkeypatch, pages, provider="dataforseo_serp", n=None):
     """One run; each query gets the next page of items."""
     pages = list(pages)
     _install(monkeypatch, lambda r: httpx.Response(200, json=_envelope(pages.pop(0))))
-    q = [D.DiscoveryQuery(term="roofer", location="Denver, CO")
-         for _ in range(n or len(pages))]
+    q = [D.DiscoveryQuery(term="roofer", location="Denver, CO") for _ in range(n or len(pages))]
     report = await D.run_discovery(state, load_config(), provider, q, max_spend=1.0)
     assert report.errors == []
     return report
 
 
 async def _in_range(state, code="SERP_RANK", lo=11, hi=30):
-    size, _ = await state.cohort_companies(
-        [], [], ranges=[{"code": code, "min": lo, "max": hi}])
+    size, _ = await state.cohort_companies([], [], ranges=[{"code": code, "min": lo, "max": hi}])
     return size
 
 
@@ -504,12 +668,22 @@ async def test_a_better_rank_later_in_the_same_run_wins(state, monkeypatch):
 @pytest.mark.asyncio
 async def test_unphrased_legacy_ranks_give_way_to_phrased_ones(state):
     cid = await state.add_company(Company(name="Old", domain="old.com"))
-    await state.add_observation("SERP_RANK", company_id=cid, collector="discover",
-                                value_num=15, observed_at="2026-01-01 00:00:00")
+    await state.add_observation(
+        "SERP_RANK",
+        company_id=cid,
+        collector="discover",
+        value_num=15,
+        observed_at="2026-01-01 00:00:00",
+    )
     # Before any phrased rank exists the legacy row still counts.
     assert await _in_range(state) == 1
-    await state.add_observation("SERP_RANK", company_id=cid, collector="discover",
-                                value_num=2, value_text="roofer Denver, CO")
+    await state.add_observation(
+        "SERP_RANK",
+        company_id=cid,
+        collector="discover",
+        value_num=2,
+        value_text="roofer Denver, CO",
+    )
     assert await _in_range(state) == 0
 
 
@@ -553,14 +727,22 @@ async def test_pack_and_maps_resolve_to_one_websiteless_company(state, monkeypat
     pack = _envelope([_pack(3, cid="333", domain=None) | {"title": "Bob's Roof Fix"}])
     maps = MAPS
     first, second = (pack, maps) if order == "pack_first" else (maps, pack)
-    for payload, key in ((first, "dataforseo_serp" if first is pack else "dataforseo_maps"),
-                         (second, "dataforseo_serp" if second is pack else "dataforseo_maps")):
+    for payload, key in (
+        (first, "dataforseo_serp" if first is pack else "dataforseo_maps"),
+        (second, "dataforseo_serp" if second is pack else "dataforseo_maps"),
+    ):
         _install(monkeypatch, lambda r, p=payload: httpx.Response(200, json=p))
-        report = await D.run_discovery(state, load_config(), key, [
-            D.DiscoveryQuery(term="roofer", location="Denver, CO")], max_spend=1.0)
+        report = await D.run_discovery(
+            state,
+            load_config(),
+            key,
+            [D.DiscoveryQuery(term="roofer", location="Denver, CO")],
+            max_spend=1.0,
+        )
         assert report.errors == [], report.errors
     import sqlite3
     from contextlib import closing
+
     with closing(sqlite3.connect(state.db_path)) as db:
         names = [r[0] for r in db.execute("SELECT name FROM companies")]
     assert names.count("Bob's Roof Fix") == 1, names
@@ -570,16 +752,23 @@ async def test_pack_and_maps_resolve_to_one_websiteless_company(state, monkeypat
 async def test_a_place_id_keyed_company_is_found_by_its_alias(state, monkeypatch):
     """Rows stored before this change were keyed by place_id."""
     await state.add_company(Company(name="Bob's Roof Fix", external_id="dataforseo:ChIJbob"))
-    report = await _run(state, monkeypatch, [MAPS["tasks"][0]["result"][0]["items"]],
-                        provider="dataforseo_maps")
+    report = await _run(
+        state, monkeypatch, [MAPS["tasks"][0]["result"][0]["items"]], provider="dataforseo_maps"
+    )
     assert report.known_companies == 1 and report.new_companies == 1
 
 
 @pytest.mark.asyncio
 async def test_range_respects_confidence_like_require(state):
     cid = await state.add_company(Company(name="Neg", domain="neg.com"))
-    await state.add_observation("SERP_RANK", company_id=cid, collector="discover",
-                                value_num=15, value_text="roofer Denver", confidence=-1)
+    await state.add_observation(
+        "SERP_RANK",
+        company_id=cid,
+        collector="discover",
+        value_num=15,
+        value_text="roofer Denver",
+        confidence=-1,
+    )
     req, _ = await state.cohort_companies(["SERP_RANK"], [])
     assert req == 0
     assert await _in_range(state) == 0

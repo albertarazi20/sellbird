@@ -7,13 +7,16 @@ Two fixes: Hunter's key travels in X-API-KEY, and sellbird.main holds the
 httpx/httpcore loggers at WARNING so no request URL is echoed at all.
 """
 
+import importlib
 import logging
 
 import httpx
 import pytest
 
 import sellbird.integrations.email_finder as ef
-import sellbird.main  # noqa: F401  (configures logging, including the httpx loggers)
+
+# Imported for what `sellbird run` does on start: configure logging, httpx loggers included.
+importlib.import_module("sellbird.main")
 
 KEY = "sk-test-FAKEKEY-0123456789"
 
@@ -48,11 +51,14 @@ def test_http_client_loggers_do_not_echo_request_urls():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("verify, body", [
-    (ef.verify_reoon, {"status": "safe", "is_catch_all": False}),
-    (ef.verify_zerobounce, {"status": "valid", "sub_status": ""}),
-    (ef.verify_hunter, {"data": {"status": "valid", "accept_all": False}}),
-])
+@pytest.mark.parametrize(
+    "verify, body",
+    [
+        (ef.verify_reoon, {"status": "safe", "is_catch_all": False}),
+        (ef.verify_zerobounce, {"status": "valid", "sub_status": ""}),
+        (ef.verify_hunter, {"data": {"status": "valid", "accept_all": False}}),
+    ],
+)
 async def test_a_verifier_call_does_not_log_the_key(monkeypatch, caplog, verify, body):
     transport = _mock_client(monkeypatch, body)
     caplog.set_level(logging.DEBUG)  # root at DEBUG: anything any logger emits is caught

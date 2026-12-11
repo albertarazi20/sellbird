@@ -1,13 +1,13 @@
 """Tests for the free PROFILE collector and the observation model."""
 
 import os
-from contextlib import closing
 import tempfile
+from contextlib import closing
 
 import pytest
 import pytest_asyncio
 
-from sellbird.collectors.profile import ProfileCollector, title_looks_like_role, _strip_code
+from sellbird.collectors.profile import ProfileCollector, _strip_code, title_looks_like_role
 from sellbird.models.company import Company
 from sellbird.models.prospect import Prospect
 from sellbird.signals import SIGNAL_CATALOG, seed_signal_catalog
@@ -30,6 +30,7 @@ def collector(confirmed=None):
 
 
 # ── agency detection (the highest-value signal) ──
+
 
 def test_agency_detected_from_strong_credit():
     html = """<footer><p>© 2026 Acme Roofing.
@@ -69,13 +70,14 @@ def test_self_links_ignored():
 
 # ── people: real names vs page titles ──
 
+
 def test_real_people_extracted_with_titles():
     html = """<div><h3>Michael Torres</h3><p>Owner &amp; President</p>
                <h3>Sarah Chen</h3><p>Operations Manager</p>
                <h3>Dave Kowalski</h3><p>Lead Estimator</p></div>"""
     people = collector().detect_people(html)
     assert len(people) == 3, "trailing context must not consume later matches"
-    assert people[0]["title"] == "Owner & President"   # entities decoded, no bleed
+    assert people[0]["title"] == "Owner & President"  # entities decoded, no bleed
     assert people[1]["title"] == "Operations Manager"
     assert people[0]["is_decision_maker"] is True
     assert people[2]["is_decision_maker"] is False
@@ -109,17 +111,23 @@ def test_lowercase_nav_heading_is_not_a_name():
 def test_title_stops_at_the_block_and_never_carries_html():
     """The 220-char window used to end mid-tag: 'CEO <div class="descriptio'."""
     bio = "Peter Lindqvist joined Acme in 2005 and serves as CEO, bringing experience. " * 4
-    html = (f'<div><h3>Peter Lindqvist</h3>\n<p>CEO</p>\n<p class="description">{bio}</p>'
-            '<h3>Rosa Delgado</h3><p>President</p></div>')
+    html = (
+        f'<div><h3>Peter Lindqvist</h3>\n<p>CEO</p>\n<p class="description">{bio}</p>'
+        "<h3>Rosa Delgado</h3><p>President</p></div>"
+    )
     people = collector().detect_people(html)
     assert [(p["first_name"], p["title"]) for p in people] == [
-        ("Peter", "CEO"), ("Rosa", "President")]
+        ("Peter", "CEO"),
+        ("Rosa", "President"),
+    ]
     assert all(p["is_decision_maker"] for p in people)
 
 
 def test_name_in_link_with_title_after_br():
-    html = ('<p><a href="/nora-bexley/"><strong>Nora Bexley</strong></a>'
-            '<br />Chief Executive Officer</p>')
+    html = (
+        '<p><a href="/nora-bexley/"><strong>Nora Bexley</strong></a>'
+        "<br />Chief Executive Officer</p>"
+    )
     [person] = collector().detect_people(html)
     assert person["title"] == "Chief Executive Officer"
     assert person["is_decision_maker"] is True
@@ -138,14 +146,19 @@ def test_strip_code_removes_script_before_text_extraction():
 
 # ── tech / ads / gaps ──
 
+
 def test_tech_and_ads_detection():
     c = collector()
     html = """<script src="https://www.googletagmanager.com/gtag/js?id=AW-123"></script>
               <link href="/wp-content/themes/x.css">
               <script src="https://connect.facebook.net/en_US/fbevents.js"></script>"""
     assert "WordPress" in c.detect_tech(html)
-    assert c._any(html, __import__("sellbird.collectors.profile", fromlist=["GOOGLE_ADS"]).GOOGLE_ADS)
-    assert c._any(html, __import__("sellbird.collectors.profile", fromlist=["META_PIXEL"]).META_PIXEL)
+    assert c._any(
+        html, __import__("sellbird.collectors.profile", fromlist=["GOOGLE_ADS"]).GOOGLE_ADS
+    )
+    assert c._any(
+        html, __import__("sellbird.collectors.profile", fromlist=["META_PIXEL"]).META_PIXEL
+    )
 
 
 def test_clean_page_has_no_false_tech():
@@ -153,6 +166,7 @@ def test_clean_page_has_no_false_tech():
 
 
 # ── confirmation gate ──
+
 
 @pytest.mark.asyncio
 async def test_only_confirmed_signals_are_collected(state, monkeypatch):
@@ -162,10 +176,11 @@ async def test_only_confirmed_signals_are_collected(state, monkeypatch):
     c = collector(confirmed)
 
     assert c.wants("TECH_STACK")
-    assert not c.wants("INCUMBENT_AGENCY")   # proposed, never confirmed
+    assert not c.wants("INCUMBENT_AGENCY")  # proposed, never confirmed
 
     async def fake_get(url):
         return '<html><link href="/wp-content/x.css"><footer>Powered by <a href="https://ag.com">Agency</a></footer></html>'
+
     c._get = fake_get
     c.state = state
 
@@ -191,15 +206,16 @@ async def test_seeded_catalog_starts_unconfirmed(state):
 async def test_user_decision_survives_reseeding(state):
     await seed_signal_catalog(state)
     await state.set_signal_status("SERP_RANK", "rejected")
-    await seed_signal_catalog(state)          # e.g. after an upgrade
+    await seed_signal_catalog(state)  # e.g. after an upgrade
     codes = {c["code"]: c["status"] for c in await state.get_signal_codes()}
     assert codes["SERP_RANK"] == "rejected", "re-seeding must not undo a user's choice"
 
 
 @pytest.mark.asyncio
 async def test_profile_upgrades_a_name_the_domain_does_not_back(state, monkeypatch):
-    cid = await state.add_company(Company(name="Denver, CO | HOA Management Firm",
-                                          domain="managementharbor.com"))
+    cid = await state.add_company(
+        Company(name="Denver, CO | HOA Management Firm", domain="managementharbor.com")
+    )
     keep = await state.add_company(Company(name="Birch Management", domain="birchmgt.com"))
     derived = await state.add_company(Company(name="Grow With Us", domain="growwithus.us"))
     pages = {
@@ -217,35 +233,57 @@ async def test_profile_upgrades_a_name_the_domain_does_not_back(state, monkeypat
     monkeypatch.setattr(ProfileCollector, "_resolve_site", fake_resolve)
     monkeypatch.setattr(ProfileCollector, "_first_present", fake_first)
     async with ProfileCollector(state, {"TECH_STACK"}) as c:
-        await c.run([{"id": cid, "name": "Denver, CO | HOA Management Firm",
-                      "domain": "managementharbor.com"},
-                     {"id": keep, "name": "Birch Management", "domain": "birchmgt.com"},
-                     {"id": derived, "name": "Grow With Us", "domain": "growwithus.us"}])
+        await c.run(
+            [
+                {
+                    "id": cid,
+                    "name": "Denver, CO | HOA Management Firm",
+                    "domain": "managementharbor.com",
+                },
+                {"id": keep, "name": "Birch Management", "domain": "birchmgt.com"},
+                {"id": derived, "name": "Grow With Us", "domain": "growwithus.us"},
+            ]
+        )
     import sqlite3
+
     with closing(sqlite3.connect(state.db_path)) as db:
         names = dict(db.execute("SELECT domain, name FROM companies"))
     assert names["managementharbor.com"] == "Management Harbor"
-    assert names["birchmgt.com"] == "Birch Management"   # already right: untouched
-    assert names["growwithus.us"] == "Grow Community Management"   # was domain-derived
+    assert names["birchmgt.com"] == "Birch Management"  # already right: untouched
+    assert names["growwithus.us"] == "Grow Community Management"  # was domain-derived
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("current,domain,homepage,expected", [
-    ("Roofing Services in Denver", "kettlemanroofing.com", "Kettleman Roofing", "Kettleman Roofing"),
-    ("Plumbing Services in Austin", "acmeplumbing.com", "Acme Plumbing", "Acme Plumbing"),
-    ("Contact Us", "contactcraft.com", "ContactCraft", "ContactCraft"),
-    ("Birch Management", "birchmgt.com", "Birch Management Group", "Birch Management"),
-    ("NVCM", "nvcmnet.com", "NVCM Group", "NVCM"),
-    ("Northvale Association of Community Managers", "nacm.org",
-     "Northvale Association of Community Managers Group", "Northvale Association of Community Managers"),
-    ("Grow With Us", "growwithus.us", "Grow Community Management", "Grow Community Management"),
-    ("Roofing Services in Denver", "kettlemanroofing.com", "", "Roofing Services in Denver"),
-])
+@pytest.mark.parametrize(
+    "current,domain,homepage,expected",
+    [
+        (
+            "Roofing Services in Denver",
+            "kettlemanroofing.com",
+            "Kettleman Roofing",
+            "Kettleman Roofing",
+        ),
+        ("Plumbing Services in Austin", "acmeplumbing.com", "Acme Plumbing", "Acme Plumbing"),
+        ("Contact Us", "contactcraft.com", "ContactCraft", "ContactCraft"),
+        ("Birch Management", "birchmgt.com", "Birch Management Group", "Birch Management"),
+        ("NVCM", "nvcmnet.com", "NVCM Group", "NVCM"),
+        (
+            "Northvale Association of Community Managers",
+            "nacm.org",
+            "Northvale Association of Community Managers Group",
+            "Northvale Association of Community Managers",
+        ),
+        ("Grow With Us", "growwithus.us", "Grow Community Management", "Grow Community Management"),
+        ("Roofing Services in Denver", "kettlemanroofing.com", "", "Roofing Services in Denver"),
+    ],
+)
 async def test_profile_repairs_weak_names_and_retains_brands(
-        state, monkeypatch, current, domain, homepage, expected):
+    state, monkeypatch, current, domain, homepage, expected
+):
     cid = await state.add_company(Company(name=current, domain=domain))
-    pid = await state.add_prospect(Prospect(company_id=cid, company=current,
-                                            first_name="Test", last_name="Person"))
+    pid = await state.add_prospect(
+        Prospect(company_id=cid, company=current, first_name="Test", last_name="Person")
+    )
 
     async def fake_resolve(self, domain):
         return f"https://{domain}", f"<title>{homepage}</title>"
@@ -258,17 +296,24 @@ async def test_profile_repairs_weak_names_and_retains_brands(
     async with ProfileCollector(state, set()) as c:
         await c.run([{"id": cid, "name": current, "domain": domain}])
     import sqlite3
+
     with closing(sqlite3.connect(state.db_path)) as db:
-        assert db.execute("SELECT name FROM companies WHERE id = ?", (cid,)).fetchone() == (expected,)
-        assert db.execute("SELECT company FROM prospects WHERE id = ?", (pid,)).fetchone() == (expected,)
+        assert db.execute("SELECT name FROM companies WHERE id = ?", (cid,)).fetchone() == (
+            expected,
+        )
+        assert db.execute("SELECT company FROM prospects WHERE id = ?", (pid,)).fetchone() == (
+            expected,
+        )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("industry", ["Landscaping", "Electrical"])
 @pytest.mark.parametrize("use_fallback", [False, True])
 async def test_profile_uses_homepage_brand_over_service_location_title(
-        state, monkeypatch, industry, use_fallback):
+    state, monkeypatch, industry, use_fallback
+):
     from sellbird.collectors.discover import name_from_domain
+
     domain = f"kettleman{industry.lower()}.com"
     brand = f"Kettleman {industry}"
     label = f"{industry} Services in Denver"
@@ -278,7 +323,8 @@ async def test_profile_uses_homepage_brand_over_service_location_title(
 
     async def fake_resolve(self, domain):
         return f"https://{domain}", (
-            f'<meta property="og:site_name" content="{brand}"><title>{label}</title>')
+            f'<meta property="og:site_name" content="{brand}"><title>{label}</title>'
+        )
 
     async def no_sleep(_seconds):
         return None

@@ -25,11 +25,18 @@ async def _seed_state(tmp_path):
         ("Optout", "verified", "opted_out"),
         ("OptoutCatchall", "risky", "opted_out"),
     ):
-        await state.add_prospect(Prospect(
-            first_name=name, last_name="Test", title="Owner", company="Example",
-            email=f"{name.lower()}@example.test", email_status=email_status,
-            status=status, score=80,
-        ))
+        await state.add_prospect(
+            Prospect(
+                first_name=name,
+                last_name="Test",
+                title="Owner",
+                company="Example",
+                email=f"{name.lower()}@example.test",
+                email_status=email_status,
+                status=status,
+                score=80,
+            )
+        )
     return state
 
 
@@ -52,12 +59,15 @@ async def test_outreach_export_excludes_optouts_without_changing_verification(st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("filters, expected", [
-    ({"statuses": ["opted_out"]}, set()),
-    ({"statuses": ["new", "opted_out"]}, {"New", "Catchall"}),
-    ({"email_statuses": ["risky"]}, {"Catchall"}),
-    ({"email_statuses": []}, {"New", "Catchall", "Contacted", "Guess"}),
-])
+@pytest.mark.parametrize(
+    "filters, expected",
+    [
+        ({"statuses": ["opted_out"]}, set()),
+        ({"statuses": ["new", "opted_out"]}, {"New", "Catchall"}),
+        ({"email_statuses": ["risky"]}, {"Catchall"}),
+        ({"email_statuses": []}, {"New", "Catchall", "Contacted", "Guess"}),
+    ],
+)
 async def test_outreach_filters_cannot_reinclude_optouts(state, filters, expected):
     rows = await collect_prospects(state, **filters)
     assert {row["first_name"] for row in rows} == expected
@@ -66,13 +76,21 @@ async def test_outreach_filters_cannot_reinclude_optouts(state, filters, expecte
 @pytest.mark.asyncio
 async def test_raw_export_keeps_optouts_and_ignores_outreach_filters(state):
     count, text = await export_prospects_csv(
-        state, include_all=True, email_statuses=["invalid"],
-        min_score=999, statuses=["missing"],
+        state,
+        include_all=True,
+        email_statuses=["invalid"],
+        min_score=999,
+        statuses=["missing"],
     )
     rows = list(csv.DictReader(io.StringIO(text)))
     assert count == 6
     assert {row["first_name"] for row in rows} == {
-        "New", "Catchall", "Contacted", "Guess", "Optout", "OptoutCatchall",
+        "New",
+        "Catchall",
+        "Contacted",
+        "Guess",
+        "Optout",
+        "OptoutCatchall",
     }
     opted_out = [row for row in rows if row["status"] == "opted_out"]
     assert {row["email_status"] for row in opted_out} == {"verified", "risky"}
@@ -90,12 +108,16 @@ async def test_export_does_not_drop_legacy_null_pipeline_status(state):
     assert _names(text) == {"New", "Catchall", "Contacted"}
 
 
-@pytest.mark.parametrize("all_flag, expected", [
-    ([], {"New", "Catchall", "Contacted"}),
-    (["--all"], {"New", "Catchall", "Contacted", "Guess", "Optout", "OptoutCatchall"}),
-])
+@pytest.mark.parametrize(
+    "all_flag, expected",
+    [
+        ([], {"New", "Catchall", "Contacted"}),
+        (["--all"], {"New", "Catchall", "Contacted", "Guess", "Optout", "OptoutCatchall"}),
+    ],
+)
 def test_cli_export_respects_suppression_and_raw_mode(tmp_path, monkeypatch, all_flag, expected):
-    from sellbird import cli, state as state_module
+    from sellbird import cli
+    from sellbird import state as state_module
 
     state = asyncio.run(_seed_state(tmp_path))
     # Redirect only the CLI's default database selection to real temporary state.
@@ -107,11 +129,16 @@ def test_cli_export_respects_suppression_and_raw_mode(tmp_path, monkeypatch, all
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("query, expected", [
-    ("", {"New", "Catchall", "Contacted"}),
-    ("?all=true", {"New", "Catchall", "Contacted", "Guess", "Optout", "OptoutCatchall"}),
-])
-async def test_authenticated_dashboard_export_uses_the_same_policy(state, monkeypatch, query, expected):
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("", {"New", "Catchall", "Contacted"}),
+        ("?all=true", {"New", "Catchall", "Contacted", "Guess", "Optout", "OptoutCatchall"}),
+    ],
+)
+async def test_authenticated_dashboard_export_uses_the_same_policy(
+    state, monkeypatch, query, expected
+):
     from sellbird import dashboard
 
     monkeypatch.setattr(dashboard, "DB_PATH", state.db_path)

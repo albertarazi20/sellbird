@@ -50,6 +50,7 @@ class ExtensionError(RuntimeError):
 @dataclass(frozen=True)
 class TickContext:
     """What a tick step gets: the cycle's config and state (a StateManager)."""
+
     config: Any
     state: Any
 
@@ -90,7 +91,6 @@ class Registry:
             raise ExtensionError(f"command {name!r} is already registered")
         self.cli_commands[name] = (help, configure)
 
-
     def add_send_rule(self, name: str, rule) -> None:
         """An async ``rule(SendCheck)`` asked before each email, after the
         built-in checks: return ``send_hooks.Hold`` or ``send_hooks.Cancel``
@@ -109,12 +109,12 @@ class Registry:
             raise ExtensionError(f"header hook {name!r} is already registered")
         self.send_headers[name] = hook
 
-
     def add_agent_route(self, method: str, pattern: str) -> None:
         """Let the coding agent call one of your routes (sellbird.agent_policy).
         ``pattern`` is a full-match regex on the path. Everything not added is
         the user's alone."""
         import re
+
         if method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             raise ExtensionError(f"agent route method {method!r} isn't an HTTP method")
         try:
@@ -131,13 +131,13 @@ class Registry:
             raise ExtensionError(f"MCP tool set {name!r} is already registered")
         self.mcp_tools[name] = register
 
-
     def add_mailbox_connection(self, connection: str, build) -> None:
         """Another way an inbox can connect (sellbird.mailboxes): mailbox rows
         whose ``connection`` is this name are sent and read with
         ``build(row, config=, env=, secrets=)``, a MailProvider or None. The
         built-in kinds (oauth, smtp) can't be replaced."""
         from sellbird.mailboxes import BUILT_IN_CONNECTIONS
+
         _check_name(connection, "mailbox connection")
         if connection in BUILT_IN_CONNECTIONS or connection in self.mailbox_connections:
             raise ExtensionError(f"mailbox connection {connection!r} is already registered")
@@ -168,7 +168,9 @@ def load() -> None:
         try:
             ep.load()(_REGISTRY)
         except Exception as e:
-            raise ExtensionError(f"the Sellbird extension {ep.name!r} failed to install: {e}") from e
+            raise ExtensionError(
+                f"the Sellbird extension {ep.name!r} failed to install: {e}"
+            ) from e
         logger.info(f"Loaded the Sellbird extension {ep.name!r}.")
 
 
@@ -180,7 +182,9 @@ def reset_for_tests() -> Registry:
     return _REGISTRY
 
 
-async def run_tick_steps(config, state, *, timeout: float = TICK_STEP_TIMEOUT_SECONDS) -> dict[str, str]:
+async def run_tick_steps(
+    config, state, *, timeout: float = TICK_STEP_TIMEOUT_SECONDS
+) -> dict[str, str]:
     """Run every registered tick step once, in registration order. Returns
     ``{name: "ok" | "failed" | "timed out"}``."""
     results: dict[str, str] = {}
@@ -189,7 +193,7 @@ async def run_tick_steps(config, state, *, timeout: float = TICK_STEP_TIMEOUT_SE
         try:
             await asyncio.wait_for(step(context), timeout=timeout)
             results[name] = "ok"
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.error(f"Extension step {name!r} ran past {timeout:.0f}s and was stopped.")
             results[name] = "timed out"
         except (KeyboardInterrupt, asyncio.CancelledError):

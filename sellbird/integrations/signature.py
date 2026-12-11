@@ -29,7 +29,7 @@ from sellbird.paths import PROJECT_ROOT
 MAX_LOGO_BYTES = 100_000
 MAX_LOGO_PIXELS = 20_000
 
-_URL = re.compile(r"https?://[!#-;=?-~]+")   # printable ASCII except space, " < >
+_URL = re.compile(r"https?://[!#-;=?-~]+")  # printable ASCII except space, " < >
 _URL_TRAILING = ".,;:!?)]}'"
 
 
@@ -40,14 +40,14 @@ class SignatureError(ValueError):
 @dataclass(frozen=True)
 class Signature:
     data: bytes
-    mime: str             # image/png, image/jpeg or image/gif
+    mime: str  # image/png, image/jpeg or image/gif
     filename: str
-    content_id: str       # the src="cid:..." the HTML points at
+    content_id: str  # the src="cid:..." the HTML points at
     width: int
     height: int
     alt: str
     link: str
-    direction: str        # rtl, ltr or auto
+    direction: str  # rtl, ltr or auto
 
 
 def _settings(config):
@@ -69,12 +69,12 @@ def load_signature(config) -> Signature | None:
         size = path.stat().st_size
         if size > MAX_LOGO_BYTES:
             raise SignatureError(
-                f"logo {path.name} is {size // 1000} KB; keep it under "
-                f"{MAX_LOGO_BYTES // 1000} KB")
+                f"logo {path.name} is {size // 1000} KB; keep it under {MAX_LOGO_BYTES // 1000} KB"
+            )
         data = path.read_bytes()
     except FileNotFoundError:
         raise SignatureError(f"logo file not found: {path}") from None
-    except (OSError, RuntimeError, ValueError) as e:   # ~nouser, a NUL in the path
+    except (OSError, RuntimeError, ValueError) as e:  # ~nouser, a NUL in the path
         raise SignatureError(f"logo file can't be read: {logo} ({e})") from None
     mime = _image_type(data)
     if not mime:
@@ -112,10 +112,10 @@ def signature_problem(config) -> str:
 
 def render_html(body: str, sig: Signature) -> str:
     """The email as HTML: Sellbird's text, then the logo."""
-    paragraphs = [p for p in re.split(r"\n[ \t]*\n", body.replace("\r\n", "\n").strip()) if p.strip()]
-    text = "\n".join(
-        f'<p style="margin:0 0 1em 0">{_paragraph(p)}</p>' for p in paragraphs
-    )
+    paragraphs = [
+        p for p in re.split(r"\n[ \t]*\n", body.replace("\r\n", "\n").strip()) if p.strip()
+    ]
+    text = "\n".join(f'<p style="margin:0 0 1em 0">{_paragraph(p)}</p>' for p in paragraphs)
     height = f' height="{sig.height}"'
     img = (
         f'<img src="cid:{sig.content_id}" width="{sig.width}"{height} '
@@ -132,7 +132,7 @@ def render_html(body: str, sig: Signature) -> str:
         direction = f'dir="{sig.direction}" style="direction:{sig.direction};text-align:{align}"'
     return (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n'
-        f'<div {direction}>\n'
+        f"<div {direction}>\n"
         '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">\n'
         f"{text}\n"
         f'<div style="margin-top:1.5em">{img}</div>\n'
@@ -148,9 +148,15 @@ def set_body(msg: EmailMessage, body: str, sig: Signature | None):
         return
     msg.add_alternative(render_html(body, sig), subtype="html")
     maintype, subtype = sig.mime.split("/")
-    msg.get_payload()[-1].add_related(
-        sig.data, maintype=maintype, subtype=subtype,
-        cid=f"<{sig.content_id}>", filename=sig.filename, disposition="inline",
+    # The HTML alternative just added is the last part of the message.
+    html_part = list(msg.iter_parts())[-1]
+    html_part.add_related(
+        sig.data,
+        maintype=maintype,
+        subtype=subtype,
+        cid=f"<{sig.content_id}>",
+        filename=sig.filename,
+        disposition="inline",
     )
 
 
@@ -160,7 +166,7 @@ def _paragraph(text: str) -> str:
         url = m.group(0).rstrip(_URL_TRAILING)
         if len(url) <= len("https://"):
             continue
-        out.append(html.escape(text[pos:m.start()], quote=False))
+        out.append(html.escape(text[pos : m.start()], quote=False))
         out.append(f'<a href="{html.escape(url)}">{html.escape(url, quote=False)}</a>')
         pos = m.start() + len(url)
     out.append(html.escape(text[pos:], quote=False))
@@ -189,9 +195,11 @@ def _image_size(data: bytes, mime: str) -> tuple[int, int] | None:
             if data[i] != 0xFF:
                 return None
             marker = data[i + 1]
-            length = int.from_bytes(data[i + 2:i + 4], "big")
+            length = int.from_bytes(data[i + 2 : i + 4], "big")
             # Start-of-frame markers carry the size; C4, C8 and CC don't.
             if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+                return int.from_bytes(data[i + 7 : i + 9], "big"), int.from_bytes(
+                    data[i + 5 : i + 7], "big"
+                )
             i += 2 + length
     return None

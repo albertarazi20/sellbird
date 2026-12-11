@@ -1,9 +1,8 @@
 """Contact data model — a person at a company."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, field_validator
-
 
 # Source tag for a prospect that is a company's general inbox, not a person.
 COMPANY_INBOX_SOURCE = "company_inbox"
@@ -11,14 +10,14 @@ COMPANY_INBOX_SOURCE = "company_inbox"
 
 def _utcnow() -> datetime:
     """Naive UTC now (consistent with DB storage; avoids deprecated utcnow)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Prospect(BaseModel):
     id: str = ""
-    company_id: str = ""       # FK to companies table
-    first_name: str = ""       # required for a valid contact
-    last_name: str = ""        # required for a valid contact
+    company_id: str = ""  # FK to companies table
+    first_name: str = ""  # required for a valid contact
+    last_name: str = ""  # required for a valid contact
     email: str = ""
     email_verified: bool = False
     # verified / risky (catch-all) / guess (never auto-sent) / invalid / ""
@@ -26,12 +25,12 @@ class Prospect(BaseModel):
     phone: str = ""
     phone_verified: bool = False
     linkedin_url: str = ""
-    title: str = ""            # required for a valid contact
-    seniority: str = ""        # c_suite, vp, director, manager, individual
+    title: str = ""  # required for a valid contact
+    seniority: str = ""  # c_suite, vp, director, manager, individual
     department: str = ""
-    source: str = ""           # how we found them
-    source_url: str = ""       # where we found the info
-    status: str = "new"        # new/contacted/replied/meeting/closed/lost
+    source: str = ""  # how we found them
+    source_url: str = ""  # where we found the info
+    status: str = "new"  # new/contacted/replied/meeting/closed/lost
     score: int = 0
     personalization_notes: str = ""
     # IANA time zone for the send window ("Europe/Oslo"), once known.

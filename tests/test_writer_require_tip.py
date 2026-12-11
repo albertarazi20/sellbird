@@ -17,7 +17,7 @@ from sellbird.config import WriterConfig
 from sellbird.models.company import Company
 from sellbird.models.prospect import Prospect
 from sellbird.signals import seed_signal_catalog
-from tests.test_writer_retry import GOOD, FakeBrain, state, status  # noqa: F401  (state is a fixture)
+from tests.helpers.writer import GOOD, FakeBrain, status
 
 
 def config(require_tip=None, site_facts=None):
@@ -27,7 +27,9 @@ def config(require_tip=None, site_facts=None):
     if site_facts is not None:
         writer["site_facts"] = site_facts
     return SimpleNamespace(
-        channels=SimpleNamespace(email=SimpleNamespace(provider="instantly", require_approval=False)),
+        channels=SimpleNamespace(
+            email=SimpleNamespace(provider="instantly", require_approval=False)
+        ),
         product=SimpleNamespace(name="P", description="D", key_benefits=[], pricing=""),
         persona=SimpleNamespace(name="S", company="C", role="R", tone="t"),
         writer=SimpleNamespace(humanizer=False, email_rules="", **writer),
@@ -35,11 +37,19 @@ def config(require_tip=None, site_facts=None):
 
 
 async def add(state, n, notes="", company_id=""):
-    return await state.add_prospect(Prospect(
-        first_name=f"P{n}", last_name="Doe", title="Owner", company=f"Co{n}",
-        industry="Bakery", email=f"p{n}@co{n}.example", email_status="verified",
-        personalization_notes=notes, company_id=company_id,
-    ))
+    return await state.add_prospect(
+        Prospect(
+            first_name=f"P{n}",
+            last_name="Doe",
+            title="Owner",
+            company=f"Co{n}",
+            industry="Bakery",
+            email=f"p{n}@co{n}.example",
+            email_status="verified",
+            personalization_notes=notes,
+            company_id=company_id,
+        )
+    )
 
 
 async def company(state, n, schema_missing=False, signals=None):
@@ -47,7 +57,8 @@ async def company(state, n, schema_missing=False, signals=None):
     cid = await state.add_company(Company(name=f"Co{n}", domain=f"co{n}.example"))
     if schema_missing:
         await state.add_observation(
-            company_id=cid, signal_code="NO_SCHEMA_MARKUP", collector="profile", value_num=1)
+            company_id=cid, signal_code="NO_SCHEMA_MARKUP", collector="profile", value_num=1
+        )
     if signals:
         await state.update_company_signals(cid, new_signals=signals)
     return cid
@@ -84,8 +95,13 @@ async def test_on_a_prospect_with_something_concrete_is_written_for(state, basis
     elif basis == "site_finding":
         pid = await add(state, 1, company_id=await company(state, 1, schema_missing=True))
     else:
-        pid = await add(state, 1, company_id=await company(
-            state, 1, signals=[{"type": "hiring", "detail": "Hiring a web developer"}]))
+        pid = await add(
+            state,
+            1,
+            company_id=await company(
+                state, 1, signals=[{"type": "hiring", "detail": "Hiring a web developer"}]
+            ),
+        )
     await Writer(FakeBrain(reply=GOOD), state, config(require_tip=True), None).run()
     assert await status(state, pid) == "queued"
 
@@ -110,9 +126,11 @@ async def test_a_finding_does_not_count_when_site_facts_is_off(state):
 
 # ── Seeing and undoing a no_tip skip ──
 
+
 @pytest.mark.asyncio
 async def test_skipped_prospects_can_be_put_back_in_line(state):
-    from tests.test_writer_retry import add
+    from tests.helpers.writer import add
+
     pid = await add(state, 7)
     await state.update_prospect_status(pid, NO_TIP_STATUS)
     assert await state.retry_no_tip() == 1
@@ -123,8 +141,9 @@ async def test_skipped_prospects_can_be_put_back_in_line(state):
 def test_retry_writes_no_tip_only_touches_skipped_prospects(state, capsys, monkeypatch):
     import argparse
     import asyncio
+
     from sellbird import cli
-    from tests.test_writer_retry import add
+    from tests.helpers.writer import add
 
     async def seed():
         skipped = await add(state, 8)
@@ -143,5 +162,8 @@ def test_retry_writes_no_tip_only_touches_skipped_prospects(state, capsys, monke
 
 def test_the_dashboard_has_a_label_for_no_tip():
     from pathlib import Path
-    app = (Path(__file__).resolve().parents[1] / "sellbird" / "web" / "app.js").read_text(encoding="utf-8")
+
+    app = (Path(__file__).resolve().parents[1] / "sellbird" / "web" / "app.js").read_text(
+        encoding="utf-8"
+    )
     assert f"  {NO_TIP_STATUS}:" in app.split("const STATUS = {", 1)[1].split("};", 1)[0]

@@ -27,7 +27,8 @@ def read_user_text(path) -> str:
         encoding = locale.getencoding()
         logger.warning(
             f"{path} isn't saved as UTF-8; read it as {encoding}. Re-save it as "
-            "UTF-8 to keep characters like ★ or — intact.")
+            "UTF-8 to keep characters like ★ or — intact."
+        )
         return _newlines(data.decode(encoding, errors="replace"))
 
 

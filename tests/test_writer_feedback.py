@@ -5,48 +5,21 @@ contact is used when Sellbird writes to that contact. Before this, the notes
 were stored and nothing read them.
 """
 
-from types import SimpleNamespace
-
 import pytest
 import pytest_asyncio
 
-from sellbird.agents.writer import Writer
 from sellbird.models.campaign import Campaign
-from sellbird.models.prospect import Prospect
 from sellbird.state import StateManager
+from tests.helpers.writer import RecordingBrain, prospect, writer
 
-SEQ = [{"step": 1, "subject": "quick one", "body": "Hi {{first_name}}, who answers at {{company}}?",
-        "delay_days": 0}]
-
-
-class RecordingBrain:
-    def __init__(self, reply):
-        self.reply, self.prompts = reply, []
-
-    def load_skills_for_agent(self, name):
-        return ""
-
-    def load_prompt(self, name, **kw):
-        return "prompt"
-
-    async def think_json(self, prompt, **kw):
-        self.prompts.append(prompt)
-        return self.reply
-
-
-def config(provider):
-    return SimpleNamespace(
-        channels=SimpleNamespace(email=SimpleNamespace(provider=provider, require_approval=True)),
-        product=SimpleNamespace(name="P", description="D", key_benefits=[], pricing=""),
-        persona=SimpleNamespace(name="S", company="C", role="R", tone="t"),
-        humanizer=SimpleNamespace(enabled=False),
-    )
-
-
-def writer(brain, state, provider):
-    w = Writer(brain, state, config(provider))
-    w.skills = ""   # run() loads these; the tests call the prompt builders directly
-    return w
+SEQ = [
+    {
+        "step": 1,
+        "subject": "quick one",
+        "body": "Hi {{first_name}}, who answers at {{company}}?",
+        "delay_days": 0,
+    }
+]
 
 
 @pytest_asyncio.fixture
@@ -54,12 +27,6 @@ async def state(tmp_path):
     s = StateManager(str(tmp_path / "w.db"))
     await s.init_db()
     return s
-
-
-async def prospect(state, first):
-    return await state.add_prospect(Prospect(
-        first_name=first, last_name="Doe", title="Owner", company=f"{first} Co",
-        industry="Roofing", email=f"{first.lower()}@x.test", email_status="verified"))
 
 
 @pytest.mark.asyncio

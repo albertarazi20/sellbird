@@ -77,6 +77,7 @@ refuse a timestamp more than five minutes old.
 
 ```python
 from sellbird.events import verify_signature
+
 ok = verify_signature(secret, raw_body_bytes, request.headers["Sellbird-Signature"])
 ```
 

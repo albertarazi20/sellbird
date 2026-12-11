@@ -1,9 +1,9 @@
 """Tests for data models."""
 
-from sellbird.models.prospect import Prospect
 from sellbird.models.campaign import Campaign, EmailStep
 from sellbird.models.company import Company
 from sellbird.models.conversation import Conversation, Message
+from sellbird.models.prospect import Prospect
 
 
 def test_prospect_is_valid():
@@ -52,8 +52,13 @@ def test_conversation_thread_json_round_trip():
         Message(sender="prospect", content="Interested!"),
     ]
     convo = Conversation(
-        id="", prospect_id="p1", campaign_id="c1", channel="email",
-        thread=msgs, intent="interested", status="open",
+        id="",
+        prospect_id="p1",
+        campaign_id="c1",
+        channel="email",
+        thread=msgs,
+        intent="interested",
+        status="open",
     )
     json_str = convo.thread_json()
     restored = Conversation.thread_from_json(json_str)
