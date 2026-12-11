@@ -1,0 +1,16 @@
+{
+  "name": "sellbird-web-tooling",
+  "private": true,
+  "description": "Lint and format for the dashboard's plain JS/CSS/HTML (sellbird/web). Not a build step: the browser loads these files as they are.",
+  "scripts": {
+    "lint": "eslint sellbird/web",
+    "format": "prettier --write sellbird/web",
+    "format:check": "prettier --check sellbird/web"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2"
+  }
+}

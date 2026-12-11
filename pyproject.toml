@@ -43,6 +43,10 @@ dependencies = [
 dev = [
     "pytest>=8.0,<9",
     "pytest-asyncio>=0.23,<1",
+    "ruff>=0.17,<0.18",
+    "mypy>=2.4,<3",
+    "types-PyYAML",
+    "types-pytz",
 ]
 
 [project.urls]
@@ -67,3 +71,31 @@ data-files = {"share/sellbird" = ["sellbird.yaml", ".env.example"], "share/sellb
 # are vendored so a local tool renders correctly with the network off.
 [tool.setuptools.package-data]
 sellbird = ["web/*", "web/fonts/*"]
+
+# Lint, format and typecheck. Run all three before a PR:
+#   ruff check . && ruff format --check . && mypy
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["sellbird/web"]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # import order
+    "B",      # bugbear: likely bugs
+    "UP",     # pyupgrade: modern syntax for the supported Pythons
+    "ASYNC",  # blocking calls inside async code
+]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["sellbird", "harvey", "scripts"]
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unreachable = true
+no_implicit_optional = true
+strict_equality = true

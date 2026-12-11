@@ -58,3 +58,6 @@ sellbird.yaml.*
 harvey.local.yaml
 harvey.local.yaml.*
 harvey.yaml.*
+
+# Dashboard lint/format tooling (npm install)
+node_modules/
