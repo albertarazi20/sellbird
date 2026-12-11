@@ -240,6 +240,41 @@ async def test_an_extension_adds_mcp_tools(core, monkeypatch):
     assert "ext_hello" in names and "today" in names
 
 
+@pytest.mark.asyncio
+async def test_a_server_for_several_workspaces_gives_every_tool_a_workspace(core):
+    import contextvars
+
+    client, _, _ = core
+    resolved: list[str | None] = []
+
+    async def resolve(name):
+        if name == "missing":
+            raise mcp_server.WorkspaceNotFound("No workspace called missing.")
+        resolved.append(name)
+        return {"id": "w1", "name": name or "Home"}
+
+    arg = mcp_server.WorkspaceArg(resolve=resolve, current=contextvars.ContextVar("workspace"))
+    plain = {t.name: t.input_schema for t in await _server(client).list_tools()}
+    server = mcp_server.build_server(lambda: client, workspace_arg=arg)
+    tools = {t.name: t.input_schema for t in await server.list_tools()}
+
+    # Its tools (all but the local server's dashboard and card tools) each
+    # take one more, optional argument: workspace.
+    assert len(tools) > 1 and tools.keys() <= plain.keys()
+    for name, schema in tools.items():
+        props, before = schema["properties"], plain[name].get("properties", {})
+        assert "workspace" in props and "workspace" not in before, name
+        assert props.keys() - {"workspace"} == before.keys(), name
+        assert "workspace" not in schema.get("required", []), name
+        assert props["workspace"]["description"] == mcp_server.WORKSPACE_PARAM_DOC
+
+    out = await _call(server, "today", {"workspace": "Second"})
+    assert out[mcp_server.RESULT_WORKSPACE_KEY] == {"id": "w1", "name": "Second"}
+    assert resolved == ["Second"]
+    refused = await _call(server, "today", {"workspace": "missing"})
+    assert refused == {"ok": False, "message": "No workspace called missing."}
+
+
 # ── the dashboard file ──
 
 

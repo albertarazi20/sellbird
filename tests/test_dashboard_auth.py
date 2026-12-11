@@ -1068,13 +1068,17 @@ def test_collected_links_cannot_run_script_in_the_dashboard():
         ).stdout
     )
     assert out == ["https://ok.example/a?b=1&amp;c=2", "", "", "", "", ""]
-    assert "href=\"' + escHtml(" not in src
+    # Every link the dashboard builds goes through safeHref, never escHtml
+    # (which leaves javascript: alone). Whitespace-tolerant: Prettier breaks
+    # these concatenations across lines.
+    built = re.findall(r"""href=\\?"['"]\s*\+\s*([\w.]+)""", src)
+    assert built and "escHtml" not in built
 
 
 def test_app_js_only_talks_to_the_api_through_authfetch():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     assert re.findall(r"(?<![A-Za-z])fetch\(", app) == []
     assert "authFetch(" in app
-    assert "localStorage.setItem('sellbird-dashboard" not in app
+    assert not re.search(r"""localStorage\s*\.\s*setItem\(\s*['"`]sellbird-dashboard""", app)
     html = (WEB / "index.html").read_text(encoding="utf-8")
     assert "downloadCsv('/api/export/prospects.csv'" in html

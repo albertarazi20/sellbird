@@ -463,6 +463,10 @@ def test_cli_and_dashboard_take_the_presets(monkeypatch):
         monkeypatch.setattr(sys, "argv", ["sellbird", "discover", "--preset", preset])
         cli.main()  # argparse exits on a preset it doesn't offer
     assert ran == ["accelerator", "funding"]
+    monkeypatch.setattr(sys, "argv", ["sellbird", "discover", "--preset", "no-such-preset"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert ran == ["accelerator", "funding"]
     page = (PROJECT_ROOT / "sellbird" / "web" / "index.html").read_text(encoding="utf-8")
     offered = [
         o.attrs.get("value") for o in elements(page, "option") if "disc-preset" in o.ids_around

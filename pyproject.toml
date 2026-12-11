@@ -90,10 +90,12 @@ select = [
     "ASYNC",  # blocking calls inside async code
 ]
 # ASYNC109 asks async functions not to take a `timeout` and to leave deadlines to
-# callers' asyncio.timeout(). Sellbird's are deliberate: storage.connect's is
-# sqlite's busy timeout on a Protocol that extensions implement, and brain/codex
-# deadlines also cover killing a hung CLI process, which a cancelled await would
-# leave running. It flags no bug here, so it isn't part of the rule set.
+# callers' asyncio.timeout(). None of Sellbird's 14 can be one: storage.connect's
+# is sqlite's busy timeout (on a Protocol extensions implement); brain/codex
+# deadlines also kill a hung CLI process, which a cancelled await would leave
+# running; scout/mcp_server pass a per-request httpx timeout, linkedin a
+# Playwright one in ms; extensions.run_tick_steps gives each step its own limit
+# and records "timed out" per step. It flags no bug here, so it isn't selected.
 ignore = ["ASYNC109"]
 
 [tool.mypy]

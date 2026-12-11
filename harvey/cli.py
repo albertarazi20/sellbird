@@ -1,6 +1,6 @@
 """The old ``harvey`` command: says it moved, then runs ``sellbird``."""
 
-import importlib
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -12,9 +12,7 @@ def _find_sellbird():
     package, so after a plain ``git pull`` Python can't see ``sellbird``
     until ``pip install -e .`` runs again. It sits next to this package in
     the same checkout, so point Python at the checkout."""
-    try:
-        importlib.import_module("sellbird")
-    except ModuleNotFoundError:
+    if importlib.util.find_spec("sellbird") is None:
         checkout = Path(__file__).resolve().parent.parent
         if (checkout / "sellbird" / "__init__.py").is_file():
             sys.path.insert(0, str(checkout))
