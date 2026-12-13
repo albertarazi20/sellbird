@@ -74,6 +74,10 @@ python -m pytest -q
 report rather than silencing it: no `# noqa`, `# type: ignore` or
 `eslint-disable`. A package without types gets a stub in `typings/`.
 
+`python -m pytest -q --cov` also lists the lines and branches no test runs. A
+test of anything that writes must read the database back and check the row,
+not just the response.
+
 ## Releases (maintainers)
 
 Every GitHub release note opens with this line, so people watching releases know where announcements go:

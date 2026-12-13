@@ -61,3 +61,8 @@ harvey.yaml.*
 
 # Dashboard lint/format tooling (npm install)
 node_modules/
+
+# Test coverage (python -m pytest --cov)
+.coverage
+.coverage.*
+htmlcov/

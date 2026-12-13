@@ -43,6 +43,7 @@ dependencies = [
 dev = [
     "pytest>=8.0,<9",
     "pytest-asyncio>=0.23,<1",
+    "pytest-cov>=7.1,<8",
     "ruff>=0.17,<0.18",
     "mypy>=2.4,<3",
     "types-PyYAML",
@@ -101,7 +102,7 @@ ignore = ["ASYNC109"]
 [tool.mypy]
 python_version = "3.11"
 files = ["sellbird", "harvey", "scripts"]
-# Hand-written stubs for packages that ship none (pystray, PyObjC).
+# Hand-written stubs for packages that ship none (pystray, PyObjC, python-jobspy).
 mypy_path = "typings"
 check_untyped_defs = true
 warn_redundant_casts = true
@@ -109,3 +110,12 @@ warn_unused_ignores = true
 warn_unreachable = true
 no_implicit_optional = true
 strict_equality = true
+
+# `python -m pytest --cov` measures what the tests run (lines and branches).
+[tool.coverage.run]
+source = ["sellbird", "harvey"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
