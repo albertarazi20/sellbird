@@ -873,16 +873,24 @@ class Handler:
 
         total_handled = 0
         complete = True
+        self.last_read_problem = ""
 
         for campaign in active_campaigns:
             if not campaign.instantly_campaign_id:
                 continue
 
-            # 2. Get replies from Instantly
+            # 2. Get replies from Instantly. None is a failed read, not an
+            # empty one: this cycle's read is incomplete, so nothing sends.
             try:
                 replies = await self.instantly.get_replies(campaign.instantly_campaign_id)
             except Exception as e:
+                replies = None
                 logger.error(f"Handler: Failed to fetch replies for {campaign.name}: {e}")
+            if replies is None:
+                problem = f"Instantly: replies for {campaign.name} couldn't be read"
+                self.last_read_problem = (
+                    f"{self.last_read_problem}; {problem}" if self.last_read_problem else problem
+                )
                 complete = False
                 continue
             if not replies:

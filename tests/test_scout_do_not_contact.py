@@ -99,7 +99,9 @@ async def test_hunter_backfill_spends_no_credit_on_a_listed_company(monkeypatch)
     monkeypatch.setattr(scout_mod, "HUNTER_DOMAINS_PER_CYCLE", 2)
     await scout._prospect_via_hunter()
     assert looked_up == [OTHER]
-    assert scout.state.checked == ["c1", "c3"]
+    # Only the listed company is marked: Hunter found nobody at the other,
+    # which leaves it to the free site read.
+    assert scout.state.checked == ["c1"]
 
 
 @pytest.mark.asyncio

@@ -1873,6 +1873,13 @@ function pickProvider(key) {
   loadDiscoverProviders();
 }
 
+// The spend cap box: empty is the $1 default, and 0 means spend nothing
+// (free sources still run), so 0 must not fall back to $1.
+function spendCap() {
+  const value = document.getElementById('disc-cap').value.trim();
+  return value === '' ? 1 : Number(value);
+}
+
 function discoverBody() {
   const raw = document.getElementById('disc-cities').value.trim();
   return {
@@ -1886,7 +1893,7 @@ function discoverBody() {
       : [],
     depth: Number(document.getElementById('disc-depth').value) || 30,
     limit: Number(document.getElementById('disc-limit').value) || 100,
-    max_spend: Number(document.getElementById('disc-cap').value) || 1,
+    max_spend: spendCap(),
     preset: (document.getElementById('disc-preset') || {}).value || '',
   };
 }

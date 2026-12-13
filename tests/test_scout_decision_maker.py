@@ -315,6 +315,10 @@ async def test_siteground_challenge_is_reported_as_challenged_without_retrying(m
     calls = []
 
     class Client:
+        def __init__(self):
+            # Scout hooks every request, as on the httpx client this stands in for.
+            self.event_hooks = {"request": [], "response": []}
+
         async def __aenter__(self):
             return self
 

@@ -13,7 +13,8 @@ these hold:
 1. **It is a real phone number.**
 2. **They have not opted out.** Someone who opted out of email is not texted
    or called, and neither is a number on the do-not-contact list (a number
-   that replied STOP, or one you added).
+   that replied STOP, or one you added). A number shared by several people in
+   People is refused if any of them opted out.
 3. **There is a stored yes for that channel.** Who agreed, when and how. A yes
    to texts is not a yes to calls. With no stored yes there is no first text,
    ever.
@@ -67,7 +68,11 @@ texting:
    a number ends with "Reply STOP to opt out." unless it already says so.
 
 Inbound texts are read from Twilio each cycle (polled, so nothing has to be
-reachable from the internet). **STOP**, UNSUBSCRIBE, CANCEL, END, QUIT or "opt
+reachable from the internet). The first look goes back 30 days; after that
+each look starts a day before the last one, and a long list is read over
+several cycles, so nothing is skipped. Until every text that arrived has been
+read, approved texts wait, with the reason, since a STOP may be among them.
+**STOP**, UNSUBSCRIBE, CANCEL, END, QUIT or "opt
 out" puts the number on the do-not-contact list, records the no for texts and
 calls, and cancels anything queued. Only the person can undo that. When
 `reply_to_inbound` is on, a first message from a new number is kept as the

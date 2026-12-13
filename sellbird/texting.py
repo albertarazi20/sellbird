@@ -14,22 +14,38 @@ An agent can draft and can read; only a person approves. There is no path
 around the check and no setting that disables it.
 
 Inbound texts are read from Twilio each cycle. STOP (and its cousins) opts
-the number out at once and cancels anything queued for it.
+the number out at once and cancels anything queued for it. While texts that
+arrived are still unread (a read failed, or a long list is read over several
+cycles), nothing is sent: a STOP may be among them.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 
 from sellbird import consent
-from sellbird.integrations.twilio import TwilioClient, TwilioError, connection_problem
+from sellbird.integrations.twilio import (
+    InboundBacklog,
+    TwilioClient,
+    TwilioError,
+    connection_problem,
+)
 
 logger = logging.getLogger("sellbird.texting")
 
 MAX_LENGTH = 640  # four SMS segments; a text is not an email
 STOP_LINE = "Reply STOP to opt out."
 LAST_POLL_KEY = "texting_last_poll"
+# A read too long for one look: where it carries on, and when it began.
+CARRY_ON_KEY = "texting_carry_on"
+# Why texts that arrived may still be unread, or "" when all are read. Set
+# while a read runs, kept when it fails or stops short; nothing is sent while
+# it is set.
+UNREAD_KEY = "texting_unread"
+# The first look reaches back this far, not over the number's whole history.
+FIRST_LOOK_DAYS = 30
 
 
 def texting_on(config) -> bool:
@@ -133,6 +149,17 @@ async def send_approved(
     if client is None:
         report["waiting"] = len(due)
         return report
+    unread = await state.get_setting(UNREAD_KEY)
+    if unread:
+        # A STOP may be among the unread texts, and the check can't see it
+        # until it is read.
+        logger.warning(f"Texting: approved texts wait: {unread}.")
+        for item in due:
+            await state.update_text(
+                item["id"], error=f"Waiting until incoming texts are read: {unread}."
+            )
+        report["waiting"] = len(due)
+        return report
     for item in due:
         decision = await consent.check(
             state,
@@ -190,15 +217,38 @@ async def read_inbound(state, config, *, client: TwilioClient | None = None) -> 
     client = client or TwilioClient.from_env()
     if client is None:
         return report
+    now = datetime.now(UTC).replace(tzinfo=None)
     last = await state.get_setting(LAST_POLL_KEY)
     try:
         since = datetime.fromisoformat(last) - timedelta(days=1) if last else None
     except ValueError:
         since = None
+    if since is None:
+        # The first look: not the whole history (with a Messaging Service and
+        # no number, the whole account's). Sellbird sent nothing before it.
+        since = now - timedelta(days=FIRST_LOOK_DAYS)
     try:
-        messages = await client.inbound_since(since)
+        carry_on = json.loads(await state.get_setting(CARRY_ON_KEY) or "{}")
+    except ValueError:
+        carry_on = {}
+    page = carry_on.get("page", "") if isinstance(carry_on, dict) else ""
+    began = (carry_on.get("began") if page else "") or now.isoformat()
+    # Set until this read finishes, so a crash or timeout mid-read holds sending too.
+    await state.set_setting(UNREAD_KEY, "a STOP may be among them; the last read did not finish")
+    try:
+        if page:
+            messages = await client.inbound_since(since, carry_on_from=page)
+        else:
+            messages = await client.inbound_since(since)
+        page = ""
+    except InboundBacklog as e:
+        # Too many for one look: take these, carry on from there next cycle.
+        messages, page = e.messages, e.next_page
     except TwilioError as e:
         logger.warning(f"Texting: could not read inbound texts: {e}")
+        await state.set_setting(UNREAD_KEY, f"a STOP may be among them; {e}")
+        # Next time it starts over from the marker, which hasn't moved.
+        await state.set_setting(CARRY_ON_KEY, "")
         return report
     country = getattr(getattr(config, "texting", None), "default_country_code", "1")
     for m in messages:
@@ -246,7 +296,16 @@ async def read_inbound(state, config, *, client: TwilioClient | None = None) -> 
                 evidence="They texted first: " + m["body"][:160],
                 recorded_by="sellbird",
             )
-    await state.set_setting(LAST_POLL_KEY, datetime.now(UTC).replace(tzinfo=None).isoformat())
+    if page:
+        await state.set_setting(CARRY_ON_KEY, json.dumps({"page": page, "began": began}))
+        await state.set_setting(
+            UNREAD_KEY, "a STOP may be among them; older ones are still being read"
+        )
+        return report
+    # Everything that arrived before this read began has now been read.
+    await state.set_setting(CARRY_ON_KEY, "")
+    await state.set_setting(LAST_POLL_KEY, began)
+    await state.set_setting(UNREAD_KEY, "")
     return report
 
 

@@ -60,7 +60,7 @@ Their address is marked `guess`, like any address Sellbird has not checked, so t
 
 ## Approval
 
-A first answer waits for you **even on autopilot**. The address was typed into a form by a stranger: letting it send by itself would let anyone make your mailbox email any address they like. Set `inbound.answers_wait_for_approval: false` to let first answers follow your sending mode instead.
+A first answer waits for you **even on autopilot**. The address was typed into a form by a stranger: letting it send by itself would let anyone make your mailbox email any address they like. Set `inbound.answers_wait_for_approval: false` to let first answers follow your sending mode instead. An answer your agent drafts always waits for you.
 
 Someone on your never-email list who fills in a form is recorded, and no answer is drafted. Take them off the list yourself if they have changed their mind.
 

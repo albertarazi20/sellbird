@@ -182,6 +182,45 @@ def test_cli_exits_nonzero_on_a_bad_value(tmp_path, monkeypatch):
     assert e.value.code == 1
 
 
+@pytest.mark.parametrize(
+    "typed, kind, stored",
+    [
+        ("mailto:pat@example.org", "address", "pat@example.org"),
+        ("Pat Example <pat@example.org>", "address", "pat@example.org"),
+        ("@example.org", "domain", "example.org"),
+    ],
+)
+def test_cli_add_stores_what_a_pasted_value_names(tmp_path, monkeypatch, typed, kind, stored):
+    import sqlite3
+    from types import SimpleNamespace
+
+    from sellbird import cli
+
+    db = tmp_path / "cli.db"
+    monkeypatch.setattr("sellbird.state.DB_PATH", str(db))
+    assert cli.cmd_suppressions(SimpleNamespace(suppression_action="add", value=typed)) is None
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT kind, value FROM suppressions").fetchall()
+    assert rows == [(kind, stored)]
+
+
+def test_cli_add_refuses_two_entries_and_stores_neither(tmp_path, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+
+    from sellbird import cli
+
+    db = tmp_path / "cli.db"
+    monkeypatch.setattr("sellbird.state.DB_PATH", str(db))
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_suppressions(
+            SimpleNamespace(suppression_action="add", value="a@example.org, b@example.org")
+        )
+    assert e.value.code == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM suppressions").fetchone() == (0,)
+
+
 @pytest.mark.asyncio
 async def test_undoing_an_opt_out_lifts_only_its_suppression(state):
     pid = await seed_prospect(state, status="opted_out")

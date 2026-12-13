@@ -131,9 +131,15 @@ def _n(value) -> int:
         return 0
 
 
+def _one_line(text) -> str:
+    """Text on one line. A name or message typed by a stranger can't start
+    a line of its own in what the agent reads."""
+    return " ".join(str(text or "").split())
+
+
 def _short(text, limit: int = 140) -> str:
     """At most ``limit`` characters, cut at a word, with "..." when cut."""
-    text = " ".join(str(text or "").split())
+    text = _one_line(text)
     if len(text) <= limit:
         return text
     return text[:limit].rsplit(" ", 1)[0].rstrip(",.;:") + "..."
@@ -410,7 +416,7 @@ def needs_you_card(outbox: dict, conversations, leads: dict, social: dict, texti
             _tile("Posts and texts", posts),
         ],
         "subtitle": (
-            f"{len(rows)} things are waiting for your decision."
+            _plural(len(rows), "thing is", "things are") + " waiting for your decision."
             if rows
             else "Nothing is waiting for you."
         ),
@@ -510,13 +516,15 @@ def campaign_card(report: dict, numbers: dict | None = None) -> dict:
 
 def as_text(card: dict) -> str:
     """The card as plain text, for a host that shows no cards."""
-    lines = [card["title"] + ". " + card.get("subtitle", "")]
+    lines = [_one_line(card["title"]) + ". " + _one_line(card.get("subtitle"))]
     lines += [f"- {label}: {value}" for value, label in card.get("stats", [])]
     lines += [
-        f"* {i['title']}" + (f" ({i['detail']})" if i.get("detail") else "")
+        f"* {_one_line(i['title'])}" + (f" ({_one_line(i['detail'])})" if i.get("detail") else "")
         for i in card.get("items", [])
     ]
-    lines.append(card.get("note") or "Nothing sends until the user approves it in the dashboard.")
+    lines.append(
+        _one_line(card.get("note")) or "Nothing sends until the user approves it in the dashboard."
+    )
     lines.append(
         "To open any of it: call dashboard_open with the page, "
         "and open the link in your browser pane."
@@ -539,7 +547,11 @@ def register(server, guarded, read) -> None:
         async def call(c):
             base, _ = await c._connection()
             made = await c.post("/api/navigate/pass")
-            return {"url": base + made["path"], "pass": made["pass"]} if made.get("pass") else {}
+            if not made.get("pass"):
+                return {}
+            # base ends in "/" and the path starts with one: the card page
+            # only posts to an exact .../api/navigate/card.
+            return {"url": base.rstrip("/") + made["path"], "pass": made["pass"]}
 
         try:
             go = await guarded(call)

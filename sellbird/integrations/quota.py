@@ -58,7 +58,8 @@ def get_oauth_token() -> str | None:
             token = _token_from_json_blob(creds_file.read_text(encoding="utf-8"))
             if token:
                 return token
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
+        # Missing, unreadable, or damaged (not text): no token, never a crash.
         logger.debug(f"Could not read {creds_file}: {e}")
 
     # Default config dir fallback, in case CLAUDE_CONFIG_DIR points elsewhere
@@ -69,7 +70,7 @@ def get_oauth_token() -> str | None:
                 token = _token_from_json_blob(default_creds.read_text(encoding="utf-8"))
                 if token:
                     return token
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             pass
 
     if sys.platform == "darwin":

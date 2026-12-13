@@ -687,16 +687,19 @@ class Brain:
             return json.loads(cleaned)
         except json.JSONDecodeError:
             pass
-        # Fall back: model wrapped the JSON in explanation text
+        # Fall back: model wrapped the JSON in explanation text. When both an
+        # object and an array parse, the wider one is the outermost: in
+        # [{...}] the list, not the object inside it.
+        found: list[tuple[int, dict | list]] = []
         for open_ch, close_ch in (("{", "}"), ("[", "]")):
             start = cleaned.find(open_ch)
             end = cleaned.rfind(close_ch)
             if start != -1 and end > start:
                 try:
-                    return json.loads(cleaned[start : end + 1])
+                    found.append((end - start, json.loads(cleaned[start : end + 1])))
                 except json.JSONDecodeError:
                     continue
-        return None
+        return max(found, key=lambda span: span[0])[1] if found else None
 
     async def check_usage(self) -> float:
         """Check today's usage on this Brain's provider (own call count).

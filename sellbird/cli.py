@@ -1314,13 +1314,30 @@ def cmd_suppressions(args):
         state = StateManager()
         await state.init_db()
         if args.suppression_action == "add":
-            kind = "domain" if "@" not in args.value else "address"
+            from sellbird.gate import do_not_contact_entries
+
+            # "mailto:pat@…", "Pat <pat@…>" or "@example.com" reduce to what
+            # they name, as on the dashboard; stored as typed they'd protect
+            # nobody.
             try:
-                added = await state.add_suppression(kind, args.value, "manual", source="cli")
+                entries = do_not_contact_entries(args.value)
+            except ValueError:
+                entries = []
+            if len(entries) != 1:
+                print(
+                    f"\n  Give one email address or domain at a time, not: {args.value}\n"
+                    if len(entries) > 1
+                    else f"\n  That isn't an email address or a domain: {args.value}\n"
+                )
+                return 1
+            value = entries[0]
+            kind = "domain" if "@" not in value else "address"
+            try:
+                added = await state.add_suppression(kind, value, "manual", source="cli")
             except ValueError:
                 print(f"\n  That isn't an email address or a domain: {args.value}\n")
                 return 1
-            key = state.suppression_key(kind, args.value)
+            key = state.suppression_key(kind, value)
             print(f"\n  {'Suppressed' if added else 'Already suppressed'}: {key} ({kind}).\n")
         elif args.suppression_action == "remove":
             if await state.remove_suppression(args.value):

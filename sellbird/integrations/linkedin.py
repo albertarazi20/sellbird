@@ -11,7 +11,7 @@ import logging
 import random
 from datetime import date
 from typing import TYPE_CHECKING
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from sellbird.paths import PROJECT_ROOT
 
@@ -35,6 +35,14 @@ USER_AGENT = (
 MAX_DAILY_SEARCH_PAGES = 20
 MAX_DAILY_PROFILE_VIEWS = 40
 MAX_SEARCH_PAGES_PER_QUERY = 5
+
+
+def _signed_in(url: str) -> bool:
+    """True on the pages LinkedIn shows a signed-in member: the feed or My
+    Network. Judged by the path alone: a checkpoint's URL carries the feed
+    in its query string as where to go once the challenge is passed."""
+    first = urlparse(url).path.strip("/").split("/")[0]
+    return first in ("feed", "mynetwork")
 
 
 class LinkedInAutomation:
@@ -214,7 +222,7 @@ class LinkedInAutomation:
         await self._random_delay(1, 3)
 
         # Check if already logged in (cookie session redirected us)
-        if "feed" in page.url or "mynetwork" in page.url:
+        if _signed_in(page.url):
             logger.info("Already logged into LinkedIn.")
             return True
 
@@ -226,7 +234,7 @@ class LinkedInAutomation:
             await page.click('button[type="submit"]')
             await self._wait_settled()
 
-            if "feed" in page.url or "mynetwork" in page.url:
+            if _signed_in(page.url):
                 logger.info("Successfully logged into LinkedIn.")
                 # Save cookies for future sessions
                 cookies = await page.context.cookies()

@@ -335,3 +335,62 @@ async def test_real_website_callers_block_private_targets(caller, wire):
 
         assert await FallbackCrawler().crawl("http://127.0.0.1/", max_pages=1) == {}
     assert wire[0] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.linkedin.com/company/example",
+        "https://LinkedIn.com./in/pat",
+        "https://news.ycombinator.com/item?id=1",
+        "https://www.crunchbase.com/organization/example",
+        "https://pitchbook.com/profiles/company/1",
+        "https://www.techstars.com/portfolio",
+        "https://500.co/startups",
+    ],
+)
+async def test_sites_whose_terms_forbid_scraping_are_never_requested(url, wire):
+    seen, _, resolutions = wire
+    async with public_http.public_http_client() as client:
+        with pytest.raises(public_http.UnsafeURLError, match="never reads"):
+            await client.get(url)
+    assert seen == [] and resolutions == []
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_never_read_site_is_refused_before_it_is_requested(wire, monkeypatch):
+    seen, _, resolutions = wire
+
+    def to_linkedin(request):
+        seen.append(request)
+        return httpx.Response(302, headers={"location": "https://www.linkedin.com/company/x"})
+
+    monkeypatch.setattr(
+        public_http.httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(to_linkedin)
+    )
+    async with public_http.public_http_client() as client:
+        with pytest.raises(public_http.UnsafeURLError, match="never reads"):
+            await client.get("https://shop.example.com/")
+    assert len(seen) == 1 and resolutions == ["shop.example.com"]
+
+
+@pytest.mark.parametrize(
+    "host, refused",
+    [
+        ("linkedin.com", True),
+        ("uk.linkedin.com", True),
+        ("lnkd.in", True),
+        ("media.licdn.com", True),
+        ("notlinkedin.com", False),
+        ("linkedin.example.com", False),
+        ("linkedin-tips.example.com", False),
+        ("neo.com", True),
+        ("neon.com", False),
+        ("pioneer.com", False),
+        ("antler.example.ca", False),
+        ("example.com", False),
+    ],
+)
+def test_the_never_read_check_matches_on_label_boundaries(host, refused):
+    assert public_http.never_read_host(host) is refused

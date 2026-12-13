@@ -143,6 +143,24 @@ async def test_a_new_lead_is_a_person_with_the_form_source_and_one_event(state):
 
 
 @pytest.mark.asyncio
+async def test_line_breaks_in_a_typed_name_company_or_title_are_stored_as_spaces(state):
+    result = await leads.add_lead(
+        state,
+        None,
+        email="dana@example.com",
+        name="Dana\nWhitfield\u2028",
+        company="Example\r\nRoofing",
+        title="Owner\n\nFounder",
+    )
+    with closing(sqlite3.connect(state.db_path)) as db:
+        row = db.execute(
+            "SELECT first_name, last_name, company, title FROM prospects WHERE id = ?",
+            (result["prospect_id"],),
+        ).fetchone()
+    assert row == ("Dana", "Whitfield", "Example Roofing", "Owner Founder")
+
+
+@pytest.mark.asyncio
 async def test_a_lead_needs_an_address_or_a_number(state):
     assert not (await leads.add_lead(state, None, name="Nobody"))["success"]
     assert not (await leads.add_lead(state, None, email="not an address"))["success"]

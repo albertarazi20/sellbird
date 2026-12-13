@@ -6,6 +6,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -17,7 +18,8 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -41,7 +43,7 @@ from sellbird.inbox_routes import router as _inbox_router
 from sellbird.paths import PACKAGE_ROOT, PROJECT_ROOT, is_checkout
 from sellbird.pidfile import LOCK_FILE, loop_lock_held, pid_alive
 from sellbird.textio import read_user_text
-from sellbird.workspace_home import NotOnHosted, require_self_hosted, use_home
+from sellbird.workspace_home import NotOnHosted, current_home, require_self_hosted, use_home
 
 logger = logging.getLogger("sellbird.dashboard")
 
@@ -52,6 +54,12 @@ PID_FILE = PROJECT_ROOT / "data" / "sellbird.pid"
 LOG_FILE = PROJECT_ROOT / "data" / "sellbird.log"
 TOKEN_FILE = PROJECT_ROOT / "data" / "dashboard-token"
 AGENT_TOKEN_FILE = PROJECT_ROOT / "data" / "agent-token"
+
+
+def _db_path() -> Path:
+    """The database this request reads and writes: its home's (an app from
+    build_app runs each request in ``app.state.home``), else DB_PATH."""
+    return current_home().db_path
 
 
 def _resolve_config_file() -> Path:
@@ -78,7 +86,7 @@ AGENT_ACCESS_KEY = "agent_access"  # 'off' cuts the agent off; anything else is 
 
 
 async def _agent_is_off() -> bool:
-    if not DB_PATH.exists():
+    if not _db_path().exists():
         return False
     return (await _state().get_setting(AGENT_ACCESS_KEY) or "") == "off"
 
@@ -142,10 +150,11 @@ async def query_db(sql: str, params: tuple = ()) -> list[dict]:
     Never raises: a missing DB file, missing table, or malformed schema
     returns [] so no dashboard route can 500 on an empty install.
     """
-    if not DB_PATH.exists():
+    db_path = _db_path()
+    if not db_path.exists():
         return []
     try:
-        async with storage.connect(str(DB_PATH)) as db:
+        async with storage.connect(str(db_path)) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(sql, params) as cursor:
                 rows = await cursor.fetchall()
@@ -936,8 +945,10 @@ async def save_env_settings(request: Request):
                     return JSONResponse(
                         {"success": False, "message": f"{key} is invalid."}, status_code=400
                     )
-                # Strip newlines so a crafted value can't inject extra .env entries
-                updates[key] = value.replace("\n", " ").replace("\r", " ").strip()
+                # Turn line breaks into spaces so a crafted value can't inject
+                # extra .env entries. Every break splitlines() knows, since .env
+                # is read with it: a vertical tab or U+2028 starts a line too.
+                updates[key] = " ".join(value.splitlines()).strip()
         if updates:
             try:
                 _write_env_file(updates)
@@ -1037,17 +1048,29 @@ async def trulyinbox_other():
 # ── Your offer: what every first email ends by offering (sellbird.offer) ──
 
 
-def _offer_config_file() -> Path:
+@contextmanager
+def _offer_config_file() -> Iterator[Path]:
     """Where the offer is saved. The tracked sellbird.yaml template stays
     untrained: your offer goes in the gitignored sellbird.local.yaml, which
-    then holds your whole config (as `sellbird train` does)."""
+    then holds your whole config (as `sellbird train` does).
+
+    A copy made here is taken away again if the save fails: once
+    sellbird.local.yaml exists it wins over sellbird.yaml, so a refused save
+    must not leave one behind."""
     target = _resolve_config_file()
+    made = None
     if target.name == "sellbird.yaml":
         local = target.with_name("sellbird.local.yaml")
         if not local.exists():
             shutil.copyfile(target, local)
+            made = local
         target = local
-    return target
+    try:
+        yield target
+    except BaseException:
+        if made is not None:
+            made.unlink(missing_ok=True)
+        raise
 
 
 async def _offer_brain():
@@ -1127,9 +1150,10 @@ async def save_offer_route(request: Request):
     entry = " ".join(str((body or {}).get("entry") or "").split())[:MAX_OFFER_CHARS]
     ideas = (body or {}).get("ideas")
     ideas = [str(i) for i in ideas] if isinstance(ideas, list) else None
-    target = _offer_config_file()
+    target = _resolve_config_file()
     try:
-        save_offer(target, entry, ideas)
+        with _offer_config_file() as target:
+            save_offer(target, entry, ideas)
         from sellbird.offer import PROPOSED_KEY
 
         state = _state()
@@ -1179,7 +1203,8 @@ async def save_company_route(request: Request):
     if not isinstance(fields, dict) or not fields:
         return JSONResponse({"success": False, "message": "Nothing to save."}, status_code=400)
     try:
-        save_company(_offer_config_file(), section, fields)
+        with _offer_config_file() as target:
+            save_company(target, section, fields)
     except ValueError as e:
         return JSONResponse({"success": False, "message": f"Not saved: {e}."}, status_code=400)
     except Exception as e:
@@ -1357,8 +1382,9 @@ async def add_feedback(request: Request):
         return {"success": False, "message": "Comment is required."}
     feedback_id = uuid.uuid4().hex[:12]
     try:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        async with storage.connect(str(DB_PATH)) as db:
+        db_path = _db_path()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        async with storage.connect(str(db_path)) as db:
             # Ensure the table exists so feedback works even on a fresh install
             await db.execute(
                 """CREATE TABLE IF NOT EXISTS feedback (
@@ -2062,12 +2088,17 @@ async def change_mention_watch(watch_id: str, request: Request):
     """Turn one watched term on or off, or remove it: {"active": true|false}
     or {"remove": true}. What it already found stays."""
     body = await _json_body(request)
+    # JSON true or false only: bool("false") is True, so text would turn a
+    # term on (or remove it) when it said the opposite.
+    remove, active = body.get("remove", False), body.get("active")
+    if not isinstance(remove, bool) or (not remove and not isinstance(active, bool)):
+        return _refuse('Send {"active": true}, {"active": false} or {"remove": true}.', 400)
     state = _state()
     await state.init_db()
-    if body.get("remove"):
+    if remove:
         done = await state.remove_mention_watch(watch_id)
     else:
-        done = await state.set_mention_watch_active(watch_id, bool(body.get("active")))
+        done = await state.set_mention_watch_active(watch_id, active)
     return {"success": True} if done else _refuse("There is no such term.", 404)
 
 
@@ -2181,9 +2212,12 @@ async def switch_social_playbook(key: str, request: Request):
     from sellbird import social
 
     body = await _json_body(request)
+    active = body.get("active")
+    if not isinstance(active, bool):  # bool("false") is True
+        return _refuse('Send {"active": true} or {"active": false}.', 400)
     state = _state()
     await state.init_db()
-    result = await social.set_active(state, key, bool(body.get("active")))
+    result = await social.set_active(state, key, active)
     return result if result["success"] else JSONResponse(result, status_code=404)
 
 
@@ -2522,10 +2556,24 @@ SUPPRESSIONS_SHOWN = 500
 @app.post("/api/suppressions")
 async def add_suppression_api(request: Request):
     """Never email this address, or anyone at this domain: {"value": "..."}."""
+    from sellbird.gate import do_not_contact_entries
+
     body = await _json_body(request)
-    value = str(body.get("value") or "").strip()
-    if not value or len(value) > 254:
+    raw = str(body.get("value") or "").strip()
+    if not raw or len(raw) > 254:
         return _refuse("Give an email address or a domain.", 400)
+    # What a browser or mail client copies ("mailto:pat@…", "Pat <pat@…>",
+    # "@example.com") reduces to what it names. Stored as typed, each would
+    # read "added" and protect nobody.
+    try:
+        entries = do_not_contact_entries(raw)
+    except ValueError:
+        entries = []
+    if len(entries) > 1:
+        return _refuse("Add one email address or domain at a time.", 400)
+    if not entries:
+        return _refuse("That isn't an email address or a domain.", 400)
+    value = entries[0]
     kind = "address" if "@" in value else "domain"
     state = _state()
     await state.init_db()
@@ -2611,7 +2659,8 @@ async def get_agent():
 
 
 # Sellbird's own workers. Their work is the agent's (the brain thinks for
-# each); "user" and "dashboard" are the person; "agent" is the MCP agent.
+# each); "user", "dashboard" and "you" (what _who() and the inbox routes
+# write) are the person; "agent" is the MCP agent.
 _ENGINE_WORKERS = {
     "scout",
     "writer",
@@ -2623,7 +2672,7 @@ _ENGINE_WORKERS = {
     "sellbird",
     "trainer",
 }
-_YOU = {"user", "dashboard"}
+_YOU = {"user", "dashboard", "you"}
 
 
 def _agent_name() -> str:
@@ -3141,7 +3190,7 @@ async def set_person_deal(prospect_id: str, request: Request):
     if value is not None:
         try:
             value = int(float(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
             return _refuse("value must be a number.", 400)
         if value < 0:
             return _refuse("value can't be negative.", 400)
@@ -3269,7 +3318,7 @@ async def record_prospect_meeting(prospect_id: str, request: Request):
 def _state():
     from sellbird.state import StateManager
 
-    return StateManager(db_path=str(DB_PATH))
+    return StateManager(db_path=str(_db_path()))
 
 
 # What a reviewer needs next to a draft to check its claims against the facts.
@@ -3634,10 +3683,11 @@ def _extra_inboxes_connected() -> bool:
     Sellbird sends from it even while the main mailbox isn't signed in."""
     import sqlite3
 
-    if not Path(DB_PATH).exists():
+    db_path = _db_path()
+    if not db_path.exists():
         return False
     try:
-        with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as db:
             row = db.execute("SELECT 1 FROM mailboxes WHERE state != 'retired' LIMIT 1").fetchone()
     except sqlite3.Error:
         return False  # no table yet: no extra inbox
@@ -3857,7 +3907,7 @@ async def export_prospects(all: bool = False, min_score: int = 0, email_status: 
     from sellbird.export import export_prospects_csv
     from sellbird.state import StateManager
 
-    state = StateManager(db_path=str(DB_PATH))
+    state = StateManager(db_path=str(_db_path()))
     try:
         await state.init_db()
         statuses = [s.strip() for s in email_status.split(",") if s.strip()] or None
@@ -4678,7 +4728,19 @@ async def start_discovery(request: Request):
             queries = _discovery_queries(body, config)
         except ValueError as e:
             return JSONResponse({"success": False, "message": str(e)}, status_code=400)
-        max_spend = float(body.get("max_spend") or 1.0)
+        # The cap is all that stands between a run and the provider's bill, and
+        # NaN or infinity would read as "under the cap" for ever. Left out, it
+        # is $1; 0 means spend nothing (free sources still run).
+        raw_cap = body.get("max_spend")
+        try:
+            max_spend = 1.0 if raw_cap is None or raw_cap == "" else float(raw_cap)
+        except (TypeError, ValueError):
+            max_spend = math.nan
+        if isinstance(raw_cap, bool) or not math.isfinite(max_spend) or max_spend < 0:
+            return JSONResponse(
+                {"success": False, "message": "max_spend must be a dollar amount, 0 or more"},
+                status_code=400,
+            )
 
         state = _state()
         await state.init_db()

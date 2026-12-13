@@ -18,7 +18,8 @@ tracked in the DB so they spread across heartbeat cycles.
 Hardening notes:
 - All outbound HTTP goes through ``_fetch`` which adds timeouts, retries
   with exponential backoff + jitter, rotating user-agents, and detection
-  of rate-limit / block / captcha responses.
+  of rate-limit / block / captcha responses, and refuses every request
+  (redirects too) to a site Sellbird never reads (public_http.never_read_host).
 - Every parse path is defensive: malformed HTML or JSON never crashes a
   cycle, it just yields zero results for that source.
 - Prospects and companies are deduplicated both against the DB and
@@ -39,7 +40,7 @@ from bs4 import BeautifulSoup
 
 from sellbird.brain import Brain
 from sellbird.collectors import people as people_mod
-from sellbird.collectors.discover import site_name_from_html
+from sellbird.collectors.discover import never_read, site_name_from_html
 from sellbird.collectors.profile import _reads_like_title, fold_accents, looks_like_challenge
 from sellbird.config import EnvConfig, SellbirdConfig, live_do_not_contact
 from sellbird.gate import do_not_contact_domain_match
@@ -186,6 +187,17 @@ class _SiteRead(TypedDict):
     challenged: bool  # answered with a bot challenge instead of a page
     fetches: int  # requests charged to MAX_SITE_FETCHES
     addresses: NotRequired[list[str]]  # addresses the pages publish
+
+
+class _NeverRead(Exception):
+    """A request to a site whose terms forbid scraping (discover.never_read)."""
+
+
+async def _refuse_never_read(request: httpx.Request) -> None:
+    """Runs before every request Scout sends, each redirect included, so no
+    search result, directory link or redirect can lead Scout to read one."""
+    if never_read(request.url.host):
+        raise _NeverRead(request.url.host)
 
 
 class Scout:
@@ -385,12 +397,16 @@ class Scout:
         for attempt in range(retries):
             try:
                 async with public_http_client(timeout=timeout) as client:
+                    client.event_hooks["request"].append(_refuse_never_read)
                     resp = await client.request(
                         method,
                         url,
                         json=json_body,
                         headers=self._headers(headers),
                     )
+            except _NeverRead as e:
+                logger.debug(f"Fetch refused: Sellbird never reads {e} ({url[:80]})")
+                return None
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 logger.debug(f"Fetch transport error ({url[:80]}): {e}")
                 resp = None
@@ -698,13 +714,17 @@ class Scout:
                 continue
             if await hunter_searches_remaining(self.state) <= 0:
                 break
+            # Hunter is asked about a domain once. A miss leaves the company
+            # to the free read of its own site, and whether or not that read
+            # marks it checked, the next cycle doesn't pay for it again.
+            asked = f"hunter_people_asked:{domain.lower()}"
+            if await self.state.get_setting(asked):
+                continue
             await record_hunter_search(self.state)
+            await self.state.increment_setting(asked)
             people = await hunter_domain_people(domain, api_key)
-            try:
-                await self.state.mark_prospects_checked(company["id"])
-            except Exception as e:
-                logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
 
+            found = 0
             for person in people or []:
                 if not isinstance(person, dict):
                     continue
@@ -739,13 +759,25 @@ class Scout:
 
                 await self.state.add_prospect(prospect)
                 self._remember_prospect(prospect)
+                found += 1
                 count += 1
                 logger.info(
                     f"Scout: Added {prospect.full_name()} ({prospect.title}) "
                     f"at {prospect.company} [hunter]"
                 )
                 if count >= MAX_PROSPECTS_PER_CYCLE:
-                    return count
+                    break
+
+            # Only a find marks the company checked. After a miss the free
+            # read of its own site (the backfill, next in run()) still gets
+            # it, and marks it; marked here, it would wait two weeks.
+            if found:
+                try:
+                    await self.state.mark_prospects_checked(company["id"])
+                except Exception as e:
+                    logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
+            if count >= MAX_PROSPECTS_PER_CYCLE:
+                return count
 
         return count
 
@@ -1360,8 +1392,15 @@ Respond ONLY with the JSON array."""
                         score = contacts[idx].score
                     contacts[idx].score = max(1, min(100, score))
                     note = item.get("personalization", "")
-                    if isinstance(note, str):
-                        contacts[idx].personalization_notes = note.strip()[:500]
+                    if isinstance(note, str) and note.strip():
+                        # Claude's angle follows the facts Scout found (the
+                        # signal note), never replaces them: the Writer needs
+                        # something true and current to reference.
+                        facts = contacts[idx].personalization_notes
+                        angle = note.strip()
+                        contacts[idx].personalization_notes = (
+                            f"{facts}. {angle}" if facts else angle
+                        )[:500]
         else:
             logger.warning("Scout: Claude scoring failed, using heuristic scores.")
 
@@ -2152,6 +2191,8 @@ Respond ONLY with the JSON array."""
     async def _scrape_hiring_signals(self, domain: str) -> list[str]:
         """Scan the company's careers page for open roles matching our
         signal keywords. Returns matched role titles (deduped, capped)."""
+        from sellbird.collectors.ats import Posting, matching_roles
+
         keywords = self._signal_role_keywords()
         if not keywords:
             return []
@@ -2174,10 +2215,11 @@ Respond ONLY with the JSON array."""
                 text = re.sub(r"\s+", " ", el.get_text()).strip()
                 if not (4 <= len(text) <= 80):
                     continue
-                low = text.lower()
-                if not any(k in low for k in keywords):
+                # Whole words, as the ATS feeds are matched: an Owner opening
+                # is not a Homeowner Consultant, and COO is not a Line Cook.
+                if not matching_roles([Posting(title=text)], keywords):
                     continue
-                key = low[:60]
+                key = text.lower()[:60]
                 if key in seen:
                     continue
                 seen.add(key)
@@ -2316,7 +2358,11 @@ Respond ONLY with the JSON array."""
             "cults3d.com",
             "grabcad.com",
         }
-        if domain in noise:
+        # The sites Sellbird never reads as well (YC's and the accelerators',
+        # PitchBook and the rest). Not discovery's is_junk: its filters are
+        # its own, and drop hospitals and medical centers, vet clinics
+        # among them, which are typical prospects.
+        if domain in noise or never_read(domain):
             return True
         return any(domain == n or domain.endswith(f".{n}") for n in noise)
 
@@ -2410,14 +2456,15 @@ Respond ONLY with the JSON array."""
 
         Prefers the snippet (real cased names) and falls back to the URL slug.
         """
-        # 1) Snippet often starts with "First Last - Title at Company".
+        # 1) Snippet often starts with "First Last - Title at Company". Only
+        # a part that reads as a person's name counts: LinkedIn's own
+        # boilerplate ("Experienced Owner with a demonstrated history...")
+        # also starts with two capitalised words.
         if snippet:
-            name_match = re.match(r"^\s*([A-Z][a-z]+)\s+([A-Z][a-z'\-]+)", snippet.strip())
-            if name_match:
-                return {
-                    "first_name": name_match.group(1),
-                    "last_name": name_match.group(2),
-                }
+            head = re.split(r"\s+[-–—|·]\s+", snippet.strip(), maxsplit=1)[0]
+            split = people_mod.split_person_name(head)
+            if split:
+                return {"first_name": split[0], "last_name": split[1]}
 
         # 2) Fall back to the URL slug.
         match = re.search(r"/in/([\w][\w-]+)", url)

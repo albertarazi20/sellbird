@@ -76,6 +76,9 @@ class Check:
     status: str
     detail: str
     unknown: bool = False  # the lookup itself failed: no verdict either way
+    # What is wrong, for how_to_fix. The detail can quote the record, so the
+    # fix is never read from the detail's words.
+    problem: str = ""
 
 
 DOMAIN_RE = re.compile(
@@ -130,15 +133,23 @@ def check_spf(domain: str) -> Check:
     except LookupFailed as e:
         return _unknown("SPF", e)
     if not records:
-        return Check("SPF", FAIL, "No SPF record. Add the TXT record your mail provider gives you.")
+        return Check(
+            "SPF",
+            FAIL,
+            "No SPF record. Add the TXT record your mail provider gives you.",
+            problem="missing",
+        )
     if len(records) > 1:
         return Check(
-            "SPF", FAIL, f"{len(records)} SPF records - receivers treat that as no SPF. Merge them."
+            "SPF",
+            FAIL,
+            f"{len(records)} SPF records - receivers treat that as no SPF. Merge them.",
+            problem="several",
         )
     spf = records[0]
     terms = spf.lower().split()
     if "+all" in terms or "all" in terms:
-        return Check("SPF", FAIL, f"'+all' lets anyone send as you: {spf}")
+        return Check("SPF", FAIL, f"'+all' lets anyone send as you: {spf}", problem="anyone")
     lookups = sum(
         t.lstrip("+-~?").split(":")[0].split("=")[0].split("/")[0]
         in ("include", "a", "mx", "ptr", "exists", "redirect")
@@ -146,11 +157,23 @@ def check_spf(domain: str) -> Check:
     )
     if lookups > 10:
         # Top-level terms only; includes add their own lookups on top.
-        return Check("SPF", FAIL, f"{lookups} DNS lookups (limit is 10) - SPF will permerror.")
+        return Check(
+            "SPF",
+            FAIL,
+            f"{lookups} DNS lookups (limit is 10) - SPF will permerror.",
+            problem="lookups",
+        )
     if "?all" in terms:
-        return Check("SPF", WARN, f"'?all' is neutral; use '~all' or '-all': {spf}")
+        return Check(
+            "SPF", WARN, f"'?all' is neutral; use '~all' or '-all': {spf}", problem="ending"
+        )
     if not any(t.lstrip("+-~?") == "all" or t.startswith("redirect=") for t in terms):
-        return Check("SPF", WARN, f"No 'all' at the end, so it ends neutral; add '~all': {spf}")
+        return Check(
+            "SPF",
+            WARN,
+            f"No 'all' at the end, so it ends neutral; add '~all': {spf}",
+            problem="ending",
+        )
     return Check("SPF", OK, spf)
 
 
@@ -165,10 +188,14 @@ def check_dmarc(domain: str) -> Check:
             FAIL,
             "No DMARC record. Gmail and Yahoo require one for bulk senders. "
             f'Start with TXT _dmarc.{domain} = "v=DMARC1; p=none; rua=mailto:you@{domain}"',
+            problem="missing",
         )
     if len(records) > 1:
         return Check(
-            "DMARC", FAIL, f"{len(records)} DMARC records - receivers ignore them all. Keep one."
+            "DMARC",
+            FAIL,
+            f"{len(records)} DMARC records - receivers ignore them all. Keep one.",
+            problem="several",
         )
     tags = {
         k.strip().lower(): v
@@ -176,13 +203,19 @@ def check_dmarc(domain: str) -> Check:
     }
     policy = tags.get("p", "").strip().lower()
     if not policy:
-        return Check("DMARC", WARN, f"No p= policy tag - add p=none to start: {records[0]}")
+        return Check(
+            "DMARC",
+            WARN,
+            f"No p= policy tag - add p=none to start: {records[0]}",
+            problem="no_policy",
+        )
     if policy == "none":
         return Check(
             "DMARC",
             WARN,
             f"p=none (monitoring only) - fine while warming; "
             f"move to quarantine once reports look clean. {records[0]}",
+            problem="monitoring",
         )
     return Check("DMARC", OK, records[0])
 
@@ -213,27 +246,26 @@ def how_to_fix(check: Check, domain: str) -> str:
     can be copied into the domain's DNS."""
     if check.status == OK or check.unknown:
         return ""
-    detail = check.detail.lower()
     if check.name == "MX":
         return (
             "Add the MX records your mail provider lists for this domain "
             "(Google Workspace, Microsoft 365 or your host), at your domain provider."
         )
     if check.name == "SPF":
-        if "no spf record" in detail:
+        if check.problem == "missing":
             return (
                 f"Add one TXT record on {domain} that names your mail provider. "
                 "Google Workspace: v=spf1 include:_spf.google.com ~all. "
                 "Microsoft 365: v=spf1 include:spf.protection.outlook.com ~all."
             )
-        if "spf records" in detail:
+        if check.problem == "several":
             return (
                 "Keep one SPF record: put every include in "
                 "a single v=spf1 line and delete the others."
             )
-        if "+all" in detail:
+        if check.problem == "anyone":
             return "Change the ending of the SPF record to ~all."
-        if "lookups" in detail:
+        if check.problem == "lookups":
             return "Remove the includes for services that no longer send mail for this domain."
         return "End the SPF record with ~all."
     if check.name == "DKIM":
@@ -242,14 +274,14 @@ def how_to_fix(check: Check, domain: str) -> str:
             "it shows you. If it uses its own selector, set channels.email.warmup.dkim_selector."
         )
     if check.name == "DMARC":
-        if "no dmarc record" in detail:
+        if check.problem == "missing":
             return (
                 f"Add a TXT record at _dmarc.{domain} with: "
                 f"v=DMARC1; p=none; rua=mailto:dmarc@{domain}"
             )
-        if "dmarc records" in detail:
+        if check.problem == "several":
             return f"Keep one TXT record at _dmarc.{domain} and delete the others."
-        if "no p=" in detail:
+        if check.problem == "no_policy":
             return "Add p=none to the DMARC record."
         return "Nothing to do while warming. Later, change p=none to p=quarantine."
     return ""

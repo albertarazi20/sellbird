@@ -21,12 +21,28 @@ import os
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
-API = "https://api.twilio.com/2010-04-01"
+HOST = "https://api.twilio.com"
+API_VERSION = "/2010-04-01"
 TIMEOUT_SECONDS = 15.0
+# Pages of inbound texts read per look (``limit`` texts each). A longer list
+# is read over several looks: the look stops here and says where the next one
+# carries on (InboundBacklog), so no list is too long to finish, and the texts
+# past the stop, a STOP among them, are never skipped.
+MAX_INBOUND_PAGES = 20
 
 
 class TwilioError(Exception):
     """Twilio refused, or could not be reached. The message is safe to show."""
+
+
+class InboundBacklog(TwilioError):
+    """More inbound texts than one look reads. ``messages`` are the ones read
+    (the newest, oldest first); ``next_page`` is where the next look carries on."""
+
+    def __init__(self, messages: list[dict], next_page: str):
+        super().__init__(f"more than {MAX_INBOUND_PAGES} pages of texts to read")
+        self.messages = messages
+        self.next_page = next_page
 
 
 class TwilioClient:
@@ -58,10 +74,15 @@ class TwilioClient:
             http=http,
         )
 
+    def _path(self, name: str) -> str:
+        return f"{API_VERSION}/Accounts/{self.account_sid}/{name}"
+
     async def _request(self, method: str, path: str, **kwargs) -> dict:
+        return await self._request_url(method, HOST + self._path(path), **kwargs)
+
+    async def _request_url(self, method: str, url: str, **kwargs) -> dict:
         import httpx
 
-        url = f"{API}/Accounts/{self.account_sid}/{path}"
         try:
             if self._http is not None:
                 response = await self._http.request(method, url, auth=self._auth, **kwargs)
@@ -91,32 +112,66 @@ class TwilioClient:
         data = await self._request("POST", "Messages.json", data=form)
         return {"sid": str(data.get("sid") or ""), "status": str(data.get("status") or "queued")}
 
-    async def inbound_since(self, since: datetime | None = None, limit: int = 50) -> list[dict]:
-        """Texts people sent to your number, oldest first: {"sid", "from", "body", "at"}."""
-        params = {"PageSize": str(limit)}
-        if self.from_number:
-            params["To"] = self.from_number
-        if since is not None:
-            params["DateSent>"] = since.strftime("%Y-%m-%d")
-        data = await self._request("GET", "Messages.json", params=params)
-        out = []
-        for m in data.get("messages") or []:
-            if not str(m.get("direction") or "").startswith("inbound"):
-                continue
-            try:
-                at = parsedate_to_datetime(m.get("date_sent") or m.get("date_created") or "")
-                at = at.astimezone(UTC).replace(tzinfo=None)
-            except (TypeError, ValueError):
-                at = datetime.now(UTC).replace(tzinfo=None)
-            out.append(
-                {
-                    "sid": str(m.get("sid") or ""),
-                    "from": str(m.get("from") or ""),
-                    "body": str(m.get("body") or ""),
-                    "at": at.isoformat(),
-                }
-            )
-        return sorted(out, key=lambda m: m["at"])
+    async def inbound_since(
+        self, since: datetime | None = None, limit: int = 50, *, carry_on_from: str = ""
+    ) -> list[dict]:
+        """Texts people sent to your number, oldest first: {"sid", "from", "body", "at"}.
+        Every page is read (``limit`` is only the page size), following
+        Twilio's next_page_uri: it lists newest first, so the older texts,
+        a STOP among them, are on the later pages. After MAX_INBOUND_PAGES it
+        raises InboundBacklog with the texts read and where to carry on; pass
+        that as ``carry_on_from`` to read the rest. Any other failure raises
+        TwilioError rather than return part of the list."""
+        own_list = self._path("Messages.json") + "?"
+        if carry_on_from:
+            if not carry_on_from.startswith(own_list):
+                raise TwilioError("the next page of texts to read points somewhere unexpected")
+            data = await self._request_url("GET", HOST + carry_on_from)
+        else:
+            params = {"PageSize": str(limit)}
+            if self.from_number:
+                params["To"] = self.from_number
+            if since is not None:
+                params["DateSent>"] = since.strftime("%Y-%m-%d")
+            data = await self._request("GET", "Messages.json", params=params)
+        listed: list[dict] = []
+        for page in range(1, MAX_INBOUND_PAGES + 1):
+            messages = data.get("messages")
+            if not isinstance(messages, list):
+                raise TwilioError(f"Twilio's page {page} of texts has no message list")
+            listed.extend(m for m in messages if isinstance(m, dict))
+            next_uri = str(data.get("next_page_uri") or "")
+            if not next_uri:
+                break
+            # Only ever this account's own message list, on Twilio's host.
+            if not next_uri.startswith(own_list):
+                raise TwilioError("Twilio's next page of texts points somewhere unexpected")
+            if page == MAX_INBOUND_PAGES:
+                raise InboundBacklog(_inbound(listed), next_uri)
+            data = await self._request_url("GET", HOST + next_uri)
+        return _inbound(listed)
+
+
+def _inbound(listed: list[dict]) -> list[dict]:
+    """The texts people sent, from Twilio's listed messages, oldest first."""
+    out = []
+    for m in listed:
+        if not str(m.get("direction") or "").startswith("inbound"):
+            continue
+        try:
+            at = parsedate_to_datetime(m.get("date_sent") or m.get("date_created") or "")
+            at = at.astimezone(UTC).replace(tzinfo=None)
+        except (TypeError, ValueError):
+            at = datetime.now(UTC).replace(tzinfo=None)
+        out.append(
+            {
+                "sid": str(m.get("sid") or ""),
+                "from": str(m.get("from") or ""),
+                "body": str(m.get("body") or ""),
+                "at": at.isoformat(),
+            }
+        )
+    return sorted(out, key=lambda m: m["at"])
 
 
 def connection_problem(env=os.environ) -> str:

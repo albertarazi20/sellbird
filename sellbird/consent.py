@@ -139,15 +139,23 @@ async def check(
     if not number:
         return Decision(False, NO_NUMBER, "there is no valid phone number for them")
 
+    # The person named, and everyone in People this number belongs to: a text
+    # drafted by number alone still reaches whoever answers it, and a shared
+    # line (an office, a home) is not texted if anyone on it opted out.
     zone = ""
-    if prospect_id:
-        person = await state.get_prospect(prospect_id)
-        if person is not None:
-            if person.status == "opted_out":
-                return Decision(
-                    False, OPTED_OUT, "they opted out, so nothing more goes to them on any channel"
-                )
-            zone = person.timezone or ""
+    people = [prospect_id] if prospect_id else []
+    for owner in await state.prospect_ids_for_phone(number):
+        if owner not in people:
+            people.append(owner)
+    for person_id in people:
+        person = await state.get_prospect(person_id)
+        if person is None:
+            continue
+        if person.status == "opted_out":
+            return Decision(
+                False, OPTED_OUT, "they opted out, so nothing more goes to them on any channel"
+            )
+        zone = zone or person.timezone or ""
     blocked = await state.phone_blocked(number)
     if blocked:
         why = (

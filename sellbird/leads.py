@@ -45,6 +45,12 @@ def _clean(value, limit: int = 200) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", str(value or "")).strip()[:limit]
 
 
+def _one_line(value, limit: int = 200) -> str:
+    """A name, company or title a stranger typed: every line break becomes a
+    space, so "Dana\nWhitfield" can't become a first name with a line in it."""
+    return " ".join(str(value or "").split())[:limit]
+
+
 def _now() -> str:
     return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
@@ -87,7 +93,7 @@ async def add_lead(
     """Record one lead and its person. Returns ``success``, the ``lead_id``,
     the ``prospect_id``, whether the person is new, and a plain ``message``."""
     email = _clean(email).lower()
-    name, company, title = _clean(name, 120), _clean(company), _clean(title)
+    name, company, title = _one_line(name, 120), _one_line(company), _one_line(title)
     message = str(message or "").strip()[:MAX_MESSAGE]
     country = getattr(getattr(config, "texting", None), "default_country_code", "1")
     number = consent.normalise_phone(phone, country)
@@ -116,27 +122,25 @@ async def add_lead(
     elif not email:
         note = NO_ADDRESS_NOTE
 
+    new_person = None
     if not known and not blocked:
         first, _, last = name.partition(" ")
-        prospect_id = await state.add_prospect(
-            Prospect(
-                first_name=first,
-                last_name=last.strip(),
-                email=email,
-                email_status="guess",
-                phone=number,
-                title=title,
-                company=company,
-                source=source,
-                source_url=_clean(source_url, 500),
-            ),
-            lead_source=source,
+        new_person = Prospect(
+            first_name=first,
+            last_name=last.strip(),
+            email=email,
+            email_status="guess",
+            phone=number,
+            title=title,
+            company=company,
+            source=source,
+            source_url=_clean(source_url, 500),
         )
-    elif known and not blocked:
-        # They came to you: cold follow-ups queued for them are now wrong.
-        await state.cancel_pending_outbox_for_prospect(prospect_id)
-        await state.update_prospect_status(prospect_id, "replied")
-
+    # One write: the lead, and a new person added and linked, or the cold
+    # follow-ups of someone known stopped (they came to you). A repeated
+    # notification changes nothing, since its answer may be waiting; and a
+    # write that fails leaves nothing, so the same notification read again
+    # is recorded in full rather than taken for a duplicate.
     lead_id = await state.add_lead(
         prospect_id=prospect_id,
         source=source,
@@ -151,9 +155,14 @@ async def add_lead(
         note=note,
         mailbox_id=mailbox_id,
         dedup_key=dedup_key,
+        new_person=new_person,
+        came_to_you=known and not blocked,
     )
     if lead_id is None:
         return {"success": True, "duplicate": True, "message": "That lead was already recorded."}
+    if new_person is not None:
+        prospect_id = new_person.id
+
     await state.log_action(
         "lead_added",
         "agent" if via == "agent" else "handler" if via == "form_email" else "user",
@@ -201,7 +210,8 @@ async def queue_answer(
 ) -> dict:
     """Put a first answer to this lead in the Outbox. It waits for approval:
     always by default, or as your sending mode says when
-    ``inbound.answers_wait_for_approval`` is false."""
+    ``inbound.answers_wait_for_approval`` is false. One your agent drafts
+    (``by="agent"``) always waits."""
     lead = await state.get_lead(lead_id)
     if lead is None:
         return {"success": False, "message": "There is no such lead."}
@@ -248,8 +258,12 @@ async def queue_answer(
         )
     inbound = getattr(config, "inbound", None)
     email_cfg = getattr(getattr(config, "channels", None), "email", None)
-    waits = getattr(inbound, "answers_wait_for_approval", True) or getattr(
-        email_cfg, "require_approval", True
+    # Your agent drafts but never sends: its answer waits whatever the
+    # sending mode. Only answers Sellbird or you draft can follow autopilot.
+    waits = (
+        by == "agent"
+        or getattr(inbound, "answers_wait_for_approval", True)
+        or getattr(email_cfg, "require_approval", True)
     )
     outbox_id = await state.add_outbox_item(
         prospect_id=lead["prospect_id"],

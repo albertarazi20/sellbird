@@ -33,6 +33,7 @@ from sellbird.mailboxes import (
     load_inboxes,
 )
 from sellbird.secrets import SecretStore, SecretStoreUnavailable
+from sellbird.workspace_home import current_home
 
 logger = logging.getLogger("sellbird.inbox_routes")
 
@@ -45,9 +46,9 @@ def _refuse(message: str, code: int = 400):
 
 
 def _store() -> MailboxStore:
-    from sellbird import dashboard
-
-    return MailboxStore(db_path=str(dashboard.DB_PATH))
+    # The request's home (see dashboard.build_app); the dashboard's DB_PATH
+    # when there is none.
+    return MailboxStore(db_path=str(current_home().db_path))
 
 
 def _secrets() -> SecretStore:
@@ -159,7 +160,10 @@ async def pause_inbox(mailbox_id: str, request: Request):
             404,
         )
     principal = getattr(request.state, "principal", "user")
-    reason = ((await _body(request)).get("reason") or "").strip()[:200]
+    reason = (await _body(request)).get("reason")
+    if reason is not None and not isinstance(reason, str):
+        return _refuse("A reason is text, or leave it out.")
+    reason = (reason or "").strip()[:200]
     reason = reason or ("paused by your coding agent" if principal == "agent" else "paused by you")
     await store.set_pause(row["id"], reason)
     await store.log_action(
@@ -171,7 +175,15 @@ async def pause_inbox(mailbox_id: str, request: Request):
 
 
 @router.post("/api/inboxes/{mailbox_id}/resume")
-async def resume_inbox(mailbox_id: str):
+async def resume_inbox(mailbox_id: str, request: Request):
+    from sellbird.dashboard import _yours_alone
+
+    # Resuming sending answers only your own dashboard sign-in, never a
+    # browser pane your agent opened (docs/agent-app.md). So the log line
+    # below is always yours.
+    refused = _yours_alone(request)
+    if refused:
+        return refused
     store = _store()
     await store.init_db()
     row = await _row(store, mailbox_id)

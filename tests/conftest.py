@@ -84,6 +84,15 @@ def _no_home_seeding(monkeypatch):
     monkeypatch.setattr(sellbird.home, "seed_home", lambda home, source: [])
 
 
+# Hunter keys refused (401) are remembered for the life of the process; each
+# test starts with none, so one test's refused key can't silence another's.
+@pytest.fixture(autouse=True)
+def _no_refused_hunter_keys(monkeypatch):
+    from sellbird.integrations import email_finder
+
+    monkeypatch.setattr(email_finder, "_hunter_refused_keys", set())
+
+
 # ── The database ──
 
 

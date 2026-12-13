@@ -37,6 +37,76 @@ minor versions can still change behaviour.
   and the Writer never ran until the inbox was fixed. A read hold now counts
   as held, like the sending kill switch.
 
+- **Opt-outs reach every channel.** A text drafted by phone number alone now
+  checks everyone in People with that number, so someone who opted out of
+  email isn't texted, even on a shared line. A STOP now replaces a hand-added reason on the
+  blocked-numbers list, so the number can no longer be unblocked by hand.
+  Twilio texts are read page by page, a long list over several cycles, so a
+  STOP among many new texts is no longer skipped. Until a read has finished,
+  approved texts wait with the reason, where before a failed read only
+  logged a warning. The first read goes back 30 days.
+- **No reply or campaign goes out twice, and a failed read holds sending.**
+  Instantly requests that create something are retried only after a rate
+  limit or a connection that never opened, not after a timeout, when
+  Instantly may already have acted. A failed Instantly inbox read now holds
+  sending like the other providers instead of reading as "no new replies". A
+  Microsoft 365 token answer that can't be read fails the send outright
+  instead of recording the email as "may have gone out".
+- **The never-email list protects who you meant.** Pasting
+  `mailto:pat@example.com`, `Pat <pat@example.com>` or `@example.com` on the
+  dashboard or in `sellbird suppressions add` stores the address or domain it
+  names. Anything that isn't exactly one address or domain is refused, where
+  before it was stored and matched nobody.
+- **Address checks no longer turn a hiccup into a fact.** An SMTP 550 counts
+  as refused. A DNS timeout is no longer cached as "this domain has no mail",
+  and a refused Hunter key or rate limit is no longer remembered as "no
+  pattern". ZeroBounce's `do_not_mail` and `abuse` count as invalid. Names
+  with accents (José, Müller, Łukasz) build addresses from plain letters.
+- **Sellbird never reads LinkedIn, Crunchbase, PitchBook, YC or the
+  accelerators' sites, redirects included.** Every request to a public
+  website is checked against one list, so a search result, a directory link
+  or a company site that redirects there can't lead Sellbird to read one.
+- **A discovery spend cap is a hard cap.** Before each query, a run checks
+  that the query's cost still fits under the cap, so a $3 cap can no longer
+  end at $4. A $0 cap on Find businesses means spend nothing (it used to
+  become $1), and a cap that isn't a number of dollars is refused.
+- **Scout keeps what it finds straight.** Careers pages match roles as whole
+  words. A search snippet's headline is no longer stored as the person's
+  name. Claude's note is added to the signal note instead of replacing it. A
+  Hunter lookup that finds nobody no longer marks the company checked before
+  the free site read has looked, and Hunter is still asked about a company's
+  people only once.
+- **Inbound leads.** A repeated form notification no longer cancels the
+  answer waiting for approval. A lead, its person and its event are recorded
+  in one write, so a failure can't leave a lead that is never answered. An
+  answer your agent drafts always waits for you, whatever the sending mode. Line breaks in a typed name, company or
+  title are stored as spaces.
+- **A browser pane can't resume a paused inbox.** Resuming sending answers
+  only your own dashboard sign-in, as `docs/agent-app.md` already said.
+- **Dashboard input is checked.** Turning a watched term or a social playbook
+  on or off takes `true` or `false` only (the text `"false"` turned it on). A
+  setting with a hidden line break (U+2028, a vertical tab) can no longer add
+  a second line to `.env`. A refused company save no longer leaves a new
+  `sellbird.local.yaml` behind. A deal value of `inf` or a pause reason that
+  isn't text gets a clear error instead of a server error. Your own actions
+  on the Inboxes page count as yours in Your agent's report.
+- **An app from `build_app` uses each request's own database throughout.** The
+  agent switch, People queries and a few other reads used the default
+  database instead of the request's home.
+- **The database can't be left half-written.** A booking (the meeting, the
+  stage, its events and the log line) is one write. Each schema upgrade and
+  its version number commit together and roll back together, so an
+  interrupted upgrade can't leave the database half-changed, and two starts
+  at once (the dashboard and `sellbird run` after an update) upgrade it once.
+- **Smaller fixes.** Chat cards: no double slash in a card's link, a lead's
+  name with a line break can't add lines to a card, and "1 thing is
+  waiting". A model answer that is a list of objects is read as the list. An
+  unreadable Claude credentials file no longer stops the quota gauge. SPF and
+  DMARC fix advice follows the problem found, not words quoted in the record.
+  WooCommerce is detected by its plugin's files and Salesforce by its own
+  hosts, not by a word on the page. A LinkedIn security checkpoint whose
+  address mentions the feed no longer counts as signed in.
+
 ## [0.5.0] - 2026-11-24
 
 **Your sales team, inside your agent.** Sellbird now lives where you already

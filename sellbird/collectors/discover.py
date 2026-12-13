@@ -35,6 +35,7 @@ from urllib.parse import urlparse
 import httpx
 
 from sellbird.models import Company
+from sellbird.public_http import never_read_host
 from sellbird.recommended import link as recommended_link
 from sellbird.recommended import tag_for_url
 
@@ -283,10 +284,16 @@ def business_name(title: str, domain: str) -> str:
     return name_from_domain(domain) if stem else title
 
 
+def never_read(url_or_domain: str) -> bool:
+    """True for a site whose terms forbid scraping (public_http.never_read_host)."""
+    host = normalize_domain(url_or_domain)
+    return bool(host) and never_read_host(host)
+
+
 def is_junk(domain: str, name: str = "") -> bool:
     """True when this row would pollute the database rather than fill it."""
     if domain:
-        if any(p.search(domain) for p in JUNK_DOMAIN_PATTERNS):
+        if never_read(domain) or any(p.search(domain) for p in JUNK_DOMAIN_PATTERNS):
             return True
         # A bare TLD or an IP address is never a business we can profile.
         if "." not in domain or re.fullmatch(r"[\d.]+", domain):
@@ -2019,6 +2026,13 @@ async def run_discovery(
     if dry_run:
         return report
 
+    # A cap that is not a number caps nothing: every comparison with NaN is
+    # false, and infinity is no cap at all.
+    if not math.isfinite(max_spend):
+        report.errors.append(f"the spend cap must be a dollar amount, not {max_spend}")
+        report.stopped = "no spend cap"
+        return report
+
     env = load_env().model_dump()
     missing = provider.missing_keys(env)
     if missing:
@@ -2065,6 +2079,7 @@ async def run_discovery(
     best_ranks: dict[tuple[str, str], tuple] = {}
     company_ids: dict[str, str] = {}
     ranked_in_run: dict[tuple[str, str], set[str]] = {}
+    priciest = 0.0  # the most one query has really cost in this run
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
             for i, query in enumerate(queries):
@@ -2073,7 +2088,13 @@ async def run_discovery(
                 if await state.get_setting("discovery_paused"):
                     report.stopped = "paused"
                     break
-                if report.actual_cost > max_spend:
+                # The cap is hard: a query starts only if what it may cost
+                # still fits under it. That is its estimate, or what the
+                # priciest query so far really cost when that is more, since
+                # an estimate can run low. At the cap only a free query runs.
+                # (The 1e-9 absorbs float rounding in the sums.)
+                may_cost = max(provider.estimate([query]), priciest)
+                if report.actual_cost + may_cost > max_spend + 1e-9:
                     report.stopped = "budget reached"
                     break
                 if i and provider.key == "osm":
@@ -2101,6 +2122,7 @@ async def run_discovery(
                     continue
                 finally:
                     report.actual_cost += provider.last_cost
+                    priciest = max(priciest, provider.last_cost)
 
                 if provider.last_error:
                     report.errors.append(f"{query.keyword()}: {provider.last_error}")

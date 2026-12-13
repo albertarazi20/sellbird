@@ -16,6 +16,12 @@ MAX_RETRIES = 4
 BACKOFF_BASE = 1.0  # seconds
 BACKOFF_CAP = 30.0
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+# A POST acts (sends a reply, creates a campaign, adds leads), so it is only
+# repeated when Instantly never saw it: a 429, or a connection never made.
+# After a read timeout or a 5xx it may already have acted, and a repeat
+# would send a reply twice or create a second campaign.
+POST_RETRYABLE_STATUS = {429}
+NEVER_SENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 # Explicit timeouts: connect / read / write / pool
 TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
@@ -61,6 +67,8 @@ class InstantlyClient:
             return None
 
         url = f"{BASE_URL}/{endpoint.lstrip('/')}"
+        acts = method.upper() == "POST"
+        retryable_status = POST_RETRYABLE_STATUS if acts else RETRYABLE_STATUS
 
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             for attempt in range(MAX_RETRIES + 1):
@@ -69,8 +77,9 @@ class InstantlyClient:
                         method, url, headers=self.headers, json=data, params=params
                     )
                 except httpx.HTTPError as e:
-                    # Network/timeout errors are retryable.
-                    if attempt < MAX_RETRIES:
+                    # Network/timeout errors are retryable, but a POST only
+                    # when the connection was never made.
+                    if attempt < MAX_RETRIES and (not acts or isinstance(e, NEVER_SENT_ERRORS)):
                         delay = self._retry_delay(attempt, None)
                         logger.warning(
                             f"Instantly request error ({method} {endpoint}): "
@@ -80,12 +89,13 @@ class InstantlyClient:
                         await asyncio.sleep(delay)
                         continue
                     logger.error(
-                        f"Instantly request failed after {MAX_RETRIES} retries "
+                        f"Instantly request failed after {attempt} retries "
                         f"({method} {endpoint}): {self._redact(str(e))}"
+                        + (" It may have reached Instantly, so it isn't repeated." if acts else "")
                     )
                     return None
 
-                if response.status_code in RETRYABLE_STATUS:
+                if response.status_code in retryable_status:
                     if attempt < MAX_RETRIES:
                         delay = self._retry_delay(attempt, response)
                         label = (
@@ -107,7 +117,8 @@ class InstantlyClient:
                     return None
 
                 if response.status_code >= 400:
-                    # Non-retryable client error (400, 401, 403, 404, ...)
+                    # A client error (400, 401, 403, 404, ...), or a server
+                    # error on a POST that may have acted: not repeated.
                     logger.error(
                         f"Instantly API error {response.status_code} on "
                         f"{method} {endpoint}: {self._redact(response.text[:500])}"
@@ -258,10 +269,14 @@ class InstantlyClient:
         )
         return self._extract_items(result)
 
-    async def get_replies(self, campaign_id: str | None = None) -> list:
-        """Get replies, optionally filtered by campaign."""
+    async def get_replies(self, campaign_id: str | None = None) -> list | None:
+        """Get replies, optionally filtered by campaign. None when they
+        couldn't be read (refused, unreachable, garbled): a failed read is
+        never an empty inbox, or sending would go on with replies unread."""
         params = {"campaign_id": campaign_id} if campaign_id else None
         result = await self._request("GET", "/emails/replies", params=params)
+        if result is None:
+            return None
         return self._extract_items(result)
 
     async def send_reply(

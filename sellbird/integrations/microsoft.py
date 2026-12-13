@@ -199,15 +199,26 @@ class MicrosoftProvider(MailProvider):
                     else "Re-run 'sellbird microsoft auth'."
                 )
             )
-        data = resp.json()
-        if data.get("refresh_token"):
-            self._save(
-                {**stored, "refresh_token": data["refresh_token"], "refreshed_at": int(time.time())}
-            )
-        self._access_token = data.get("access_token", "")
-        self._access_expires = time.time() + float(data.get("expires_in", 3600))
-        if not self._access_token:
+        # A garbled answer is a failed refresh, not an exception: one raised
+        # here would escape a send and be recorded as "maybe sent".
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise GraphError("token refresh returned a garbled answer")
+        refresh_token = data.get("refresh_token")
+        if isinstance(refresh_token, str) and refresh_token:
+            self._save({**stored, "refresh_token": refresh_token, "refreshed_at": int(time.time())})
+        token = data.get("access_token")
+        if not isinstance(token, str) or not token:
             raise GraphError("token refresh returned no access token")
+        try:
+            expires_in = float(data.get("expires_in", 3600))
+        except (TypeError, ValueError):
+            raise GraphError("token refresh returned an unreadable expiry") from None
+        self._access_token = token
+        self._access_expires = time.time() + expires_in
         return self._access_token
 
     async def _request(self, method: str, path: str, **kwargs) -> dict:

@@ -41,7 +41,15 @@ FINGERPRINTS: dict[str, list[str]] = {
     "Mailchimp": [r"chimpstatic\.com", r"list-manage\.com/subscribe"],
     "Klaviyo": [r"static\.klaviyo\.com"],
     "ActiveCampaign": [r"trackcmp\.net"],
-    "Salesforce": [r"force\.com", r"salesforce\.com/embeddedservice"],
+    # Salesforce's own hosts: a force.com subdomain, a my.salesforce.com org,
+    # Web-to-Lead forms and chat embeds. Not any host that merely contains
+    # "force.com" ("workforce.community", "airforce.com").
+    "Salesforce": [
+        r"\.force\.com\b",
+        r"\.my\.salesforce\.com\b",
+        r"webto\.salesforce\.com",
+        r"salesforce\.com/embeddedservice",
+    ],
     # Chat / support
     "Intercom": [r"widget\.intercom\.io", r"js\.intercomcdn\.com"],
     "Drift": [r"js\.driftt\.com"],
@@ -54,7 +62,9 @@ FINGERPRINTS: dict[str, list[str]] = {
     "Stripe": [r"js\.stripe\.com"],
     "Typeform": [r"embed\.typeform\.com"],
     # E-commerce (non-Shopify)
-    "WooCommerce": [r"woocommerce", r"wc-ajax"],
+    # The plugin's own files, not the word: a page can mention WooCommerce
+    # without running it.
+    "WooCommerce": [r"wp-content/plugins/woocommerce/", r"wc-ajax"],
     "BigCommerce": [r"cdn\d*\.bigcommerce\.com"],
     # Hosting/infra hints
     "Cloudflare": [r"/cdn-cgi/"],

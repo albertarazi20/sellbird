@@ -19,6 +19,44 @@ class UnsafeURLError(httpx.RequestError):
     """The requested destination is outside the public website boundary."""
 
 
+# Sites whose terms forbid scraping: Y Combinator's sites, the accelerators'
+# sites and directories, Crunchbase, PitchBook and LinkedIn (with its link
+# shortener and asset host). Each domain covers its subdomains, matched on a
+# label boundary, so "linkedin.com" is refused and "linkedin.example.com" is
+# not. Every request this transport sends is checked, redirects included, so
+# no link, listing or redirect can lead Sellbird to read one.
+NEVER_READ_DOMAINS = frozenset(
+    {
+        "ycombinator.com",
+        "workatastartup.com",
+        "startupschool.org",
+        "crunchbase.com",
+        "pitchbook.com",
+        "linkedin.com",
+        "linkedin.cn",
+        "lnkd.in",
+        "licdn.com",
+        "techstars.com",
+        "antler.co",
+        "joinef.com",
+        "southparkcommons.com",
+        "aigrant.com",
+        "aigrant.org",
+        "a16z.com",
+        "pioneer.app",
+        "plugandplaytechcenter.com",
+        "500.co",
+        "neo.com",
+    }
+)
+
+
+def never_read_host(host: str) -> bool:
+    """True for a host on a site Sellbird never reads (NEVER_READ_DOMAINS)."""
+    host = host.rstrip(".").lower()
+    return any(host == d or host.endswith("." + d) for d in NEVER_READ_DOMAINS)
+
+
 _TRANSLATION_NETWORKS = (
     ipaddress.ip_network("64:ff9b::/96"),
     ipaddress.ip_network("64:ff9b:1::/48"),
@@ -80,6 +118,10 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
             or host.rstrip(".").lower().endswith(".localhost")
         ):
             raise UnsafeURLError("Only public HTTP(S) websites are allowed", request=request)
+        if never_read_host(host):
+            raise UnsafeURLError(
+                f"Sellbird never reads {host}: its terms forbid scraping", request=request
+            )
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
         if not 1 <= port <= 65535:
             raise UnsafeURLError("Invalid website port", request=request)

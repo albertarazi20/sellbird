@@ -24,6 +24,7 @@ import logging
 import os
 import random
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -66,8 +67,26 @@ WEAK_SOURCES = DEFAULT_SOURCES + ("site_address_guess", "site_address_guess_afte
 
 
 class HunterUnavailable(Exception):
-    """Hunter couldn't answer right now (timeout, 429, 5xx). Transient: the
-    domain is asked again later, never remembered as having no pattern."""
+    """Hunter couldn't answer right now (timeout, refused key, rate limit,
+    5xx). Transient: the domain is asked again later, never remembered as
+    having no pattern."""
+
+
+# Hunter's answers about the request itself (a malformed or unknown domain):
+# it looked and has nothing, so the domain is remembered like a 200 with no
+# pattern rather than asked again on every lookup.
+HUNTER_NOTHING_FOR_DOMAIN = frozenset({400, 404, 422})
+
+# Keys Hunter refused (401) since Sellbird started. A refused key stays
+# refused, so Hunter isn't asked again, or a search counted against the
+# month, until Sellbird restarts with a new key.
+_hunter_refused_keys: set[str] = set()
+
+
+class MXLookupFailed(Exception):
+    """DNS couldn't answer for the domain right now (timeout, no reachable
+    server). Says nothing about whether it takes mail, so it is never
+    remembered and never makes anyone invalid."""
 
 
 @dataclass
@@ -98,8 +117,17 @@ def _clean_domain(domain: str) -> str:
     return domain
 
 
+# Letters that don't split into a plain letter plus an accent, written the
+# way mail systems usually spell them.
+_PLAIN_LETTERS = str.maketrans({"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d"})
+
+
 def _clean_name_part(value: str) -> str:
-    return re.sub(r"[^a-z]", "", (value or "").lower())
+    """A name as it appears in an address: lower case, accents dropped
+    (Zoé Échantillon -> zoe, echantillon), anything else that isn't a-z
+    removed."""
+    plain = unicodedata.normalize("NFKD", (value or "").lower().translate(_PLAIN_LETTERS))
+    return re.sub(r"[^a-z]", "", plain)
 
 
 def build_email(pattern: str, first: str, last: str, domain: str) -> str:
@@ -159,7 +187,11 @@ def classify_mx(mx_host: str) -> str:
 
 
 async def get_mx_host(domain: str) -> str | None:
-    """Primary MX host for a domain (cached; None on failure)."""
+    """Primary MX host for a domain, or None when it takes no mail (cached).
+
+    Raises MXLookupFailed when DNS couldn't answer: a timeout is not a
+    domain without mail, and isn't remembered as one.
+    """
     domain = _clean_domain(domain)
     if not domain:
         return None
@@ -168,14 +200,17 @@ async def get_mx_host(domain: str) -> str | None:
     try:
         loop = asyncio.get_event_loop()
         answers = await loop.run_in_executor(None, lambda: dns.resolver.resolve(domain, "MX"))
-        records = sorted(answers, key=lambda x: x.preference)
-        mx_host = str(records[0].exchange).rstrip(".") if records else None
-        _mx_cache[domain] = mx_host or None
-        return _mx_cache[domain]
-    except Exception as e:
-        logger.debug(f"MX lookup failed for {domain}: {e}")
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        # DNS answered: no such domain, or no MX record. It takes no mail.
         _mx_cache[domain] = None
         return None
+    except Exception as e:
+        logger.debug(f"MX lookup failed for {domain}: {e}")
+        raise MXLookupFailed(type(e).__name__) from e
+    records = sorted(answers, key=lambda x: x.preference)
+    mx_host = str(records[0].exchange).rstrip(".") if records else None
+    _mx_cache[domain] = mx_host or None
+    return _mx_cache[domain]
 
 
 # ── Pattern derivation ──
@@ -360,10 +395,14 @@ async def _hunter_domain_pattern(domain: str, api_key: str) -> tuple[str, float]
     except httpx.HTTPError as e:
         logger.debug(f"Hunter domain-search failed for {domain}: {_redact(e, api_key)}")
         raise HunterUnavailable(_redact(e, api_key)) from e
-    if resp.status_code == 429 or resp.status_code >= 500:
-        raise HunterUnavailable(f"HTTP {resp.status_code}")
-    if resp.status_code != 200:
+    if resp.status_code in HUNTER_NOTHING_FOR_DOMAIN:
         return None
+    if resp.status_code == 401:
+        _hunter_refused_keys.add(api_key)
+    if resp.status_code != 200:
+        # Anything else (a refused key, the rate or usage limit, an outage)
+        # means Hunter never looked at the domain.
+        raise HunterUnavailable(f"HTTP {resp.status_code}")
     try:
         data = (resp.json() or {}).get("data") or {}
     except ValueError as e:
@@ -525,7 +564,12 @@ async def derive_pattern(
     )
     hunter_tried = source.endswith("_after_hunter")
     key = _hunter_api_key()
-    if key and not hunter_tried and await hunter_searches_remaining(state) > 0:
+    if (
+        key
+        and key not in _hunter_refused_keys
+        and not hunter_tried
+        and await hunter_searches_remaining(state) > 0
+    ):
         await record_hunter_search(state)
         try:
             result = await _hunter_domain_pattern(domain, key)
@@ -608,6 +652,11 @@ async def verify_zerobounce(email: str, api_key: str) -> dict | None:
         return None
     status = str(data.get("status") or "").lower()
     sub = str(data.get("sub_status") or "").lower()
+    if status == "do_not_mail" and sub in ("role_based", "role_based_catch_all", "mx_forward"):
+        # A role mailbox (info@) or mail forwarded to another service:
+        # advice, not a verdict on whether it delivers, so the next verifier
+        # decides. Any other do_not_mail (toxic, a possible trap) is one.
+        status = "unknown"
     return {"status": status, "catch_all": sub == "catch-all" or status == "catch-all"}
 
 
@@ -641,7 +690,10 @@ async def verify_email_smtp(email: str) -> bool | None:
     if "@" not in email:
         return False
     domain = email.rsplit("@", 1)[1]
-    mx_host = await get_mx_host(domain)
+    try:
+        mx_host = await get_mx_host(domain)
+    except MXLookupFailed:
+        return None
     if not mx_host:
         return None
     smtp = aiosmtplib.SMTP(hostname=mx_host, port=25, timeout=10)
@@ -649,7 +701,12 @@ async def verify_email_smtp(email: str) -> bool | None:
         await smtp.connect()
         await smtp.ehlo()
         await smtp.mail("verify@example.com")
-        code, _ = await smtp.rcpt(email)
+        try:
+            code, _ = await smtp.rcpt(email)
+        except aiosmtplib.SMTPRecipientRefused as refused:
+            # aiosmtplib raises for any answer but 250/251, so a refusal
+            # (550) or a "try later" (450) arrives here with its code.
+            code = refused.code
         if code == 250:
             return True
         if code in (550, 551, 553):
@@ -687,7 +744,17 @@ def _status_from_verdict(verdict: dict) -> str | None:
     status = verdict.get("status", "")
     if status in ("valid", "deliverable", "safe"):
         return "verified"
-    if status in ("invalid", "undeliverable", "disabled", "disposable", "spamtrap"):
+    # ZeroBounce's do_not_mail and abuse say never to mail the address: a
+    # verdict, so no other verifier is asked and its "safe" can't override it.
+    if status in (
+        "invalid",
+        "undeliverable",
+        "disabled",
+        "disposable",
+        "spamtrap",
+        "do_not_mail",
+        "abuse",
+    ):
         return "invalid"
     if status in ("catch_all", "catch-all", "accept_all"):
         return "risky"
@@ -770,7 +837,10 @@ async def verify_published_address(email: str, env=None) -> str:
     domain = email.partition("@")[2]
     if not domain:
         return "invalid"
-    mx_host = await get_mx_host(domain)
+    try:
+        mx_host = await get_mx_host(domain)
+    except MXLookupFailed:
+        return "guess"
     if not mx_host:
         return "invalid"
     status, _ = await _verify_candidate(email, classify_mx(mx_host), env)
@@ -812,8 +882,9 @@ async def find_email(
     """Find and honestly grade one email for a person at a company.
 
     Returns an EmailResult whose ``status`` is verified / risky / guess /
-    invalid. When ``verify`` is False (or no verifier is configured), the
-    best pattern guess is returned as ``guess`` — never as verified. A
+    invalid. When ``verify`` is False (or no verifier is configured, or DNS
+    didn't answer), the best pattern guess is returned as ``guess`` — never
+    as verified. Only a domain DNS says has no mail makes it invalid. A
     person's own published address (in ``known_emails``) is used as is,
     and is still graded like any other.
 
@@ -826,13 +897,19 @@ async def find_email(
     if not (first_name and last_name and domain):
         return EmailResult(email="", status="invalid")
 
-    mx_host = await get_mx_host(domain)
-    if not mx_host:
-        # No MX → cannot receive mail at all.
-        guess = build_email(DEFAULT_PATTERN, first_name, last_name, domain)
-        return EmailResult(email=guess, status="invalid", mx_type="none")
-
-    mx_type = classify_mx(mx_host)
+    try:
+        mx_host = await get_mx_host(domain)
+    except MXLookupFailed as e:
+        # DNS didn't answer: nothing is known about the domain's mail, so
+        # no verifier can be chosen. The address stays an honest guess.
+        logger.info(f"Email for {first_name} {last_name}@{domain}: DNS didn't answer ({e})")
+        mx_type, verify = "", False
+    else:
+        if not mx_host:
+            # No MX → cannot receive mail at all.
+            guess = build_email(DEFAULT_PATTERN, first_name, last_name, domain)
+            return EmailResult(email=guess, status="invalid", mx_type="none")
+        mx_type = classify_mx(mx_host)
 
     pattern, source, confidence = await derive_pattern(
         domain,

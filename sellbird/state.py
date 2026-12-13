@@ -10,6 +10,7 @@ upgrade cleanly in place.
 """
 
 import json
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -210,6 +211,20 @@ def _utcnow() -> datetime:
 def _norm(value: str | None) -> str:
     """Normalize an identity key (email/domain) for dedup: strip + lowercase."""
     return (value or "").strip().lower()
+
+
+def _statements(script: str) -> list[str]:
+    """A migration script cut into its statements, to run one at a time inside
+    a transaction (executescript would commit the transaction first). A ';'
+    in a trigger's body, a quoted string or a comment stays where it is."""
+    statements, pending = [], ""
+    for piece in script.split(";"):
+        pending += piece + ";"
+        if sqlite3.complete_statement(pending):
+            if pending.strip(" \t\r\n;"):
+                statements.append(pending)
+            pending = ""
+    return statements
 
 
 # ── Schema migrations ─────────────────────────────────────────────────
@@ -836,14 +851,35 @@ class StateManager:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA synchronous=NORMAL")
 
-            async with db.execute("PRAGMA user_version") as cursor:
-                (version,) = await cursor.fetchone()
-
+            version = await self._schema_version(db)
             for target, script in enumerate(MIGRATIONS, start=1):
-                if version < target:
-                    await db.executescript(script)
-                    await db.execute(f"PRAGMA user_version = {target}")
+                if version >= target:
+                    continue
+                # One transaction per migration, its version number included,
+                # so one that stops halfway (an error, or Sellbird killed
+                # mid-upgrade) leaves no half-added column behind. IMMEDIATE
+                # takes the write lock before the version is read again: the
+                # dashboard and `sellbird run` starting together on an old
+                # database both see it old, and the second to get the lock
+                # must skip what the first just applied.
+                await db.execute("BEGIN IMMEDIATE")
+                try:
+                    version = await self._schema_version(db)
+                    if version < target:
+                        for statement in _statements(script):
+                            await db.execute(statement)
+                        await db.execute(f"PRAGMA user_version = {target}")
+                        version = target
                     await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+    @staticmethod
+    async def _schema_version(db) -> int:
+        async with db.execute("PRAGMA user_version") as cursor:
+            (version,) = await cursor.fetchone()
+        return version
 
     # ── Companies ──
 
@@ -1031,87 +1067,89 @@ class StateManager:
         re-inserted; the existing record's id is returned instead.
         ``lead_source`` is where they came from when it isn't cold outreach
         (a form, a mention): stored and announced in the same write."""
+        async with self._connect() as db:
+            prospect_id = await self._insert_prospect(db, prospect, lead_source=lead_source)
+            await db.commit()
+        return prospect_id
+
+    async def _insert_prospect(self, db, prospect: Prospect, *, lead_source: str = "") -> str:
+        """add_prospect on an open connection, inside the caller's
+        transaction: the caller commits."""
         lead_source = deals.clean_source(lead_source) if lead_source else deals.DEFAULT_SOURCE
         if not prospect.id:
             prospect.id = _new_id()
         prospect.email = _norm(prospect.email)
         prospect.linkedin_url = (prospect.linkedin_url or "").strip()
-        async with self._connect() as db:
-            cursor = await db.execute(
-                """INSERT OR IGNORE INTO prospects
-                   (id, company_id, first_name, last_name, email, email_verified,
-                    email_status, phone, phone_verified, linkedin_url, title,
-                    seniority, department, source, source_url, status, score,
-                    personalization_notes, company, industry, company_size,
-                    created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    prospect.id,
-                    prospect.company_id,
-                    prospect.first_name,
-                    prospect.last_name,
-                    prospect.email,
-                    int(prospect.email_verified),
-                    prospect.email_status,
-                    prospect.phone,
-                    int(prospect.phone_verified),
-                    prospect.linkedin_url,
-                    prospect.title,
-                    prospect.seniority,
-                    prospect.department,
-                    prospect.source,
-                    prospect.source_url,
-                    prospect.status,
-                    prospect.score,
-                    prospect.personalization_notes,
-                    prospect.company,
-                    prospect.industry,
-                    prospect.company_size,
-                    prospect.created_at.isoformat(),
-                    prospect.updated_at.isoformat(),
-                ),
-            )
-            if cursor.rowcount == 1:
-                if lead_source != deals.DEFAULT_SOURCE:
-                    await db.execute(
-                        "UPDATE prospects SET lead_source = ? WHERE id = ?",
-                        (lead_source, prospect.id),
-                    )
-                await self._insert_event(
-                    db,
-                    "lead.created",
-                    {
-                        "person": {
-                            "id": prospect.id,
-                            "email": prospect.email,
-                            "name": " ".join(
-                                x for x in (prospect.first_name, prospect.last_name) if x
-                            ),
-                            "title": prospect.title,
-                            "company": prospect.company,
-                            "stage": "new",
-                            "source": lead_source,
-                        },
-                        "found_via": prospect.source,
-                    },
+        cursor = await db.execute(
+            """INSERT OR IGNORE INTO prospects
+               (id, company_id, first_name, last_name, email, email_verified,
+                email_status, phone, phone_verified, linkedin_url, title,
+                seniority, department, source, source_url, status, score,
+                personalization_notes, company, industry, company_size,
+                created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                prospect.id,
+                prospect.company_id,
+                prospect.first_name,
+                prospect.last_name,
+                prospect.email,
+                int(prospect.email_verified),
+                prospect.email_status,
+                prospect.phone,
+                int(prospect.phone_verified),
+                prospect.linkedin_url,
+                prospect.title,
+                prospect.seniority,
+                prospect.department,
+                prospect.source,
+                prospect.source_url,
+                prospect.status,
+                prospect.score,
+                prospect.personalization_notes,
+                prospect.company,
+                prospect.industry,
+                prospect.company_size,
+                prospect.created_at.isoformat(),
+                prospect.updated_at.isoformat(),
+            ),
+        )
+        if cursor.rowcount == 1:
+            if lead_source != deals.DEFAULT_SOURCE:
+                await db.execute(
+                    "UPDATE prospects SET lead_source = ? WHERE id = ?",
+                    (lead_source, prospect.id),
                 )
-            await db.commit()
-            if cursor.rowcount == 0:
-                # Unique-constraint conflict: resolve to the existing record.
-                for column, value in (
-                    ("email", prospect.email),
-                    ("linkedin_url", prospect.linkedin_url),
-                    ("id", prospect.id),
-                ):
-                    if not value:
-                        continue
-                    async with db.execute(
-                        f"SELECT id FROM prospects WHERE {column} = ?", (value,)
-                    ) as cur:
-                        row = await cur.fetchone()
-                        if row:
-                            prospect.id = row[0]
-                            break
+            await self._insert_event(
+                db,
+                "lead.created",
+                {
+                    "person": {
+                        "id": prospect.id,
+                        "email": prospect.email,
+                        "name": " ".join(x for x in (prospect.first_name, prospect.last_name) if x),
+                        "title": prospect.title,
+                        "company": prospect.company,
+                        "stage": "new",
+                        "source": lead_source,
+                    },
+                    "found_via": prospect.source,
+                },
+            )
+            return prospect.id
+        # Unique-constraint conflict: resolve to the existing record.
+        for column, value in (
+            ("email", prospect.email),
+            ("linkedin_url", prospect.linkedin_url),
+            ("id", prospect.id),
+        ):
+            if not value:
+                continue
+            async with db.execute(f"SELECT id FROM prospects WHERE {column} = ?", (value,)) as cur:
+                row = await cur.fetchone()
+                if row:
+                    prospect.id = row[0]
+                    break
         return prospect.id
 
     async def get_prospect(self, prospect_id: str) -> Prospect | None:
@@ -1139,22 +1177,30 @@ class StateManager:
             await db.commit()
 
     async def update_prospect_status(self, prospect_id: str, status: str):
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            await self._set_status(db, prospect_id, status)
+            await db.commit()
+
+    async def _set_status(self, db, prospect_id: str, status: str) -> None:
+        """update_prospect_status on an open connection with aiosqlite.Row
+        rows, inside the caller's transaction: the caller commits."""
         # An opt-out is permanent: nothing Sellbird does later (a reply, a
         # send, a retry) may move someone off it and back into outreach.
-        async with self._connect() as db:
-            await db.execute(
-                "UPDATE prospects SET status = ?, updated_at = ? "
-                "WHERE id = ? AND status IS NOT 'opted_out' "
-                # A booked meeting outlives a later reply: they stay booked.
-                "AND NOT (status = 'meeting' "
-                "AND ? IN ('new', 'queued', 'contacted', 'replied', 'interested'))",
-                (status, _utcnow().isoformat(), prospect_id, status),
-            )
-            await db.commit()
+        await db.execute(
+            "UPDATE prospects SET status = ?, updated_at = ? "
+            "WHERE id = ? AND status IS NOT 'opted_out' "
+            # A booked meeting outlives a later reply: they stay booked.
+            "AND NOT (status = 'meeting' "
+            "AND ? IN ('new', 'queued', 'contacted', 'replied', 'interested'))",
+            (status, _utcnow().isoformat(), prospect_id, status),
+        )
         # A status that says where they stand moves their stage with it.
         implied = deals.STAGE_FOR_STATUS.get(status)
         if implied:
-            await self.set_stage(prospect_id, implied, reason=f"status: {status}")
+            await self._move_stage(
+                db, prospect_id, implied, by="sellbird", reason=f"status: {status}", manual=False
+            )
 
     # ── Consent, the do-not-contact list for numbers, and texts ──
 
@@ -1214,10 +1260,15 @@ class StateManager:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def block_phone(self, phone: str, reason: str = "manual", source: str = "") -> None:
+        """Put a number on the do-not-text list. A STOP on a number already
+        there replaces how it got there: unblock_phone keeps a STOP, and only
+        the person can undo one."""
         async with self._connect() as db:
             await db.execute(
                 "INSERT INTO phone_blocks (phone, reason, source, created_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(phone) DO NOTHING",
+                "ON CONFLICT(phone) DO UPDATE SET reason = excluded.reason, "
+                "source = excluded.source, created_at = excluded.created_at "
+                "WHERE excluded.reason = 'opted_out' AND phone_blocks.reason != 'opted_out'",
                 (phone, reason, source[:120], _utcnow().isoformat()),
             )
             await db.commit()
@@ -1249,16 +1300,26 @@ class StateManager:
                 return [dict(r) for r in await cursor.fetchall()]
 
     async def prospect_id_for_phone(self, phone: str) -> str:
-        """The person this number belongs to, matched on its last ten digits."""
+        """The person this number belongs to, matched on its last ten digits:
+        the first added, when several people share it."""
+        found = await self.prospect_ids_for_phone(phone)
+        return found[0] if found else ""
+
+    async def prospect_ids_for_phone(self, phone: str) -> list[str]:
+        """Everyone this number belongs to, matched on its last ten digits, in
+        the order they were added. A line can be shared (an office, a home)."""
         tail = "".join(ch for ch in phone if ch.isdigit())[-10:]
         if len(tail) < 7:
-            return ""
+            return []
         async with self._connect() as db:
-            async with db.execute("SELECT id, phone FROM prospects WHERE phone != ''") as cursor:
-                for pid, stored in await cursor.fetchall():
-                    if "".join(ch for ch in (stored or "") if ch.isdigit())[-10:] == tail:
-                        return pid
-        return ""
+            async with db.execute(
+                "SELECT id, phone FROM prospects WHERE phone != '' ORDER BY rowid"
+            ) as cursor:
+                return [
+                    pid
+                    for pid, stored in await cursor.fetchall()
+                    if "".join(ch for ch in (stored or "") if ch.isdigit())[-10:] == tail
+                ]
 
     # ── Leads that came to you (sellbird.leads) ──
 
@@ -1278,10 +1339,22 @@ class StateManager:
         note: str = "",
         mailbox_id: str = "",
         dedup_key: str = "",
+        new_person: Prospect | None = None,
+        came_to_you: bool = False,
     ) -> str | None:
-        """Record one lead. None when this notification was already recorded."""
+        """Record one lead. None when this notification was already recorded,
+        and then nothing at all changes: its answer may be waiting.
+
+        What the lead means for its person is part of the same write, so a
+        lead is never kept without it (a lead with no person is never
+        answered, and the same notification read again would be a duplicate):
+        ``new_person`` is added to People, with ``source`` as where they came
+        from, and linked; ``came_to_you`` stops everything queued for the
+        person already in People (``prospect_id``) and marks them replied.
+        ``new_person.id`` is set to the person linked."""
         lead_id = _new_id()
         async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 "INSERT OR IGNORE INTO leads "
                 "(id, prospect_id, source, via, form_name, email, phone, "
@@ -1305,8 +1378,18 @@ class StateManager:
                     _utcnow().isoformat(),
                 ),
             )
+            if cursor.rowcount != 1:
+                return None
+            if new_person is not None:
+                prospect_id = await self._insert_prospect(db, new_person, lead_source=source)
+                await db.execute(
+                    "UPDATE leads SET prospect_id = ? WHERE id = ?", (prospect_id, lead_id)
+                )
+            elif came_to_you and prospect_id:
+                await self._cancel_pending(db, prospect_id, "stop_on_reply")
+                await self._set_status(db, prospect_id, "replied")
             await db.commit()
-            return lead_id if cursor.rowcount == 1 else None
+        return lead_id
 
     @staticmethod
     def _lead_from_row(row) -> dict:
@@ -1705,12 +1788,18 @@ class StateManager:
         """The person block every event carries."""
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT id, first_name, last_name, email, title, company, stage, lead_source "
-                "FROM prospects WHERE id = ?",
-                (prospect_id,),
-            ) as cursor:
-                row = await cursor.fetchone()
+            return await self._person_for_event(db, prospect_id)
+
+    @staticmethod
+    async def _person_for_event(db, prospect_id: str) -> dict:
+        """person_for_event on an open connection with aiosqlite.Row rows, so
+        it sees the caller's uncommitted writes."""
+        async with db.execute(
+            "SELECT id, first_name, last_name, email, title, company, stage, lead_source "
+            "FROM prospects WHERE id = ?",
+            (prospect_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
         if row is None:
             return {"id": prospect_id}
         return {
@@ -1824,72 +1913,83 @@ class StateManager:
 
         Sellbird's own moves (``manual`` False) only go forward and never
         leave "won" or "lost"; a person, or their agent, may set any stage."""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            change = await self._move_stage(
+                db, prospect_id, stage, by=by, reason=reason, manual=manual
+            )
+            if change is not None:
+                await db.commit()
+        return change
+
+    async def _move_stage(
+        self, db, prospect_id: str, stage: str, *, by: str, reason: str, manual: bool
+    ) -> dict | None:
+        """set_stage on an open connection with aiosqlite.Row rows, inside the
+        caller's transaction: the caller commits."""
         stage = deals.clean_stage(stage)
         if not stage:
             return None
-        async with self._connect() as db:
-            db.row_factory = aiosqlite.Row
-            async with db.execute(
-                "SELECT stage, email, first_name, last_name, company, lead_source "
-                "FROM prospects WHERE id = ?",
-                (prospect_id,),
-            ) as cursor:
-                row = await cursor.fetchone()
-            if row is None:
-                return None
-            current = deals.clean_stage(row["stage"]) or "new"
-            if current == stage:
-                return None
-            if not manual and not deals.automatic_move_allowed(current, stage):
-                return None
-            now = _utcnow().isoformat()
-            await db.execute(
-                "UPDATE prospects SET stage = ?, stage_changed_at = ?, updated_at = ? WHERE id = ?",
-                (stage, now, now, prospect_id),
-            )
-            await db.execute(
-                "INSERT INTO stage_events "
-                "(id, prospect_id, from_stage, to_stage, changed_by, reason) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (_new_id(), prospect_id, current, stage, by, reason[:300]),
-            )
-            await db.execute(
-                "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
-                (
-                    _new_id(),
-                    "stage_change",
-                    "user" if manual else "main",
-                    json.dumps(
-                        {
-                            "prospect_id": prospect_id,
-                            "prospect_email": row["email"],
-                            "from": current,
-                            "to": stage,
-                            "by": by,
-                            "reason": reason[:300],
-                        }
-                    ),
+        async with db.execute(
+            "SELECT stage, email, first_name, last_name, company, lead_source "
+            "FROM prospects WHERE id = ?",
+            (prospect_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        current = deals.clean_stage(row["stage"]) or "new"
+        if current == stage:
+            return None
+        if not manual and not deals.automatic_move_allowed(current, stage):
+            return None
+        now = _utcnow().isoformat()
+        await db.execute(
+            "UPDATE prospects SET stage = ?, stage_changed_at = ?, updated_at = ? WHERE id = ?",
+            (stage, now, now, prospect_id),
+        )
+        await db.execute(
+            "INSERT INTO stage_events "
+            "(id, prospect_id, from_stage, to_stage, changed_by, reason) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (_new_id(), prospect_id, current, stage, by, reason[:300]),
+        )
+        await db.execute(
+            "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
+            (
+                _new_id(),
+                "stage_change",
+                "user" if manual else "main",
+                json.dumps(
+                    {
+                        "prospect_id": prospect_id,
+                        "prospect_email": row["email"],
+                        "from": current,
+                        "to": stage,
+                        "by": by,
+                        "reason": reason[:300],
+                    }
                 ),
-            )
-            await self._insert_event(
-                db,
-                "stage.changed",
-                {
-                    "person": {
-                        "id": prospect_id,
-                        "email": row["email"],
-                        "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
-                        "company": row["company"],
-                        "stage": stage,
-                        "source": row["lead_source"] or deals.DEFAULT_SOURCE,
-                    },
-                    "from": current,
-                    "to": stage,
-                    "by": by,
-                    "reason": reason[:300],
+            ),
+        )
+        await self._insert_event(
+            db,
+            "stage.changed",
+            {
+                "person": {
+                    "id": prospect_id,
+                    "email": row["email"],
+                    "name": " ".join(x for x in (row["first_name"], row["last_name"]) if x),
+                    "company": row["company"],
+                    "stage": stage,
+                    "source": row["lead_source"] or deals.DEFAULT_SOURCE,
                 },
-            )
-            await db.commit()
+                "from": current,
+                "to": stage,
+                "by": by,
+                "reason": reason[:300],
+            },
+        )
         return {
             "prospect_id": prospect_id,
             "email": row["email"],
@@ -2069,47 +2169,67 @@ class StateManager:
                 row = await cursor.fetchone()
         if row is None or row["status"] == "opted_out":
             return None
+        # Stopping what is queued comes first and stands on its own: if what
+        # follows fails, all it leaves behind is emails that won't go out.
+        cancelled = await self.cancel_pending_outbox_for_prospect(
+            prospect_id, reason=MEETING_BOOKED
+        )
+        cancelled += await self.stop_company(prospect_id)
+        # The meeting, the person's status and stage, their events and the log
+        # line are one write (docs/events.md): never a booked meeting that
+        # nothing announced.
         meeting_id = _new_id()
         async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
             await db.execute(
                 "INSERT INTO meetings (id, prospect_id, starts_at, note, recorded_by) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (meeting_id, prospect_id, starts_at or None, note[:500], by),
             )
-            await db.commit()
-        cancelled = await self.cancel_pending_outbox_for_prospect(
-            prospect_id, reason=MEETING_BOOKED
-        )
-        cancelled += await self.stop_company(prospect_id)
-        async with self._connect() as db:
             await db.execute(
                 "UPDATE prospects SET status = 'meeting', updated_at = ? WHERE id = ?",
                 (_utcnow().isoformat(), prospect_id),
             )
+            change = await self._move_stage(
+                db,
+                prospect_id,
+                "meeting_booked",
+                by=by,
+                reason="meeting booked",
+                manual=by != "sellbird",
+            )
+            await self._insert_event(
+                db,
+                "meeting.booked",
+                {
+                    "person": await self._person_for_event(db, prospect_id),
+                    "meeting": {
+                        "id": meeting_id,
+                        "starts_at": starts_at or None,
+                        "note": note[:500],
+                    },
+                    "by": by,
+                    "emails_cancelled": cancelled,
+                },
+            )
+            await db.execute(
+                "INSERT INTO actions (id, action_type, agent, details_json) VALUES (?, ?, ?, ?)",
+                (
+                    _new_id(),
+                    "meeting_booked",
+                    "user" if by != "sellbird" else "handler",
+                    json.dumps(
+                        {
+                            "prospect_id": prospect_id,
+                            "meeting_id": meeting_id,
+                            "starts_at": starts_at or "",
+                            "cancelled": cancelled,
+                            "by": by,
+                        }
+                    ),
+                ),
+            )
             await db.commit()
-        change = await self.set_stage(
-            prospect_id, "meeting_booked", by=by, reason="meeting booked", manual=by != "sellbird"
-        )
-        await self.record_event(
-            "meeting.booked",
-            {
-                "person": await self.person_for_event(prospect_id),
-                "meeting": {"id": meeting_id, "starts_at": starts_at or None, "note": note[:500]},
-                "by": by,
-                "emails_cancelled": cancelled,
-            },
-        )
-        await self.log_action(
-            "meeting_booked",
-            "user" if by != "sellbird" else "handler",
-            {
-                "prospect_id": prospect_id,
-                "meeting_id": meeting_id,
-                "starts_at": starts_at or "",
-                "cancelled": cancelled,
-                "by": by,
-            },
-        )
         return {
             "id": meeting_id,
             "prospect_id": prospect_id,
@@ -2738,13 +2858,19 @@ class StateManager:
     ) -> int:
         """Stop-on-reply: cancel everything queued for a prospect who replied."""
         async with self._connect() as db:
-            cursor = await db.execute(
-                "UPDATE outbox SET status = 'cancelled', error = ?, updated_at = ? "
-                "WHERE prospect_id = ? AND status IN ('pending_review', 'approved')",
-                (reason, _utcnow().isoformat(), prospect_id),
-            )
+            cancelled = await self._cancel_pending(db, prospect_id, reason)
             await db.commit()
-            return cursor.rowcount
+        return cancelled
+
+    @staticmethod
+    async def _cancel_pending(db, prospect_id: str, reason: str) -> int:
+        """cancel_pending_outbox_for_prospect inside the caller's transaction."""
+        cursor = await db.execute(
+            "UPDATE outbox SET status = 'cancelled', error = ?, updated_at = ? "
+            "WHERE prospect_id = ? AND status IN ('pending_review', 'approved')",
+            (reason, _utcnow().isoformat(), prospect_id),
+        )
+        return cursor.rowcount
 
     async def stop_company(self, prospect_id: str) -> int:
         """Someone replied: mark their company as answered and cancel the
@@ -2804,8 +2930,11 @@ class StateManager:
         if reason not in self.SUPPRESSION_REASONS:
             reason = "manual"
         key = self.suppression_key(kind, value)
-        if not key or (kind == "address" and "@" not in key):
-            raise ValueError("not an address or domain")  # also a domain that normalises to nothing
+        local, at, host = key.rpartition("@")
+        if not key or (kind == "address" and not (at and local and "." in host.strip("."))):
+            # Also a domain that normalises to nothing, and "pat@" or "@":
+            # stored, each would match no address and protect nobody.
+            raise ValueError("not an address or domain")
         async with self._connect() as db:
             cursor = await db.execute(
                 "INSERT OR IGNORE INTO suppressions (id, kind, value, reason, source) "
