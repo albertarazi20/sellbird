@@ -4,7 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from sellbird.register import build_register, company_status, to_csv
+from sellbird.register import (
+    build_register,
+    company_status,
+    dialable_phone,
+    in_north_america,
+    to_csv,
+)
 
 CO = {
     "id": "c1",
@@ -148,8 +154,9 @@ def test_cli_writes_the_register(tmp_path, monkeypatch, capsys):
     asyncio.run(StateManager(db_path=str(db)).init_db())
     with sqlite3.connect(db) as c:
         c.execute(
-            "INSERT INTO companies (id, name, domain, industry, location) "
-            "VALUES ('c1', 'Acme Forge', 'acme.example', 'forging company', 'Springfield')"
+            "INSERT INTO companies (id, name, domain, industry, location, phone) "
+            "VALUES ('c1', 'Acme Forge', 'acme.example', 'forging company', 'Springfield', "
+            "'+1 303-555-0142')"
         )
     monkeypatch.setattr(sellbird_state, "DB_PATH", db)
     monkeypatch.setattr(
@@ -163,8 +170,85 @@ def test_cli_writes_the_register(tmp_path, monkeypatch, capsys):
     out = tmp_path / "register.csv"
     cmd_companies(SimpleNamespace(out=str(out)))
     text = out.read_text(encoding="utf-8-sig")
-    assert "Acme Forge" in text and text.startswith("company,website")
+    assert "Acme Forge" in text and text.startswith("company,website,phone,")
+    assert "Acme Forge,https://acme.example,(303) 555-0142," in text
     assert "1 companies" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "raw,in_us,shown",
+    [
+        ("+1 303-555-0142", False, "(303) 555-0142"),
+        ("303.555.0142", True, "(303) 555-0142"),
+        ("1 (303) 555 0142", True, "(303) 555-0142"),
+        ("303/555-0142", True, "(303) 555-0142"),
+        ("+1-303-555-0142;+1 720 555 0199", False, "(303) 555-0142; (720) 555-0199"),
+        ("+1 303 555 0142 / +1 720 555 0199", False, "(303) 555-0142; (720) 555-0199"),
+        ("+1 303 555 0142, (303) 555-0142", True, "(303) 555-0142"),
+        # Not a valid North American number: left as written.
+        ("+1 303 555 014", False, "+1 303 555 014"),
+        ("303 155 0142", True, "303 155 0142"),
+        # Outside North America, or no country to go on: left as written.
+        ("303.555.0142", False, "303.555.0142"),
+        ("303 555 0100", False, "303 555 0100"),
+        ("+52 303 555 0100", True, "+52 303 555 0100"),
+        ("+44 7946 0100", True, "+44 7946 0100"),
+        ("Main 303 555 0142", True, "Main 303 555 0142"),
+        ("+44 20 7946 0958", False, "+44 20 7946 0958"),
+        ("303-555-0142 ext 12", True, "303-555-0142 ext 12"),
+        ("555-0142", True, "555-0142"),
+        ("", True, ""),
+    ],
+)
+def test_the_phone_reads_the_way_a_caller_dials_it(raw, in_us, shown):
+    assert dialable_phone(raw, in_us) == shown
+
+
+@pytest.mark.parametrize(
+    "location,expect",
+    [
+        ("Miami, FL", True),
+        ("Toronto, ON", True),
+        ("Austin, Texas, United States", True),
+        ("Springfield", False),
+        ("Ciudad de México, CDMX", False),
+        ("İstanbul", False),
+        ("", False),
+    ],
+)
+def test_a_location_says_whether_a_bare_number_is_north_american(location, expect):
+    assert in_north_america(location) is expect
+
+
+@pytest.mark.asyncio
+async def test_the_register_carries_each_companys_stored_phone():
+    config = SimpleNamespace(
+        icp=SimpleNamespace(industries=[], titles=[], hiring_signals=[]),
+        compliance=SimpleNamespace(do_not_contact=[]),
+    )
+    abroad = {**CO, "id": "c2", "domain": "beta.example", "phone": "+44 20 7946 0958"}
+
+    async def query_db(sql, params=()):
+        if "FROM companies" in sql:
+            return [
+                {**CO, "phone": "+1 303 555 0142"},
+                abroad,
+                {**CO, "id": "c3"},
+                {**CO, "id": "c4", "location": "Denver, CO", "phone": "303.555.0143"},
+                {**CO, "id": "c5", "location": "Ciudad de México", "phone": "303 555 0100"},
+            ]
+        return []
+
+    rows = {r["id"]: r for r in await build_register(query_db, config)}
+    assert [rows[c]["phone"] for c in ("c1", "c2", "c3", "c4", "c5")] == [
+        "(303) 555-0142",
+        "+44 20 7946 0958",
+        "",
+        "(303) 555-0143",
+        "303 555 0100",
+    ]
+    # A leading + would start a spreadsheet formula, so the CSV quotes it.
+    assert ",'+44 20 7946 0958," in to_csv(list(rows.values()))
 
 
 def test_cli_without_a_database_says_so(tmp_path, monkeypatch, capsys):

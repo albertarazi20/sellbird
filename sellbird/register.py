@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 
 from sellbird.config import ComplianceConfig, live_do_not_contact
 from sellbird.fit import company_fit, current_roles
@@ -18,6 +19,7 @@ from sellbird.gate import do_not_contact_match
 COLUMNS = [
     "company",
     "website",
+    "phone",
     "sector",
     "area",
     "fit",
@@ -32,6 +34,49 @@ COLUMNS = [
 ]
 LIVE = {"new", "queued"}
 DONE = {"contacted", "replied", "meeting", "closed"}
+
+
+# US states, DC, Puerto Rico and Canadian provinces, as a location ends with them.
+NORTH_AMERICA = frozenset(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE "
+    "NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR "
+    "AB BC MB NB NL NS NT NU ON PE QC SK YT".split()
+)
+_NANP = re.compile(r"[2-9]\d\d[2-9]\d{6}")
+
+
+def in_north_america(location: str) -> bool:
+    """True when a location reads as the US or Canada ("Miami, FL")."""
+    low = (location or "").lower()
+    if re.search(r"\b(united states|usa|canada)\b", low):
+        return True
+    return "," in low and low.rsplit(",", 1)[1].strip().upper() in NORTH_AMERICA
+
+
+def dialable_phone(raw: str, north_american: bool = False) -> str:
+    """The company's phone the way a caller dials it.
+
+    A North American number reads as (305) 555-0100: one written with +1, or
+    one with no country code when the company is in the US or Canada. Any
+    other number, or anything that isn't a valid North American number, stays
+    as the source wrote it. Several numbers stay apart, separated by "; ".
+    A two-letter location code can be another country's ("Bogota, CO" reads as
+    Colorado); then only the grouping changes, never a digit.
+    """
+    out: list[str] = []
+    for part in re.split(r"[;,]|\s/\s", raw or ""):
+        part = part.strip()
+        if not part:
+            continue
+        digits = re.sub(r"\D", "", part)
+        local = north_american and not part.startswith("+")
+        if (part.startswith("+1") or local) and not re.search(r"[A-Za-z]", part):
+            if len(digits) == 11 and digits.startswith("1"):
+                digits = digits[1:]
+            if _NANP.fullmatch(digits):
+                part = f"({digits[:3]}) {digits[3:6]}-{digits[6:]}"
+        out.append(part)
+    return "; ".join(dict.fromkeys(out))
 
 
 def _contacts(prospects: list[dict]) -> str:
@@ -185,6 +230,7 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
                 "company": c.get("name") or c.get("domain") or "",
                 "website": c.get("website")
                 or (f"https://{c['domain']}" if c.get("domain") else ""),
+                "phone": dialable_phone(c.get("phone") or "", in_north_america(area)),
                 "sector": sector,
                 "area": area,
                 "fit": fit,

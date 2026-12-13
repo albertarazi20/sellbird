@@ -14,8 +14,25 @@ minor versions can still change behaviour.
   "OpenStreetMap has no category". `restaurant`, `cafe` and `coffee` now map
   to `amenity=restaurant` and `amenity=cafe`, along with the Turkish
   `restoran`, `lokanta`, `meyhane` (restaurants and bars) and `kafe`.
+- **OpenStreetMap finds main-street businesses.** Trucking and logistics,
+  construction and the trades, auto repair, body shops, tire shops and
+  dealers, medical, dental and veterinary practices, salons and barbers,
+  gyms, bars, pizza and fast food, grocery, convenience and liquor stores,
+  clothing and furniture shops, hotels and motels, daycares and more now map
+  to their OpenStreetMap tags. A search term matches where a word starts, so
+  "accidental" is no longer a dentist; a term OpenStreetMap has no tag for
+  ("carpet cleaning", "adult day care") says so instead of returning the
+  wrong businesses.
+- **The company register lists each company's phone.** `sellbird companies`
+  and the dashboard's export have a `phone` column, so the register works as
+  a call list. A North American number reads as (303) 555-0142; other numbers
+  stay as found.
 
 ### Fixed
+
+- **An OpenStreetMap ban stops the run.** When the Overpass server answers
+  that its searches are banned, discovery stops and says so, instead of
+  asking it again for every phrase in every city.
 
 - **An Overpass refusal is an error, not an empty market.** Overpass answers
   a ban or a runtime error (a query timeout, say) with a 200 and an `error` or

@@ -22,6 +22,7 @@ from sellbird.collectors import discover as D
 from sellbird.config import EnvConfig, load_config
 from sellbird.signals import SIGNAL_CATALOG, seed_signal_catalog
 from sellbird.state import StateManager
+from tests.helpers.db import rows
 
 
 @pytest_asyncio.fixture
@@ -1143,6 +1144,32 @@ async def test_overpass_refusal_with_a_200_is_an_error_not_an_empty_market(respo
 
 
 @pytest.mark.asyncio
+async def test_an_overpass_ban_stops_the_run_instead_of_asking_again(state, config, monkeypatch):
+    monkeypatch.setitem(D.PROVIDERS, "osm", D.OpenStreetMap())
+    monkeypatch.setattr(D.OpenStreetMap, "MIN_INTERVAL", 0.0)
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        return httpx.Response(200, json={"remark": "Error: your queries are permanently banned."})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        D.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler))
+    )
+    queries = [
+        D.DiscoveryQuery(term="nail salon", location=city, coordinate="39.7,-104.9,10")
+        for city in ("Denver, CO", "Boulder, CO", "Aurora, CO")
+    ]
+    report = await D.run_discovery(state, config, "osm", queries)
+
+    assert asked == [D.OpenStreetMap.ENDPOINTS[0]]
+    assert "banned" in report.stopped and "--providers" in report.stopped
+    assert report.queries_ran == 1 and report.found == 0
+    assert rows(state, "SELECT id FROM companies") == []
+
+
+@pytest.mark.asyncio
 async def test_overpass_falls_over_to_the_next_mirror(monkeypatch):
     monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
     calls = {"n": 0}
@@ -2146,6 +2173,76 @@ async def test_osm_maps_spanish_business_terms():
     assert provider._tags("comercio al mayor") == ["shop=wholesale"]
     assert provider._tags("mayorista") == ["shop=wholesale"]
     assert provider._tags("mayor's office") == []
+
+
+@pytest.mark.parametrize(
+    "term,tags",
+    [
+        ("Trucking company", ["office=logistics"]),
+        ("truck repair", ["shop=truck_repair"]),
+        ("Auto repair shop", ["shop=car_repair"]),
+        ("auto body shop", ["shop=car_repair"]),
+        ("tire shop", ["shop=tyres"]),
+        ("used car dealer", ["shop=car"]),
+        ("construction company", ["craft=builder", "office=construction_company"]),
+        ("Medical clinic", ["amenity=doctors", "amenity=clinic"]),
+        ("dental office", ["amenity=dentist"]),
+        ("veterinary medical center", ["amenity=veterinary"]),
+        ("physical therapy", ["healthcare=physiotherapist"]),
+        ("Hair salon", ["shop=hairdresser", "shop=beauty"]),
+        ("nail salon", ["shop=beauty"]),
+        ("barber shop", ["shop=hairdresser"]),
+        ("sports bars", ["amenity=bar", "amenity=pub"]),
+        ("pizza", ["amenity=restaurant", "amenity=fast_food"]),
+        ("convenience store", ["shop=convenience"]),
+        ("liquor store", ["shop=alcohol"]),
+        ("carpet store", ["shop=carpet"]),
+        ("pet store", ["shop=pet"]),
+        ("motel", ["tourism=motel"]),
+        ("gym", ["leisure=fitness_centre"]),
+        ("daycare", ["amenity=childcare"]),
+        ("pizza restaurant", ["amenity=restaurant", "amenity=fast_food"]),
+        ("fast food restaurant", ["amenity=fast_food"]),
+        ("flooring contractor", ["craft=floorer", "shop=flooring"]),
+        ("carpentry contractor", ["craft=carpenter"]),
+        ("medical supply store", ["shop=medical_supply"]),
+        ("pet grooming salon", ["shop=pet_grooming"]),
+        ("pet hotel", ["amenity=animal_boarding"]),
+        ("dog daycare", ["amenity=animal_boarding"]),
+        ("doggy day care", ["amenity=animal_boarding"]),
+        # OpenStreetMap has no tag for these: say so rather than return the
+        # wrong businesses.
+        ("carpet cleaning", []),
+        ("adult day care", []),
+        ("gymnastics", []),
+        # A needle matches where a word starts, never inside another word.
+        ("accidental injury", []),
+        ("public accountant", ["office=accountant"]),
+        ("retirement home", []),
+        ("delivery service", []),
+        ("retail", []),
+    ],
+)
+def test_osm_maps_main_street_businesses(term, tags):
+    assert D.OpenStreetMap()._tags(term) == tags
+
+
+@pytest.mark.asyncio
+async def test_osm_asks_overpass_for_each_tag_of_a_mapped_business():
+    sent = []
+
+    async def handler(request):
+        sent.append(request.content.decode())
+        return httpx.Response(200, json={"elements": []})
+
+    provider = D.OpenStreetMap()
+    query = D.DiscoveryQuery(term="Hair salon", location="Denver, CO", coordinate="39.7,-104.9,10")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await provider.fetch(client, {}, query) == []
+    for tag in ("shop=hairdresser", "shop=beauty"):
+        for kind in ("node", "way"):
+            assert f"{kind}[{tag}](around:10000,39.7,-104.9);" in sent[0]
+    assert "shop=pet_grooming" not in sent[0]
 
 
 @pytest.mark.asyncio

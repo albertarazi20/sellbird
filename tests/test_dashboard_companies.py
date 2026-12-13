@@ -43,8 +43,8 @@ def env(tmp_path, monkeypatch):
     with sqlite3.connect(db) as c:
         c.executemany(
             "INSERT INTO companies (id, name, domain, website, industry, location, source, "
-            "source_url) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'discover:test', ?)",
+            "source_url, phone) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'discover:test', ?, ?)",
             [
                 (
                     "c1",
@@ -52,11 +52,21 @@ def env(tmp_path, monkeypatch):
                     "acme.example",
                     "https://acme.example",
                     "forging company",
-                    "Springfield",
+                    "Springfield, CO",
                     "https://search.example/r1",
+                    "303.555.0142",
                 ),
-                ("c2", "Quiet Mill", "quiet.example", "", "magazine", "Springfield", ""),
-                ("c3", "Blocked Co", "blocked.example", "", "forging company", "Springfield", ""),
+                ("c2", "Quiet Mill", "quiet.example", "", "magazine", "Springfield", "", ""),
+                (
+                    "c3",
+                    "Blocked Co",
+                    "blocked.example",
+                    "",
+                    "forging company",
+                    "Springfield",
+                    "",
+                    "303.555.0143",
+                ),
             ],
         )
         c.execute(
@@ -86,6 +96,7 @@ def test_profile_has_register_row_and_observations(env_client):
     data = env_client.get("/api/companies/c1/profile").json()
     assert data["company"]["domain"] == "acme.example"
     assert data["register"]["status"] == "Ready"
+    assert data["register"]["phone"] == "(303) 555-0142"
     assert data["register"]["why_selected"].startswith(
         "Found via discover:test; sector: forging company"
     )
@@ -98,8 +109,12 @@ def test_register_csv_lists_every_company(env_client):
     assert resp.status_code == 200
     assert "company-register.csv" in resp.headers["content-disposition"]
     lines = resp.text.lstrip("﻿").splitlines()
-    assert lines[0].startswith("company,website,sector,area,fit,why_selected,status")
+    assert lines[0].startswith("company,website,phone,sector,area,fit,why_selected,status")
     assert len(lines) == 4
+    # The stored phone, as a caller dials it: c1 is in Colorado; c3's location
+    # names no country, so its number stays as stored.
+    assert "Acme Forge,https://acme.example,(303) 555-0142,forging company" in resp.text
+    assert "Blocked Co,https://blocked.example,303.555.0143,forging company" in resp.text
     assert "Quiet Mill" in resp.text and "Not processed yet" in resp.text
 
 

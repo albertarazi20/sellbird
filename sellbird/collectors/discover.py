@@ -1239,6 +1239,10 @@ class OpenStreetMap(DiscoveryProvider):
         "dentist": ["amenity=dentist"],
         "lawyer": ["office=lawyer"],
         "attorney": ["office=lawyer"],
+        "carpet clean": [],  # a cleaning service, not a carpet shop: OSM has no tag
+        "carpent": ["craft=carpenter"],
+        "carpet": ["shop=carpet"],
+        "flooring": ["craft=floorer", "shop=flooring"],
         "contractor": ["craft=builder", "office=construction_company"],
         "landscap": ["craft=gardener", "shop=garden_centre"],
         # Spanish terms
@@ -1259,9 +1263,98 @@ class OpenStreetMap(DiscoveryProvider):
         "clinica": ["amenity=clinic"],
         "clínica": ["amenity=clinic"],
         # Food and drink
+        "pizza": ["amenity=restaurant", "amenity=fast_food"],
+        "fast food": ["amenity=fast_food"],
         "restaurant": ["amenity=restaurant"],
         "cafe": ["amenity=cafe"],
         "coffee": ["amenity=cafe"],
+        # Main-street businesses. A needle matches where a word starts, and
+        # the first one that matches wins, so a narrower needle comes before a
+        # broader one it overlaps: "pet hotel" before "hotel", "dog day" before
+        # "daycare", "medical supply" before "medical". An empty list says
+        # OpenStreetMap has no tag for it, so the search reports that instead
+        # of returning the wrong businesses.
+        "barber": ["shop=hairdresser"],
+        "bars": ["amenity=bar", "amenity=pub"],
+        "tavern": ["amenity=bar", "amenity=pub"],
+        "nightclub": ["amenity=nightclub"],
+        "brewer": ["craft=brewery"],
+        "bakery": ["shop=bakery"],
+        "truck repair": ["shop=truck_repair"],
+        "trucking": ["office=logistics"],
+        "freight": ["office=logistics"],
+        "logistic": ["office=logistics"],
+        "moving compan": ["office=moving_company"],
+        "construction": ["craft=builder", "office=construction_company"],
+        "auto repair": ["shop=car_repair"],
+        "car repair": ["shop=car_repair"],
+        "auto mechanic": ["shop=car_repair"],
+        "car mechanic": ["shop=car_repair"],
+        "body shop": ["shop=car_repair"],
+        "collision": ["shop=car_repair"],
+        "tire shop": ["shop=tyres"],
+        "tire store": ["shop=tyres"],
+        "tyre": ["shop=tyres"],
+        "auto parts": ["shop=car_parts"],
+        "car parts": ["shop=car_parts"],
+        "car dealer": ["shop=car"],
+        "auto dealer": ["shop=car"],
+        "used car": ["shop=car"],
+        "car wash": ["amenity=car_wash"],
+        "dental": ["amenity=dentist"],
+        "veterinar": ["amenity=veterinary"],
+        "animal hospital": ["amenity=veterinary"],
+        "physical therap": ["healthcare=physiotherapist"],
+        "physiotherap": ["healthcare=physiotherapist"],
+        "optometr": ["healthcare=optometrist", "shop=optician"],
+        "optician": ["shop=optician"],
+        "medical supply": ["shop=medical_supply"],
+        "medical": ["amenity=doctors", "amenity=clinic"],
+        "doctor": ["amenity=doctors"],
+        "physician": ["amenity=doctors"],
+        "urgent care": ["amenity=clinic"],
+        "pharmacy": ["amenity=pharmacy"],
+        "pet groom": ["shop=pet_grooming"],
+        "dog groom": ["shop=pet_grooming"],
+        "pet hotel": ["amenity=animal_boarding"],
+        "pet board": ["amenity=animal_boarding"],
+        "dog board": ["amenity=animal_boarding"],
+        "kennel": ["amenity=animal_boarding"],
+        "dog day": ["amenity=animal_boarding"],
+        "doggy day": ["amenity=animal_boarding"],
+        "pet day": ["amenity=animal_boarding"],
+        "adult day": [],
+        "nail": ["shop=beauty"],
+        "salon": ["shop=hairdresser", "shop=beauty"],
+        "gymnastic": [],
+        "gym": ["leisure=fitness_centre"],
+        "fitness": ["leisure=fitness_centre"],
+        "motel": ["tourism=motel"],
+        "hotel": ["tourism=hotel"],
+        "grocery": ["shop=supermarket", "shop=convenience"],
+        "supermarket": ["shop=supermarket"],
+        "convenience": ["shop=convenience"],
+        "liquor": ["shop=alcohol"],
+        "clothing": ["shop=clothes"],
+        "boutique": ["shop=boutique", "shop=clothes"],
+        "furniture": ["shop=furniture"],
+        "hardware": ["shop=hardware", "shop=doityourself"],
+        "jewel": ["shop=jewelry"],
+        "florist": ["shop=florist"],
+        "flower shop": ["shop=florist"],
+        "pet store": ["shop=pet"],
+        "pet shop": ["shop=pet"],
+        "dry clean": ["shop=dry_cleaning"],
+        "laundr": ["shop=laundry"],
+        "daycare": ["amenity=childcare"],
+        "day care": ["amenity=childcare"],
+        "child care": ["amenity=childcare"],
+        "childcare": ["amenity=childcare"],
+        "accountant": ["office=accountant"],
+        "accounting": ["office=accountant"],
+        "insurance": ["office=insurance"],
+        "real estate": ["office=estate_agent"],
+        "law firm": ["office=lawyer"],
         # Turkish terms
         "restoran": ["amenity=restaurant"],
         "lokanta": ["amenity=restaurant"],
@@ -1281,7 +1374,8 @@ class OpenStreetMap(DiscoveryProvider):
         """
         low = term.lower()
         for needle, tags in self.TAG_MAP.items():
-            if needle in low:
+            # At the start of a word: "dental" is not in "accidental".
+            if re.search(r"\b" + re.escape(needle), low):
                 return tags
         return []
 
@@ -1360,6 +1454,14 @@ class OpenStreetMap(DiscoveryProvider):
             data.get("remark") if "error" in str(data.get("remark") or "").lower() else ""
         )
         if problem:
+            if "banned" in str(problem).lower():
+                # A ban answers every phrase the same way: asking again for
+                # each one only hammers a server that has said no.
+                raise ProviderExhausted(
+                    "OpenStreetMap's Overpass server has banned these searches, so the "
+                    f"run stops here ({str(problem)[:160]}). Use a listings provider "
+                    "instead: sellbird discover --providers"
+                )
             raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
 
         out = []
