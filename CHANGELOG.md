@@ -23,6 +23,12 @@ minor versions can still change behaviour.
   "accidental" is no longer a dentist; a term OpenStreetMap has no tag for
   ("carpet cleaning", "adult day care") says so instead of returning the
   wrong businesses.
+- **DataForSEO Business Listings searches by Google category.** Set
+  `icp.listing_categories` (`"dentist": "dentist"`) and the search finds
+  every business in that category, not only those with the phrase in their
+  name. Up to ten categories, comma-separated, share one search and its
+  fee. `icp.min_reviews` keeps only businesses with at least that many Google
+  reviews, filtered on DataForSEO's side so the ones left out cost nothing.
 - **The company register lists each company's phone.** `sellbird companies`
   and the dashboard's export have a `phone` column, so the register works as
   a call list. A North American number reads as (303) 555-0142; other numbers

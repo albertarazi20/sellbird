@@ -420,6 +420,7 @@ class DiscoveryQuery:
     depth: int = 30  # SERP depth; ignored by listings providers
     limit: int = 100  # max records to take from one query
     preset: str = ""  # PRESETS key that built it, if any
+    min_reviews: int = 0  # listings: only businesses with this many reviews
 
     def keyword(self) -> str:
         return f"{self.term} {self.location}".strip()
@@ -648,9 +649,14 @@ class DataForSEOListings(_DataForSEOAccount, DiscoveryProvider):
             "order_by": ["rating.votes_count,desc"],
         }
         if query.category:
-            payload["categories"] = [query.category]
+            # One search can cover up to ten categories ("dentist,
+            # medical_clinic"), which pays the per-search fee once for all.
+            payload["categories"] = [c.strip() for c in query.category.split(",") if c.strip()][:10]
         else:
             payload["title"] = query.term
+        if query.min_reviews > 0:
+            # Filtered on DataForSEO's side, so the ones left out cost nothing.
+            payload["filters"] = [["rating.votes_count", ">=", query.min_reviews]]
         if query.coordinate:
             payload["location_coordinate"] = query.coordinate
         elif query.location:
@@ -2119,15 +2125,19 @@ def build_queries(
         )
         places = cities if cities is not None else list(icp.geography) or [""]
     coords = getattr(icp, "geo_coordinates", {}) or {}
+    categories = {} if spec else (getattr(icp, "listing_categories", {}) or {})
+    min_reviews = 0 if spec else max(0, int(getattr(icp, "min_reviews", 0) or 0))
 
     return [
         DiscoveryQuery(
             term=term,
             location=place,
+            category=categories.get(term, ""),
             depth=depth,
             limit=limit,
             coordinate=coords.get(place, ""),
             preset=preset if spec else "",
+            min_reviews=min_reviews,
         )
         for term in terms
         for place in places

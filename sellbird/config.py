@@ -90,6 +90,19 @@ class ICPConfig(BaseModel):
     # Each variant runs in every city alongside the industry itself, so the
     # estimate grows with it. Empty → each industry is its own one search.
     keyword_variants: dict[str, list[str]] = {}
+    # The Google business category for an industry, for listings providers
+    # that search by category (DataForSEO Business Listings), e.g.
+    #   "dentist": "dentist", "auto repair shop": "auto_repair_shop"
+    # With one, the search finds every business in that category; without
+    # one, it finds only businesses with the phrase in their name. Up to ten
+    # categories, comma-separated, share one search and its fee:
+    #   "medical practice": "dentist, medical_clinic, veterinarian"
+    listing_categories: dict[str, str] = {}
+    # Only businesses with at least this many Google reviews, where the
+    # listings provider can filter on it (DataForSEO Business Listings, which
+    # then charges only for the ones that pass). A rough size filter: more
+    # reviews, more customers. 0 → no filter.
+    min_reviews: int = 0
 
 
 class WarmupConfig(BaseModel):

@@ -564,6 +564,112 @@ async def test_dataforseo_listings_adapter():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "searched", "filters"),
+    [
+        # A category finds every dentist, not only "... Dentist" by name, and
+        # the review floor is applied by DataForSEO, which charges for neither
+        # the ones it leaves out.
+        (
+            D.DiscoveryQuery(term="dentist", category="dentist", min_reviews=50),
+            {"categories": ["dentist"]},
+            [["rating.votes_count", ">=", 50]],
+        ),
+        (
+            D.DiscoveryQuery(term="medical practice", category=" dentist, medical_clinic ,,vet"),
+            {"categories": ["dentist", "medical_clinic", "vet"]},
+            None,
+        ),
+        (
+            D.DiscoveryQuery(term="many", category=",".join(f"c{n}" for n in range(12))),
+            {"categories": [f"c{n}" for n in range(10)]},
+            None,
+        ),
+        (D.DiscoveryQuery(term="dentist"), {"title": "dentist"}, None),
+        (D.DiscoveryQuery(term="dentist", min_reviews=0), {"title": "dentist"}, None),
+    ],
+)
+async def test_dataforseo_listings_searches_by_category_with_a_review_floor(
+    query, searched, filters
+):
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content)[0])
+        return httpx.Response(200, json=DFS_LISTINGS)
+
+    query.coordinate = "39.7,-104.9,20"
+    async with _client(handler) as client:
+        await D.DataForSEOListings().fetch(
+            client, {"dataforseo_login": "u", "dataforseo_password": "p"}, query
+        )
+    for key, value in searched.items():
+        assert sent[key] == value
+    assert ("title" in sent) is ("title" in searched)
+    assert ("categories" in sent) is ("categories" in searched)
+    assert sent.get("filters") == filters
+    assert sent["location_coordinate"] == "39.7,-104.9,20"
+
+
+def test_queries_carry_each_industrys_category_and_the_review_floor():
+    config = load_config()
+    config.icp.industries = ["dentist", "auto repair shop", "bakery"]
+    config.icp.geography = ["Denver, CO"]
+    config.icp.keyword_variants = {}
+    config.icp.listing_categories = {
+        "dentist": "dentist",
+        "auto repair shop": "auto_repair_shop",
+    }
+    config.icp.min_reviews = 40
+    by_term = {q.term: q for q in D.build_queries(config)}
+    assert by_term["dentist"].category == "dentist"
+    assert by_term["auto repair shop"].category == "auto_repair_shop"
+    assert by_term["bakery"].category == ""
+    assert {q.min_reviews for q in by_term.values()} == {40}
+
+    config.icp.min_reviews = -5
+    assert {q.min_reviews for q in D.build_queries(config)} == {0}
+    # A preset is its own search: the ICP's categories don't apply to it.
+    assert {q.category for q in D.build_queries(config, preset="yc")} == {""}
+
+
+@pytest.mark.asyncio
+async def test_a_category_search_saves_what_it_finds(state, config, monkeypatch):
+    from sellbird.config import EnvConfig
+
+    monkeypatch.setattr(
+        "sellbird.config.load_env",
+        lambda: EnvConfig(dataforseo_login="u", dataforseo_password="p"),
+    )
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)[0])
+        return httpx.Response(200, json=DFS_LISTINGS)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        D.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler))
+    )
+    config.icp.industries = ["roofing contractor"]
+    config.icp.geography = ["Denver, CO"]
+    config.icp.keyword_variants = {}
+    config.icp.geo_coordinates = {"Denver, CO": "39.7,-104.9,20"}
+    config.icp.listing_categories = {"roofing contractor": "roofing_contractor"}
+    config.icp.min_reviews = 25
+    report = await D.run_discovery(
+        state, config, "dataforseo_listings", D.build_queries(config, limit=20)
+    )
+
+    assert report.queries_succeeded == 1 and not report.stopped
+    assert sent[0]["categories"] == ["roofing_contractor"] and "title" not in sent[0]
+    assert sent[0]["filters"] == [["rating.votes_count", ">=", 25]]
+    saved = rows(state, "SELECT domain, phone FROM companies ORDER BY domain")
+    assert {"domain": "northvaleroofing.com", "phone": "+15550100199"} in saved
+    assert len(saved) == 2
+
+
+@pytest.mark.asyncio
 async def test_dataforseo_serp_adapter_reads_rank_group_not_position():
     """`position` in this payload means left/right column, not rank. Reading
     it as rank would score every result identically."""
