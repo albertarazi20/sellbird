@@ -30,9 +30,16 @@ minor versions can still change behaviour.
 
 ### Fixed
 
-- **An OpenStreetMap ban stops the run.** When the Overpass server answers
-  that its searches are banned, discovery stops and says so, instead of
-  asking it again for every phrase in every city.
+- **A banned OpenStreetMap server is skipped.** When an Overpass server
+  answers that its searches are banned, discovery stops asking it and uses
+  the next mirror for the rest of the run. Once every mirror has banned the
+  searches, the run stops and says so, instead of asking again for every
+  phrase in every city.
+- **A broken OpenStreetMap server no longer fails a whole run.** An error
+  page from one Overpass mirror (one whose database is down answers every
+  query with one) now passes the search to the next mirror, like a 5xx. After
+  five searches in a row that no server answered, the run stops and says so,
+  instead of failing every phrase in every city.
 
 - **An Overpass refusal is an error, not an empty market.** Overpass answers
   a ban or a runtime error (a query timeout, say) with a 200 and an `error` or

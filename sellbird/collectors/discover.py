@@ -1216,6 +1216,18 @@ class OpenStreetMap(DiscoveryProvider):
     # Overpass etiquette for a shipped tool: modest volume, no parallelism.
     MIN_INTERVAL = 2.0
     BACKOFF = 5.0
+    FAILURES_BEFORE_STOP = 5
+
+    def __init__(self):
+        # Servers that answered with a ban. A ban is one server's decision
+        # about these searches, so that server is not asked again in this
+        # process, and the others still are.
+        self.banned: set[str] = set()
+        # Searches in a row that no server answered. A server that is down
+        # fails every phrase the same way, so after a few the run stops
+        # instead of asking it again for every phrase in every city.
+        self.failures_in_a_row = 0
+
     # A free instance queues before it computes: node(1) — the smallest query
     # Overpass accepts — measured 38s of pure waiting on a busy afternoon. The
     # module-wide 45s read budget leaves nothing for a real query over a 40km
@@ -1409,10 +1421,14 @@ class OpenStreetMap(DiscoveryProvider):
         headers = {
             "User-Agent": "Sellbird/0.1 (open-source sales agent; github.com/ethanplusai/sellbird)"
         }
-        r = None
-        for i, endpoint in enumerate(self.ENDPOINTS):
-            if i:
+        data = None
+        asked = 0
+        for endpoint in self.ENDPOINTS:
+            if endpoint in self.banned:
+                continue
+            if asked:
                 await asyncio.sleep(self.BACKOFF)
+            asked += 1
             try:
                 r = await client.post(
                     endpoint, content=body.encode(), headers=headers, timeout=self.HTTP_TIMEOUT
@@ -1420,49 +1436,76 @@ class OpenStreetMap(DiscoveryProvider):
             except httpx.HTTPError as e:
                 logger.warning("osm: %s unreachable (%s)", endpoint, e)
                 continue
-            if r.status_code not in self.RETRY_STATUSES:
-                break
-            logger.warning(
-                "osm: %s is throttling or down (%s) — trying the next mirror",
-                endpoint,
-                r.status_code,
+            if r.status_code in self.RETRY_STATUSES:
+                logger.warning(
+                    "osm: %s is throttling or down (%s) — trying the next mirror",
+                    endpoint,
+                    r.status_code,
+                )
+                continue
+            r.raise_for_status()
+
+            # Overpass reports refusals (bans, runtime errors) with a 200 and
+            # an "error" or "remark" field instead of elements, and some
+            # mirrors answer with an HTML page. Either way there is no answer
+            # here, and returning [] would pass it off as an empty market.
+            try:
+                answer = r.json()
+            except ValueError:
+                # An error page is the server's own trouble (a mirror whose
+                # database is down answers every query with one), so it is the
+                # next mirror's turn, as with a 5xx.
+                logger.warning(
+                    "osm: %s answered with an error page, not JSON — trying the next mirror",
+                    endpoint,
+                )
+                continue
+            if not isinstance(answer, dict):
+                raise RuntimeError("Overpass answered with unexpected JSON.")
+            problem = str(
+                answer.get("error")
+                or (
+                    answer.get("remark")
+                    if "error" in str(answer.get("remark") or "").lower()
+                    else ""
+                )
             )
-        else:
+            if "banned" in problem.lower():
+                # A ban answers every phrase the same way, so this server is
+                # not asked again; the next mirror answers this phrase.
+                self.banned.add(endpoint)
+                logger.warning(
+                    "osm: %s has banned these searches — using the other mirrors (%s)",
+                    endpoint,
+                    problem[:160],
+                )
+                continue
+            if problem:
+                raise RuntimeError(f"Overpass refused the query: {problem[:200]}")
+            data = answer
+            break
+        if data is None:
+            if self.banned.issuperset(self.ENDPOINTS):
+                raise ProviderExhausted(
+                    "Every OpenStreetMap Overpass server has banned these searches, so "
+                    "the run stops here. Use a listings provider instead: "
+                    "sellbird discover --providers"
+                )
+            self.failures_in_a_row += 1
+            if self.failures_in_a_row >= self.FAILURES_BEFORE_STOP:
+                raise ProviderExhausted(
+                    f"No OpenStreetMap Overpass server answered {self.failures_in_a_row} "
+                    "searches in a row, so the run stops here. This is free volunteer "
+                    "infrastructure: re-run later, or use a listings provider "
+                    "(sellbird discover --providers)."
+                )
             raise RuntimeError(
                 "Every public Overpass mirror is unavailable or throttling "
-                "right now. This is free volunteer infrastructure — wait a few "
-                "minutes and re-run, or use a paid provider for bulk work."
+                "right now, or answered with an error page. This is free volunteer "
+                "infrastructure — wait a few minutes and re-run, or use a paid "
+                "provider for bulk work."
             )
-        if r is None:
-            raise RuntimeError("Could not reach any Overpass mirror.")
-        r.raise_for_status()
-
-        # Overpass reports refusals (bans, runtime errors) with a 200 and an
-        # "error" or "remark" field instead of elements, and some mirrors
-        # answer with an HTML page. Either way there is no answer here, and
-        # returning [] would pass it off as an empty market.
-        try:
-            data = r.json()
-        except ValueError as e:
-            raise RuntimeError(
-                "Overpass answered with something other than JSON (often a "
-                "mirror's error page). Re-run later or use a paid provider."
-            ) from e
-        if not isinstance(data, dict):
-            raise RuntimeError("Overpass answered with unexpected JSON.")
-        problem = data.get("error") or (
-            data.get("remark") if "error" in str(data.get("remark") or "").lower() else ""
-        )
-        if problem:
-            if "banned" in str(problem).lower():
-                # A ban answers every phrase the same way: asking again for
-                # each one only hammers a server that has said no.
-                raise ProviderExhausted(
-                    "OpenStreetMap's Overpass server has banned these searches, so the "
-                    f"run stops here ({str(problem)[:160]}). Use a listings provider "
-                    "instead: sellbird discover --providers"
-                )
-            raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
+        self.failures_in_a_row = 0
 
         out = []
         for el in data.get("elements") or []:

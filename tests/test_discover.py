@@ -1133,8 +1133,9 @@ async def test_overpass_throttling_is_an_error_not_an_empty_market(monkeypatch):
         httpx.Response(200, text="<html>mirror error page</html>"),
     ],
 )
-async def test_overpass_refusal_with_a_200_is_an_error_not_an_empty_market(response):
+async def test_overpass_refusal_with_a_200_is_an_error_not_an_empty_market(response, monkeypatch):
     """Overpass sends bans and runtime errors as a 200 with no elements."""
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
     provider = D.OpenStreetMap()
     with pytest.raises(RuntimeError, match="Overpass"):
         async with _client(lambda request: response) as client:
@@ -1144,9 +1145,12 @@ async def test_overpass_refusal_with_a_200_is_an_error_not_an_empty_market(respo
 
 
 @pytest.mark.asyncio
-async def test_an_overpass_ban_stops_the_run_instead_of_asking_again(state, config, monkeypatch):
+async def test_an_overpass_ban_everywhere_stops_the_run_instead_of_asking_again(
+    state, config, monkeypatch
+):
     monkeypatch.setitem(D.PROVIDERS, "osm", D.OpenStreetMap())
     monkeypatch.setattr(D.OpenStreetMap, "MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
     asked = []
 
     def handler(request):
@@ -1163,9 +1167,133 @@ async def test_an_overpass_ban_stops_the_run_instead_of_asking_again(state, conf
     ]
     report = await D.run_discovery(state, config, "osm", queries)
 
-    assert asked == [D.OpenStreetMap.ENDPOINTS[0]]
+    # Each server is asked once; once all of them have said no, nothing more.
+    assert asked == list(D.OpenStreetMap.ENDPOINTS)
     assert "banned" in report.stopped and "--providers" in report.stopped
     assert report.queries_ran == 1 and report.found == 0
+    assert rows(state, "SELECT id FROM companies") == []
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_bans_the_searches_is_skipped_for_the_rest_of_the_run(
+    state, config, monkeypatch
+):
+    monkeypatch.setitem(D.PROVIDERS, "osm", D.OpenStreetMap())
+    monkeypatch.setattr(D.OpenStreetMap, "MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
+    banning, answering = D.OpenStreetMap.ENDPOINTS
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        if str(request.url) == banning:
+            return httpx.Response(
+                200, json={"remark": "Error: your queries are permanently banned."}
+            )
+        n = asked.count(answering)
+        return httpx.Response(
+            200,
+            json={
+                "elements": [
+                    {
+                        "type": "node",
+                        "id": n,
+                        "tags": {"name": f"Shop {n}", "shop": "beauty", "addr:city": "Denver"},
+                    }
+                ]
+            },
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        D.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler))
+    )
+    queries = [
+        D.DiscoveryQuery(term="nail salon", location=city, coordinate="39.7,-104.9,10")
+        for city in ("Denver, CO", "Boulder, CO", "Aurora, CO")
+    ]
+    report = await D.run_discovery(state, config, "osm", queries)
+
+    assert asked == [banning, answering, answering, answering]
+    assert not report.stopped and report.queries_ran == 3
+    assert sorted(r["name"] for r in rows(state, "SELECT name FROM companies")) == [
+        "Shop 1",
+        "Shop 2",
+        "Shop 3",
+    ]
+
+
+ERROR_PAGE = httpx.Response(200, text="<html>runtime error: open64: No such file</html>")
+
+
+def _cafe(n):
+    return httpx.Response(
+        200,
+        json={
+            "elements": [
+                {"type": "node", "id": n, "tags": {"name": f"Cafe {n}", "amenity": "cafe"}}
+            ]
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_error_page_from_one_mirror_is_the_next_mirrors_turn(monkeypatch):
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
+    first, second = D.OpenStreetMap.ENDPOINTS
+
+    def handler(request):
+        return ERROR_PAGE if str(request.url) == first else _cafe(7)
+
+    async with _client(handler) as client:
+        out = await D.OpenStreetMap().fetch(
+            client, {}, D.DiscoveryQuery(term="cafe", coordinate="39.7,-104.9,5")
+        )
+    assert [b.name for b in out] == ["Cafe 7"]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_resets_the_count_of_failed_searches(monkeypatch):
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
+    answers = iter([ERROR_PAGE] * 8 + [_cafe(1)] + [ERROR_PAGE] * 8)
+    provider = D.OpenStreetMap()
+    query = D.DiscoveryQuery(term="cafe", coordinate="39.7,-104.9,5")
+    async with _client(lambda request: next(answers)) as client:
+        for _ in range(4):
+            with pytest.raises(RuntimeError, match="error page"):
+                await provider.fetch(client, {}, query)
+        assert provider.failures_in_a_row == 4
+        assert len(await provider.fetch(client, {}, query)) == 1
+        assert provider.failures_in_a_row == 0
+        for _ in range(4):
+            with pytest.raises(RuntimeError, match="error page"):
+                await provider.fetch(client, {}, query)
+
+
+@pytest.mark.asyncio
+async def test_a_run_stops_after_five_searches_no_server_answered(state, config, monkeypatch):
+    monkeypatch.setitem(D.PROVIDERS, "osm", D.OpenStreetMap())
+    monkeypatch.setattr(D.OpenStreetMap, "MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        return ERROR_PAGE
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        D.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler))
+    )
+    queries = [
+        D.DiscoveryQuery(term="cafe", location=f"Town {n}, CO", coordinate="39.7,-104.9,5")
+        for n in range(8)
+    ]
+    report = await D.run_discovery(state, config, "osm", queries)
+
+    assert report.queries_ran == 5 and report.found == 0
+    assert "5 searches in a row" in report.stopped and "--providers" in report.stopped
+    assert len(asked) == 5 * len(D.OpenStreetMap.ENDPOINTS)
     assert rows(state, "SELECT id FROM companies") == []
 
 
